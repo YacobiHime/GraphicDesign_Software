@@ -158,6 +158,14 @@ impl Jobs {
         let _ = self.writer.send(Box::new(self.task(f)));
     }
 
+    /// 頼んだ保存が、すべて書き終わるまで待つ。
+    pub fn flush(&self) {
+        let (tx, rx) = channel();
+        let _ = self.writer.send(Box::new(move || {
+            let _ = tx.send(());
+        }));
+        let _ = rx.recv_timeout(Duration::from_secs(30));
+    }
     /// 無事に終わった時は、控えを片付ける。
     pub fn finish(&mut self) {
         if let Some(b) = self.backup.take() {
@@ -270,7 +278,11 @@ impl App {
             Msg::Changed(p) => drop(self.jobs.changed.insert(p, (Instant::now(), false))),
             Msg::BackedUp => {}
             Msg::Crashed => {
-                self.jobs.saving = 0;
+                // 保存の途中だったかもしれないので、保存済みとは言わない
+                if std::mem::take(&mut self.jobs.saving) > 0 {
+                    self.tabs.iter_mut().for_each(|t| t.history.mark_unsaved());
+                }
+                (self.quitting, self.closing) = (false, None);
                 self.say("処理が途中で止まりました。もう一度試してください".into());
             }
             Msg::Read { files, how } => self.arrived(files, how),
@@ -376,8 +388,8 @@ impl App {
                         new = true;
                         self.set.remember(&path);
                         self.put_picture(&file_name(&path), Some(path.clone()), p, true);
+                        // 開いて見ただけなら、閉じる時に保存を聞かない
                         self.tabs[i].history = History::new();
-                        self.tabs[i].history.mark_unsaved();
                         self.tabs[i].sel.clear();
                     } else {
                         self.put_picture(&file_name(&path), Some(path.clone()), p, false);
@@ -421,7 +433,6 @@ impl App {
         let k = (sw / w).min(sh / h).min(1.0);
         let at = if whole { Point::ZERO } else { Point::new(((sw - w * k) / 2.0).round(), ((sh - h * k) / 2.0).round()) };
         let asset = Asset { name: name.into(), width: p.width, height: p.height, origin: [0, 0], source: source.map(|path| Source { path, layer: None }), pixels: p.pixels };
-        // 同じ絵を2回置いても、画素は1つだけ持つ
         let a = t.doc.new_id();
         t.doc.assets.insert(a, Arc::new(asset));
         t.add("絵を配置", Content::Image { asset: a }, |l| {

@@ -1279,7 +1279,7 @@ impl App {
                 self.tabs[self.cur].select(vec![]);
             }
             // 並べ替え
-            if let (Some(id), Some(at)) = (self.row_drag, ui.input(|i| i.pointer.latest_pos())) {
+            if let (Some(id), Some(at)) = (self.row_drag, ui.input(|i| i.pointer.interact_pos())) {
                 let mut to = None;
                 if let Some(&(r, target, folder, screen)) = spots.iter().find(|s| s.0.y_range().contains(at.y)) {
                     let f = (at.y - r.top()) / r.height();

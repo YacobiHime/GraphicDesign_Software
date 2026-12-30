@@ -178,13 +178,17 @@ impl App {
         self.practice = Some((self.tabs[i].uid, [false; 4]));
     }
 
+    /// 閉じる前に、保存するかを聞く作品か。練習用の作品は聞かない。
+    pub fn unsaved(&self, t: &Tab) -> bool {
+        t.is_modified() && self.practice.is_none_or(|p| p.0 != t.uid)
+    }
+
     pub fn close_tab(&mut self, i: usize) {
         if i == self.cur {
             self.finish_typing();
         }
         let Some(t) = self.tabs.get(i) else { return };
-        // 練習用の作品は、聞かずに閉じる
-        if t.is_modified() && self.practice.is_none_or(|p| p.0 != t.uid) {
+        if self.unsaved(t) {
             self.dialog = Some(Dialog::CloseTab(t.uid));
         } else {
             self.drop_tab(i);
@@ -195,7 +199,7 @@ impl App {
     fn closing_time(&mut self, ctx: &egui::Context) {
         if ctx.input(|i| i.viewport().close_requested()) && !self.discard {
             self.finish_typing();
-            if self.tabs.iter().any(Tab::is_modified) {
+            if self.tabs.iter().any(|t| self.unsaved(t)) {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 self.dialog = Some(Dialog::Quit);
             } else if self.jobs.saving > 0 {
@@ -207,7 +211,7 @@ impl App {
             if self.discard {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             } else if self.ask.is_none() && self.jobs.saving == 0 {
-                match self.tabs.iter().position(Tab::is_modified) {
+                match self.tabs.iter().position(|t| self.unsaved(t)) {
                     Some(i) => self.save(i, None),
                     None => ctx.send_viewport_cmd(ViewportCommand::Close),
                 }
@@ -386,6 +390,14 @@ impl eframe::App for App {
 
     fn on_exit(&mut self) {
         self.dir.iter().for_each(|d| self.set.save(d));
-        self.jobs.finish();
+        // 閉じるかを聞けないまま終わる時は、控えを残す
+        let keep = !self.discard && self.tabs.iter().any(|t| self.unsaved(t));
+        if keep {
+            self.back_up_now();
+        }
+        self.jobs.flush();
+        if !keep {
+            self.jobs.finish();
+        }
     }
 }

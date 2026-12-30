@@ -198,6 +198,24 @@ fn unsaved_work_survives_a_crash() {
 }
 
 #[test]
+fn leaving_without_an_answer_keeps_a_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = start(Some(dir.path()));
+    s.open("途中の絵", page(vec![text(2, 100.0, 100.0, 80.0, "はじめる")]));
+    s.tab().edit("x", None, |d| d.layer_mut(2).unwrap().opacity = 0.5);
+    eframe::App::on_exit(s.app());
+    drop(s);
+    let mut s = start(Some(dir.path()));
+    assert_eq!(s.app().lost.len(), 1);
+    // 変更のない作品だけなら、控えは残らない
+    s.app().forget_lost();
+    s.open("見ただけ", page(vec![]));
+    eframe::App::on_exit(s.app());
+    drop(s);
+    assert!(start(Some(dir.path())).app().lost.is_empty());
+}
+
+#[test]
 fn unsupported_files_are_explained() {
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("絵.sai2");

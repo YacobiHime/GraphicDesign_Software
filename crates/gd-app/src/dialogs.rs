@@ -311,7 +311,7 @@ impl App {
                 }
             }
             Dialog::Quit => {
-                let names: Vec<String> = self.tabs.iter().filter(|t| t.is_modified()).map(|t| format!("「{}」", t.name)).collect();
+                let names: Vec<String> = self.tabs.iter().filter(|t| self.unsaved(t)).map(|t| format!("「{}」", t.name)).collect();
                 match ask_save(ctx, &format!("{}を保存しますか？", names.join("")), "保存して終わる", "保存しないで終わる") {
                     Some(0) => {
                         self.quitting = true;
@@ -425,6 +425,8 @@ impl App {
         };
         let sources = gd_io::sources(&t.doc);
         let mut used: Vec<PathBuf> = vec![];
+        // Windowsでは、大文字と小文字だけが違う名前は同じファイルになる
+        let same = |a: &std::path::Path, b: &std::path::Path| a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy());
         t.doc
             .screens
             .iter()
@@ -435,7 +437,7 @@ impl App {
                 let mut path = dir.join(format!("{base}.{ext}"));
                 let mut n = 1;
                 // 元の絵そのものを上書きしないよう、名前を変える
-                while sources.iter().any(|q| q.to_string_lossy().eq_ignore_ascii_case(&path.to_string_lossy())) || used.contains(&path) {
+                while sources.iter().any(|q| same(q, &path)) || used.iter().any(|q| same(q, &path)) {
                     let more = if n == 1 { "_書き出し".to_owned() } else { format!("_書き出し{n}") };
                     path = dir.join(format!("{base}{more}.{ext}"));
                     n += 1;

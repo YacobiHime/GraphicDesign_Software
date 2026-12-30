@@ -395,3 +395,50 @@ fn nothing_is_redrawn_while_idle() {
     s.app().home = true;
     quiet(&mut s, "ホーム");
 }
+
+/// Windowsのペンは指と同じ扱いで届き、離した時には位置もなくなる。
+#[test]
+fn a_pen_can_drag_things_and_rows() {
+    use eframe::egui::{Pos2, TouchDeviceId, TouchId, TouchPhase};
+    let mut s = start(None);
+    s.open("a", page(vec![shape(2, 100.0, 100.0, 100.0, 100.0, 0xff0000), shape(3, 400.0, 300.0, 100.0, 100.0, 0x00ff00)]));
+    let pen = |s: &mut Window, list: &[Pos2]| {
+        let touch = |phase, pos| Event::Touch { device_id: TouchDeviceId(1), id: TouchId(1), phase, pos, force: Some(0.4) };
+        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: NONE };
+        s.h.event(touch(TouchPhase::Start, list[0]));
+        s.h.event(Event::PointerMoved(list[0]));
+        s.h.event(button(list[0], true));
+        s.steps(1);
+        for p in &list[1..] {
+            s.h.event(touch(TouchPhase::Move, *p));
+            s.h.event(Event::PointerMoved(*p));
+            s.steps(1);
+        }
+        let last = list[list.len() - 1];
+        s.h.event(touch(TouchPhase::End, last));
+        s.h.event(button(last, false));
+        s.h.event(Event::PointerGone);
+        s.steps(2);
+    };
+    let line = [s.at(150.0, 150.0), s.at(170.0, 200.0), s.at(180.0, 520.0)];
+    pen(&mut s, &line);
+    let at = |s: &mut Window| s.doc().layer(2).map(|l| (l.xf.x, l.xf.y)).unwrap();
+    assert_eq!(at(&mut s), (130.0, 470.0));
+    // 離した後の動きは、もう効かない
+    let p = s.at(700.0, 100.0);
+    s.h.event(Event::PointerMoved(p));
+    s.steps(2);
+    assert_eq!(at(&mut s), (130.0, 470.0));
+    let line = [s.at(180.0, 520.0), s.at(180.0, 420.0)];
+    pen(&mut s, &line);
+    assert_eq!(at(&mut s), (130.0, 370.0));
+    // レイヤーの並べ替え
+    let rows: Vec<Id> = s.doc().screens[0].layers.iter().map(|l| l.id).collect();
+    let (a, b) = {
+        let v: Vec<_> = s.h.get_all_by_label("レイヤー 四角").map(|n| n.rect()).collect();
+        (v[v.len() - 1], v[0])
+    };
+    pen(&mut s, &[a.center(), a.center() - eframe::egui::vec2(0.0, 12.0), b.center_top() + eframe::egui::vec2(0.0, 4.0)]);
+    let now: Vec<Id> = s.doc().screens[0].layers.iter().map(|l| l.id).collect();
+    assert_eq!(now, rows.into_iter().rev().collect::<Vec<_>>());
+}

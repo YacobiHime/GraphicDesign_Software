@@ -263,11 +263,15 @@ impl App {
 
     fn pointer(&mut self, ui: &Ui, res: &egui::Response, focused: bool) {
         let ctx = ui.ctx();
-        let (pos, m, space, time) = ctx.input(|i| (i.pointer.latest_pos(), i.modifiers, i.key_down(Key::Space), i.time));
+        let (pos, m, space, time) = ctx.input(|i| (i.pointer.interact_pos(), i.modifiers, i.key_down(Key::Space), i.time));
         let typing = self.tabs[self.cur].typing.is_some();
         let space = space && focused && !typing;
+        // ペンは、離すと同時に位置も消える
         let Some(pos) = pos else {
             self.hover = None;
+            if self.drag.is_some() {
+                self.drop_drag();
+            }
             return;
         };
         let over = res.contains_pointer();
@@ -448,7 +452,7 @@ impl App {
             }
         }
         // フォルダごと選んでいる時は、引けばフォルダが動き、押しただけなら中の物を選ぶ
-        self.start_move(pos, d, Some(id).filter(|_| in_folder || t_len(&self.tabs[self.cur].sel) > 1));
+        self.start_move(pos, d, Some(id).filter(|_| in_folder || self.tabs[self.cur].sel.len() > 1));
     }
 
     fn start_move(&mut self, pos: Pos2, d: Point, click: Option<Id>) {
@@ -1227,10 +1231,6 @@ impl App {
             }
         }
     }
-}
-
-fn t_len(v: &[Id]) -> usize {
-    v.len()
 }
 
 /// 画面の名前を押したか。
