@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>グラフィックソフトUI試作</title>
+<meta name="claude:search" content="ゲームUI制作とイラストの文字入れ・加工のためのWindows用グラフィックソフトの操作できるUI試作。ホーム、新規作成、編集画面、書き出しを行き来し、文字・図形・ブラシ・レイヤー・カラーサークルを試せる。PhotoshopとIllustratorに似た配置の暗いグレーの画面で、キー操作はsai2に寄せてある。">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Dela+Gothic+One&family=DotGothic16&family=M+PLUS+Rounded+1c:wght@800&family=Noto+Sans+JP:wght@400;500;700&family=RocknRoll+One&family=Shippori+Mincho:wght@700&family=Yusei+Magic&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <header id="menubar">
+    <button id="homebtn" class="ib" data-do="home" aria-label="ホームへ" data-tip="ホーム|最近のファイルと新規作成へ"></button>
+    <nav id="menus" aria-label="メニュー"></nav>
+    <button id="undob" class="ib" data-do="undo" aria-label="元に戻す" data-tip="元に戻す||Ctrl+Z"></button><button id="redob" class="ib" data-do="redo" aria-label="やり直す" data-tip="やり直す||Ctrl+Y"></button>
+    <button id="find" data-do="palette"><span id="findic"></span><span class="lbl">機能を探す</span><kbd>Ctrl+K</kbd></button>
+    <span class="grow"></span>
+    <button id="panelbtn" class="ib" data-do="drawer" aria-label="パネルを開く"></button>
+    <button class="primary" data-do="export">書き出し</button>
+  </header>
+  <div id="opts" role="toolbar" aria-label="道具の設定"></div>
+  <main id="work">
+    <aside id="tools" role="toolbar" aria-label="道具"></aside>
+    <section id="center">
+      <div id="tabs"></div>
+      <div id="stage" tabindex="0" aria-label="キャンバス">
+        <svg id="cv" xmlns="http://www.w3.org/2000/svg"></svg>
+        <svg id="ov" xmlns="http://www.w3.org/2000/svg"></svg>
+        <textarea id="edit" hidden aria-label="文字を編集"></textarea>
+        <div id="crumb" hidden></div>
+        <div id="task" hidden role="toolbar" aria-label="次にできること"></div>
+        <div id="coach" hidden></div>
+      </div>
+      <footer id="status"><div id="hint"></div><div id="viewctl"></div></footer>
+    </section>
+    <aside id="colL" class="col"></aside>
+    <aside id="colR" class="col"></aside>
+  </main>
+</div>
+<div id="home" hidden></div>
+<div id="modal" hidden></div>
+<div id="pop" hidden></div>
+<div id="tip" hidden role="tooltip"></div>
+<div id="toast" role="status" aria-live="polite"></div>
+<script src="sample.js"></script>
+<script src="render.js"></script>
+<script src="app.js"></script>
+<script src="panels.js"></script>
+</body>
+</html>
