@@ -79,7 +79,8 @@ impl App {
     pub fn menu_bar(&mut self, ui: &mut Ui) {
         let mut run = None;
         egui::MenuBar::new().ui(ui, |ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.spacing_mut().item_spacing.x = 1.0;
+            ui.spacing_mut().button_padding = vec2(8.0, 4.0);
             if icon_button(ui, "home", self.home, Tip { name: "ホーム", help: "新しく作る、最近の作品を開く", ..Default::default() }).clicked() {
                 run = Some(Cmd::Home);
             }
@@ -287,7 +288,7 @@ impl App {
             if opened {
                 q.clear();
             }
-            let e = ui.add(TextEdit::singleline(&mut q).hint_text("書体の名前で探す").desired_width(f32::INFINITY));
+            let e = ui.add(TextEdit::singleline(&mut q).align(Align2::LEFT_CENTER).hint_text("書体の名前で探す").desired_width(f32::INFINITY));
             if opened {
                 e.request_focus();
             }
@@ -536,7 +537,7 @@ impl App {
         free -= color;
         let layers = match (which.contains(&2), which.contains(&1)) {
             (true, _) if self.fold[2] => 0.0,
-            (true, true) if !self.fold[1] => (free * 0.45).max(210.0).min(free),
+            (true, true) if !self.fold[1] => (free * 0.5).max(210.0).min(free),
             (true, _) => free,
             _ => 0.0,
         };
@@ -609,7 +610,7 @@ impl App {
         {
             let key = res.id.with("ring");
             if ui.input(|i| i.pointer.any_pressed()) {
-                ui.data_mut(|d| d.insert_temp(key, at.distance(c) > inner - 3.0));
+                ui.data_mut(|d| d.insert_temp(key, at.distance(c) > inner - 3.0 && !sq.expand(2.0).contains(at)));
             }
             let mut h = self.hsv;
             if ui.data(|d| d.get_temp(key)).unwrap_or(false) {
@@ -693,6 +694,7 @@ impl App {
             let w = (ui.available_width() - 20.0) / 6.0;
             for row in SWATCHES.chunks(6) {
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().interact_size.y = 15.0;
                     for &v in row {
                         let c = Color::hex(v);
                         let (r, res) = ui.allocate_exact_size(vec2(w, 15.0), Sense::click());
@@ -1297,7 +1299,7 @@ impl App {
         if let Some((rid, text, fresh)) = &mut self.rename
             && *rid == id
         {
-            let e = ui.put(Rect::from_min_max(pos2(x - 4.0, r.center().y - 13.0), pos2(right, r.center().y + 13.0)), TextEdit::singleline(text));
+            let e = ui.put(Rect::from_min_max(pos2(x - 4.0, r.center().y - 13.0), pos2(right, r.center().y + 13.0)), TextEdit::singleline(text).align(Align2::LEFT_CENTER));
             if std::mem::take(fresh) {
                 e.request_focus();
             } else if e.lost_focus() {
@@ -1321,8 +1323,10 @@ impl App {
                 self.tabs[self.cur].select(vec![id]);
             }
             self.row_drag = Some(id);
+            // 引いている間に、一覧が勝手に動かないように
+            self.tabs[self.cur].reveal = false;
         }
-        if res.double_clicked() {
+        if twice(&res) {
             self.rename = Some((id, name, true));
         } else if res.clicked() {
             self.finish_typing();

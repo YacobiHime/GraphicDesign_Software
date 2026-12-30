@@ -15,7 +15,7 @@ use crate::{
     state::{SHAPES, Tool},
     textedit::{Next, TextEditing, text_of},
     theme::{bold, font, pal},
-    widgets::{Tip, icon_text, sized_icon, tip},
+    widgets::{twice, Tip, icon_text, sized_icon, tip},
 };
 
 pub fn canvas_id() -> WId {
@@ -284,7 +284,7 @@ impl App {
                 self.drop_drag();
             }
         }
-        if over && res.double_clicked() && self.tool == Tool::Select && !m.shift && !space && self.tabs[self.cur].typing.is_none() {
+        if over && twice(&res) && self.tool == Tool::Select && !m.shift && !space && self.tabs[self.cur].typing.is_none() {
             self.open_at(pos, d);
         }
         self.hover = (over && self.drag.is_none() && !space && matches!(self.tool, Tool::Select | Tool::Fill | Tool::Text)).then(|| self.tabs[self.cur].hit(d)).flatten();

@@ -102,7 +102,9 @@ fn card(ui: &mut Ui, size: egui::Vec2, on: bool, name: &str, draw: impl FnOnce(&
     res
 }
 fn text_in(ui: &Ui, r: Rect, s: &str, f: egui::FontId, c: Color32) -> f32 {
-    let g = ui.painter().layout(s.into(), f, c, r.width());
+    let mut job = egui::text::LayoutJob::simple(s.into(), f.clone(), c, r.width());
+    job.sections.iter_mut().for_each(|x| x.format.line_height = Some((f.size * 1.42).round()));
+    let g = ui.painter().layout_job(job);
     let h = g.size().y;
     ui.painter().with_clip_rect(r.intersect(ui.clip_rect())).galley(r.min, g, c);
     h
@@ -360,7 +362,7 @@ impl App {
                                     if res.clicked() {
                                         *n = NewDoc { name: std::mem::take(&mut n.name), ..NewDoc::of(i) };
                                     }
-                                    make |= res.double_clicked();
+                                    make |= twice(&res);
                                 }
                             });
                         }
@@ -369,7 +371,7 @@ impl App {
                     ui.vertical(|ui| {
                         ui.set_width(236.0);
                         ui.label("作品の名前");
-                        ui.add(egui::TextEdit::singleline(&mut n.name).hint_text("新しい作品").desired_width(f32::INFINITY));
+                        ui.add(egui::TextEdit::singleline(&mut n.name).align(Align2::LEFT_CENTER).hint_text("新しい作品").desired_width(f32::INFINITY));
                         ui.add_space(6.0);
                         ui.label("大きさ（px）");
                         ui.horizontal(|ui| {
@@ -528,7 +530,7 @@ impl App {
         let close = dialog(ctx, "機能を探す", vec2(520.0, 560.0), |ui| {
             foot(ui, |ui| {
                 let id = egui::Id::unique("find query");
-                let e = ui.add(egui::TextEdit::singleline(query).id(id).hint_text("例：フチ、アートボード、切り抜き").desired_width(f32::INFINITY));
+                let e = ui.add(egui::TextEdit::singleline(query).align(Align2::LEFT_CENTER).id(id).hint_text("例：フチ、アートボード、切り抜き").desired_width(f32::INFINITY));
                 if !e.has_focus() && !e.lost_focus() {
                     e.request_focus();
                 }
@@ -594,6 +596,8 @@ impl App {
                     ui.label("パネルの配置");
                     if seg(ui, &[("レイヤーは右（Photoshop風）", ""), ("レイヤーは左（sai2風）", "")], s.layers_left as usize, None).is_some() {
                         s.layers_left = !s.layers_left;
+                        // 絵がパネルの下に隠れないよう、置き直す
+                        self.tabs.iter_mut().for_each(|t| t.view.fit = Some(None));
                     }
                     ui.end_row();
                     ui.label("プロパティ");
@@ -734,6 +738,8 @@ fn keys(ui: &mut Ui) {
                 ui.painter().text(r.left_center(), Align2::LEFT_CENTER, a, font(13.0), pal(ui).ink);
                 ui.painter().text(r.right_center(), Align2::RIGHT_CENTER, b, font(12.5), pal(ui).sub);
             };
+            ui.spacing_mut().item_spacing.x = 26.0;
+            ui.set_max_width(ui.available_width() - 12.0);
             ui.columns(2, |c| {
                 for (t, list) in groups {
                     c[0].label(RichText::new(t).font(bold(13.5)));

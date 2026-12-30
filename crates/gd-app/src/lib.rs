@@ -104,6 +104,8 @@ pub struct App {
     quitting: bool,
     discard: bool,
     title: String,
+    /// OSの画面を出さない（検査用）
+    pub headless: bool,
 }
 
 impl App {
@@ -153,6 +155,7 @@ impl App {
             quitting: false,
             discard: false,
             title: String::new(),
+            headless: false,
         };
         app.read_files(files, How::Open);
         app
@@ -370,7 +373,7 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
             self.title = title;
         }
-        if self.dir.is_some() {
+        if !self.headless {
             self.ask_os(frame);
         }
     }

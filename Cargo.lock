@@ -1222,6 +1222,7 @@ dependencies = [
 name = "gd-app"
 version = "0.1.0"
 dependencies = [
+ "ag-psd",
  "eframe",
  "egui_kittest",
  "gd-core",

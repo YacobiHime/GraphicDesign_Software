@@ -95,6 +95,11 @@ fn theme_lighter(c: Color32) -> Color32 {
     c.lerp_to_gamma(Color32::WHITE, 0.1)
 }
 
+/// ダブルクリックか。直前に別の所を押していると3回目と数えられるので、それも含める。
+pub fn twice(r: &Response) -> bool {
+    r.double_clicked() || r.triple_clicked()
+}
+
 /// 一番押してほしいボタン。
 pub fn primary(ui: &mut Ui, text: &str) -> Response {
     ui.add(egui::Button::new(RichText::new(text).font(bold(13.0)).color(Color32::WHITE)).fill(PRIMARY).min_size(vec2(0.0, 28.0)))
@@ -111,7 +116,7 @@ pub fn quiet(ui: &mut Ui, text: &str) -> Response {
     ui.add(egui::Button::new(RichText::new(text).color(c)).fill(Color32::TRANSPARENT))
 }
 pub fn note(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).small().weak());
+    ui.label(RichText::new(text).small().weak().line_height(Some(17.0)));
 }
 
 /// 選択肢を横に並べたボタン。選ばれた番号を返す。文字列が`:`で始まればアイコン。
@@ -196,7 +201,7 @@ impl<'a> Bar<'a> {
         }
 
         let mut out = None;
-        if res.double_clicked() {
+        if twice(&res) {
             ui.data_mut(|d| d.insert_temp(id, format!("{value:.digits$}")));
         } else if (res.is_pointer_button_down_on() || res.dragged())
             && let Some(pos) = res.interact_pointer_pos()
@@ -244,7 +249,7 @@ fn select_all(ui: &Ui, id: Id, s: &str) {
 pub fn text_field(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, value: &str, width: f32, hint: &str) -> Option<String> {
     let id = ui.scope_id().with(salt);
     let mut s = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| value.to_owned());
-    let t = ui.add(TextEdit::singleline(&mut s).id(id.with("edit")).desired_width(width).hint_text(hint));
+    let t = ui.add(TextEdit::singleline(&mut s).id(id.with("edit")).align(Align2::LEFT_CENTER).desired_width(width).hint_text(hint));
     if t.gained_focus() {
         select_all(ui, t.id, &s);
     }
