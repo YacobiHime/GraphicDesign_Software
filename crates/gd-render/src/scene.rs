@@ -58,6 +58,9 @@ impl Line {
     }
 }
 
+/// マスクで隠した所を薄く見せる時に、隠す強さ
+pub(crate) const GHOST: f32 = 0.65;
+
 /// 1枚の画面を、いつでも重ねられる状態にしたもの。画素は共有しているので、写しは軽い。
 #[derive(Clone)]
 pub struct Scene {
@@ -123,7 +126,7 @@ impl Node {
             clip: l.clip,
             tones,
             veil,
-            hide: if ghost { 0.65 } else { 1.0 },
+            hide: if ghost { GHOST } else { 1.0 },
             body,
             baked,
             bounds,

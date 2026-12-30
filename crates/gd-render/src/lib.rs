@@ -140,8 +140,22 @@ impl Renderer {
         Some(window(l).map(|w| b.intersect(w)).filter(|r| r.area() > 0.0).unwrap_or(b))
     }
 
+    /// 縁取りなどのある物は、マスクした形に合わせて縁が付くので、薄くするだけでは元の姿が見えない。
+    /// 代わりに、マスクする前の姿を下に薄く敷く。
+    fn faint(&self, doc: &Document) -> Option<Document> {
+        let id = self.ghost?;
+        let l = doc.layer(id).filter(|l| l.mask.is_some() && l.effects.has_edge())?;
+        let under = Layer { id: Id::MAX, mask: None, opacity: l.opacity * (1.0 - scene::GHOST as f64), ..l.clone() };
+        let at = doc.place(id)?;
+        let mut doc = doc.clone();
+        doc.insert(at, under);
+        Some(doc)
+    }
+
     /// 作品の全部の画面を、重ねられる状態にする。変わったレイヤーだけを描き直す。
     pub fn scenes(&mut self, doc: &Document) -> Vec<Scene> {
+        let faint = self.faint(doc);
+        let doc = faint.as_ref().unwrap_or(doc);
         let mut leaves: Vec<&Layer> = vec![];
         let mut alive = vec![];
         fn walk<'a>(list: &'a [Layer], leaves: &mut Vec<&'a Layer>, alive: &mut Vec<Id>) {

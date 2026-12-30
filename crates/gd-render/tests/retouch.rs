@@ -43,6 +43,11 @@ impl Bench {
         let w = self.doc.screens[0].width as usize;
         self.scene().flatten()[(y * w + x) * 4..][..4].try_into().unwrap()
     }
+    /// 薄く見せるのをやめれば、元どおりになるか。
+    fn same_as_ghost_free(&mut self, id: Id) {
+        assert_eq!(self.r.ghost.take(), Some(id));
+        self.same_as_fresh();
+    }
     /// 続きから描いた結果が、初めから描いた結果と同じか。
     fn same_as_fresh(&mut self) {
         let a = self.scene();
@@ -330,5 +335,31 @@ fn tiles_match_the_picture_with_masks() {
     for y in 0..TILE as usize {
         let (a, b) = (&all[(y * 600 + TILE as usize) * 4..][..TILE as usize * 4], &t[y * TILE as usize * 4..][..TILE as usize * 4]);
         assert!(a.iter().zip(b).all(|(a, b)| a.abs_diff(*b) <= 1), "{y}行目");
+    }
+}
+
+/// 消した所を戻す間は、隠れている部分が薄く見える。縁取りのある物も、フォルダも同じ。
+#[test]
+fn hidden_parts_can_be_seen_faintly() {
+    let red = Color::hex(0xff0000);
+    for (edge, folder) in [(false, false), (true, false), (true, true)] {
+        let mut b = Bench::new(120, 100, Some(Color::WHITE));
+        let mut id = b.push(Content::Shape(Shape { w: 80.0, h: 60.0, fill: Fill::Solid(red), ..Default::default() }));
+        b.layer(id).xf = Xf::at(20.0, 20.0);
+        if folder {
+            id = b.doc.group(&[id]).unwrap();
+        }
+        if edge {
+            b.layer(id).effects.strokes.push(Stroke { width: 4.0, color: Color::BLACK, corner: Default::default() });
+        }
+        let l = b.layer(id);
+        l.mask = Some(l.new_mask());
+        hide(l, &[(60.0, 0.0), (60.0, 100.0)], 30.0, false);
+        near(b.at(60, 50), [255; 4]);
+        near(b.at(30, 50), [255, 0, 0, 255]);
+        b.r.ghost = Some(id);
+        near(b.at(60, 50), [255, 166, 166, 255]);
+        near(b.at(30, 50), [255, 0, 0, 255]);
+        b.same_as_ghost_free(id);
     }
 }

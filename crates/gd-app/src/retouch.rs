@@ -31,12 +31,15 @@ impl App {
                 }
                 self.brush_bars(ui, 150.0);
                 if ui.available_width() > 300.0 {
-                    let on_paint = self.tab().and_then(|t| t.one()).is_some_and(|l| l.paint().is_some());
+                    let one = self.tab().and_then(|t| t.one());
+                    let on_paint = one.is_some_and(|l| l.paint().is_some());
+                    let lined = one.is_some_and(|l| !l.effects.strokes.is_empty());
                     let s = match (self.tool, self.back) {
                         (Tool::Brush, _) if on_paint => "選んでいる「描いた絵」に描きます",
                         (Tool::Brush, _) => "描くと、選んだもののすぐ上に新しいレイヤーができます",
                         (_, true) => "薄く見えている所をなぞると、元に戻ります",
                         _ if on_paint => "ブラシで描いた線を消します",
+                        _ if lined => "後から元に戻せます。縁取りは、残った形に付き直します",
                         _ => "隠すだけなので、後から元に戻せます",
                     };
                     ui.label(RichText::new(s).color(sub));

@@ -209,7 +209,7 @@ fn pictures_of_drawing() {
     s.tab().select(vec![logo]);
     s.run(Cmd::Tool(Tool::Eraser));
     let b = s.tab().bounds(logo).unwrap();
-    s.drag([b.x0, b.center().y], [b.x1, b.center().y]);
+    s.drag([b.x0, b.y0 + 70.0], [b.x1, b.y0 + 70.0]);
     s.shot(&d, "d2-eraser");
     s.app().back = true;
     s.shot(&d, "d3-back");
