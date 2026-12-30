@@ -11,6 +11,7 @@ mod panels;
 mod parts;
 mod retouch;
 mod sample;
+pub mod single;
 pub mod state;
 pub mod textedit;
 pub mod theme;
@@ -20,7 +21,10 @@ pub mod widgets;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        mpsc::{Receiver, channel},
+    },
 };
 
 use eframe::egui::{self, Popup, Ui, ViewportCommand};
@@ -131,6 +135,9 @@ pub struct App {
     quitting: bool,
     discard: bool,
     title: String,
+    /// 後から起動した物が渡してきた、開いてほしいファイル
+    mail: Option<Receiver<Vec<PathBuf>>>,
+    single: Option<single::Window>,
     /// OSの画面を出さない（検査用）
     pub headless: bool,
 }
@@ -191,10 +198,31 @@ impl App {
             quitting: false,
             discard: false,
             title: String::new(),
+            mail: None,
+            single: None,
             headless: false,
         };
         app.read_files(files, How::Open);
         app
+    }
+
+    /// 後から起動した物のファイルを、この窓で開くようにする。
+    pub fn listen(&mut self, ctx: &egui::Context, w: single::Window) {
+        let (tx, rx) = channel();
+        let ctx = ctx.clone();
+        w.listen(move |f| {
+            let _ = tx.send(f);
+            ctx.request_repaint();
+        });
+        (self.mail, self.single) = (Some(rx), Some(w));
+    }
+    fn read_mail(&mut self, ctx: &egui::Context) {
+        while let Some(files) = self.mail.as_ref().and_then(|m| m.try_recv().ok()) {
+            self.read_files(files, How::Open);
+            // 隠れていたら、前に出す
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
     }
 
     pub fn tab(&self) -> Option<&Tab> {
@@ -427,6 +455,7 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.time = ctx.input(|i| i.time);
         self.receive();
+        self.read_mail(ctx);
         self.closing_time(ctx);
     }
 

@@ -55,12 +55,21 @@ fn main() {
     let dir = settings_dir();
     report_crashes(dir.clone());
     let files: Vec<PathBuf> = env::args_os().skip(1).map(PathBuf::from).filter(|p| p.exists()).map(|p| std::path::absolute(&p).unwrap_or(p)).collect();
+    // もう開いている窓があれば、そこで開いてもらう
+    let mut first = None;
+    if let Some(d) = &dir {
+        first = gd_app::single::enter(d, &files);
+        if first.is_none() {
+            return;
+        }
+    }
     // 書体を調べるのは時間がかかるので、窓の準備と並べて進める
     let fonts = thread::spawn(|| Arc::new(gd_text::Fonts::system()));
     let maximized = dir.as_deref().map(gd_app::state::Settings::load).unwrap_or_default().maximized;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(gd_app::NAME)
+            .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../icon/app.png")).unwrap_or_default())
             .with_inner_size([1200.0, 700.0])
             .with_min_inner_size([900.0, 560.0])
             .with_maximized(maximized)
@@ -72,7 +81,9 @@ fn main() {
         options,
         Box::new(move |cc| {
             let fonts = fonts.join().map_err(|_| "書体を読み込めませんでした")?;
-            Ok(Box::new(gd_app::App::new(cc, fonts, dir, files)))
+            let mut app = gd_app::App::new(cc, fonts, dir, files);
+            first.into_iter().for_each(|w| app.listen(&cc.egui_ctx, w));
+            Ok(Box::new(app))
         }),
     );
     let Err(e) = result else { return };

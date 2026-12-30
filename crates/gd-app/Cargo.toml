@@ -21,6 +21,9 @@ serde.workspace = true
 serde_json.workspace = true
 unicode-segmentation.workspace = true
 
+[build-dependencies]
+winresource.workspace = true
+
 [dev-dependencies]
 ag-psd.workspace = true
 egui_kittest.workspace = true

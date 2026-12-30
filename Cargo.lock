@@ -1296,7 +1296,7 @@ dependencies = [
 
 [[package]]
 name = "gd-app"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "ag-psd",
  "eframe",
@@ -1315,11 +1315,12 @@ dependencies = [
  "serde_json",
  "tempfile",
  "unicode-segmentation",
+ "winresource",
 ]
 
 [[package]]
 name = "gd-core"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "kurbo",
  "rayon",
@@ -1329,7 +1330,7 @@ dependencies = [
 
 [[package]]
 name = "gd-export"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "ag-psd",
  "base64",
@@ -1348,7 +1349,7 @@ dependencies = [
 
 [[package]]
 name = "gd-io"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "ag-psd",
  "gd-core",
@@ -1364,14 +1365,14 @@ dependencies = [
 
 [[package]]
 name = "gd-pen"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "libloading",
 ]
 
 [[package]]
 name = "gd-render"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "gd-core",
  "gd-text",
@@ -1382,7 +1383,7 @@ dependencies = [
 
 [[package]]
 name = "gd-text"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "fontdb",
  "gd-core",
@@ -3484,10 +3485,12 @@ version = "1.2.3+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "26b1f26e9485c1fa43ee89fe76e9f3fb9e2e52bb227f8594b4d687496b83d073"
 dependencies = [
+ "indexmap",
  "serde_core",
  "serde_spanned",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 
@@ -3520,6 +3523,12 @@ checksum = "0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a"
 dependencies = [
  "winnow",
 ]
+
+[[package]]
+name = "toml_writer"
+version = "1.2.0+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "tracing"
@@ -4414,6 +4423,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "winresource"
+version = "0.1.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a2bc6d36480b829272a5bdabf08e6dca8004761c1da7e35efef800540c66221b"
+dependencies = [
+ "toml",
+ "version_check",
 ]
 
 [[package]]
