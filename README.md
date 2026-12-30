@@ -10,10 +10,12 @@ PhotoshopとIllustratorの経験がなくても使えることを目標にして
 ## 使い始める
 
 1. [Actions](https://github.com/YacobiHime/GraphicDesign_Software/actions/workflows/windows.yml)で一番上の緑の実行を開き、下の「Artifacts」から`windows`をダウンロードします（GitHubへのログインが必要です）。
-2. 解凍して`gd-app.exe`を開きます。インストールは要りません。
+2. 解凍して`GraphicSoft-Setup.exe`を開き、「インストール」を押します。管理者の許可は要りません。作品ファイル（`.gda`）を、ダブルクリックで開けるようになります。
 3. ホームの「練習用の作品で試す」で、操作を一通り試せます。
 
 初めて開く時に、Windowsが「PCが保護されました」と出すことがあります。配布元の署名がまだないためです。「詳細情報」→「実行」で開けます。
+
+インストールせずに試すだけなら、同じ所にある`GraphicSoft.exe`をそのまま開けます。取り除く時は、Windowsの「設定」→「アプリ」から消せます。作品と設定は残ります。
 
 ## できること
 
@@ -21,6 +23,8 @@ PhotoshopとIllustratorの経験がなくても使えることを目標にして
 - 文字を絵の上で直接打つ。縦書き、ルビ、何重もの縁取り、影、光彩、グラデーション、1クリックのスタイル
 - 四角・丸・星などの図形、レイヤー、フォルダ、合成モード、クリッピング
 - PNG・JPEGの書き出し。選んだ物だけを、背景を透明にして書き出すこともできる
+- レイヤーを分けたままのPSD（sai2・Photoshop用）と、拡大してもぼやけないSVGの書き出し
+- キー操作を「標準」「sai2寄せ」「Photoshop寄せ」から選ぶ。1つずつ変えることもできる
 - 分からない機能は`Ctrl+K`で探せる。「フチ」「アートボード」など、他のソフトの呼び名でも見つかる
 
 ゲームのUIを作る機能もあります。
@@ -41,8 +45,6 @@ PhotoshopとIllustratorの経験がなくても使えることを目標にして
 
 ![範囲選択と切り抜き](docs/images/region.jpg)
 
-PSDとSVGの書き出し、キー操作の変更、インストーラーは次の段階です。
-
 ## 自分で作る（開発者向け）
 
 [Rust](https://rustup.rs/)を入れて、次を実行します。
@@ -51,6 +53,8 @@ PSDとSVGの書き出し、キー操作の変更、インストーラーは次�
 cargo run --release -p gd-app
 cargo test --workspace
 ```
+
+インストーラーは[NSIS](https://nsis.sourceforge.io/)で作ります。使い方は`installer/setup.nsi`の先頭にあります。
 
 `prototype/index.html`は、実装の前に作ったUIの試作です。今のソフトとは細かい所が違います。
 
@@ -67,4 +71,4 @@ cargo test --workspace
 
 - PhotoshopとIllustratorの役割を**1つの画面**にまとめる
 - 絵はsai2で描く。このソフトで描くのは**軽い加筆まで**
-- 特定のゲームエンジンには寄せず、**PNGと汎用のJSON**で書き出す（SVGは後の段階）
+- 特定のゲームエンジンには寄せず、**PNG・SVGと汎用のJSON**で書き出す

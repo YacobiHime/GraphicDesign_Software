@@ -28,4 +28,5 @@ winresource.workspace = true
 ag-psd.workspace = true
 egui_kittest.workspace = true
 image.workspace = true
+resvg.workspace = true
 tempfile = "3"

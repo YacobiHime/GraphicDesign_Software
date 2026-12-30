@@ -17,6 +17,7 @@ use gd_core::{
 use gd_io::Result;
 use gd_render::{Tone, shift};
 use gd_text::Fonts;
+use rayon::prelude::*;
 
 use crate::bake::{Baker, Spot};
 
@@ -34,7 +35,21 @@ pub fn svg(doc: &Document, screen: usize, fonts: &Arc<Fonts>) -> Result<Svg> {
 
 /// `rect`の範囲を切り取って、SVGにする。
 pub(crate) fn draw(doc: &Document, list: &[Layer], rect: [i32; 4], background: Option<Color>, fonts: &Arc<Fonts>) -> Result<Svg> {
-    let mut w = Writer { b: Baker::new(doc, fonts), doc, view: rect, defs: String::new(), used: HashSet::new(), pictures: HashMap::new(), notes: vec![] };
+    // 絵の圧縮が一番重いので、先にまとめて並列に済ませる
+    let mut ids = HashSet::new();
+    let mut find = |l: &Layer| {
+        if let Content::Image { asset, .. } = l.content
+            && image_as_is(l)
+        {
+            ids.insert(asset);
+        }
+    };
+    list.iter().for_each(|l| walk_visible(l, &mut find));
+    let ready = ids
+        .into_par_iter()
+        .filter_map(|id| doc.assets.get(&id).filter(|a| a.width > 0 && a.height > 0).map(|a| Ok((id, png(a.width, a.height, &a.pixels)?))))
+        .collect::<Result<_>>()?;
+    let mut w = Writer { b: Baker::new(doc, fonts), doc, view: rect, defs: String::new(), used: HashSet::new(), ready, pictures: HashMap::new(), notes: vec![] };
     let mut body = String::new();
     let [x, y, x1, y1] = rect;
     let (width, height) = (x1 - x, y1 - y);
@@ -49,6 +64,17 @@ pub(crate) fn draw(doc: &Document, list: &[Layer], rect: [i32; 4], background: O
     Ok(Svg { text, notes: w.notes })
 }
 
+/// 焼かずに、元の絵のまま入れられるか。
+fn image_as_is(l: &Layer) -> bool {
+    !l.effects.has_edge() && l.effects.blur <= 0.0 && matches!(l.content, Content::Image { nine: None, .. })
+}
+fn walk_visible(l: &Layer, f: &mut impl FnMut(&Layer)) {
+    if l.visible {
+        f(l);
+        l.children().iter().for_each(|c| walk_visible(c, f));
+    }
+}
+
 struct Writer<'a> {
     b: Baker,
     doc: &'a Document,
@@ -56,6 +82,8 @@ struct Writer<'a> {
     defs: String,
     /// 使ったid
     used: HashSet<String>,
+    /// 圧縮し終えた絵
+    ready: HashMap<Id, String>,
     /// 置いた絵。何度使っても、中に入れるのは1回だけ
     pictures: HashMap<Id, String>,
     notes: Vec<String>,
@@ -158,7 +186,8 @@ impl Writer<'_> {
     fn list(&mut self, out: &mut String, list: &[Layer]) -> Result<()> {
         let mut rest = list;
         while let Some((base, more)) = rest.split_first() {
-            let clips = more.iter().take_while(|l| l.clip).count();
+            // 下地のないクリッピングは、ふつうに描く
+            let clips = if base.clip { 0 } else { more.iter().take_while(|l| l.clip).count() };
             let (on, next) = more.split_at(clips);
             rest = next;
             // 下地が隠れていれば、切り抜いた物も見えない
@@ -218,7 +247,7 @@ impl Writer<'_> {
         let as_is = match &l.content {
             Content::Text(_) => !(edge && l.mask.is_some()),
             Content::Shape(s) => !(edge && (l.mask.is_some() || s.fill == Fill::None)),
-            Content::Image { nine, .. } => !edge && fx.blur <= 0.0 && nine.is_none(),
+            Content::Image { .. } => image_as_is(l),
             Content::Paint { .. } => !edge,
             // 絵の端までぴったり塗ったフォルダは、SVGのぼかしだと端が透けてしまう
             Content::Folder(_) => !edge && fx.blur <= 0.0,
@@ -310,7 +339,7 @@ impl Writer<'_> {
             Some(id) => id.clone(),
             None => {
                 let id = self.id("picture");
-                let data = png(a.width, a.height, &a.pixels)?;
+                let Some(data) = self.ready.remove(&asset) else { return Ok(String::new()) };
                 let _ = writeln!(self.defs, r#"<image id="{id}" x="{}" y="{}" width="{}" height="{}" xlink:href="{data}"/>"#, a.origin[0], a.origin[1], a.width, a.height);
                 self.pictures.insert(asset, id.clone());
                 id
@@ -339,7 +368,14 @@ impl Writer<'_> {
             let fade = if c[3] < 1.0 { format!(r#" opacity="{}""#, num(c[3] as f64)) } else { String::new() };
             format!(r#"{}{} stroke-width="{}" stroke-linejoin="{join}"{fade}"#, paint("fill", solid), paint("stroke", solid), num(width * 2.0))
         };
-        let steps: Vec<f64> = fx.strokes.iter().scan(0.0, |sum, s| { *sum += s.width.max(0.0); Some(*sum) }).collect();
+        let steps: Vec<f64> = fx
+            .strokes
+            .iter()
+            .scan(0.0, |sum, s| {
+                *sum += s.width.max(0.0);
+                Some(*sum)
+            })
+            .collect();
         let (all, corner) = (steps.last().copied().unwrap_or(0.0), fx.strokes.last().map_or(Corner::Round, |s| s.corner));
         if let Some(s) = fx.shadow {
             let [r, g, b, a] = unit(s.color);
@@ -360,7 +396,12 @@ impl Writer<'_> {
         for (s, &w) in fx.strokes.iter().zip(&steps).rev().filter(|(s, _)| s.width > 0.0) {
             let _ = writeln!(out, r#"<path d="{d}"{}/>"#, grown(w, s.corner, unit(s.color)));
         }
-        let toned = |c: [f32; 4]| tone.map_or(c, |t| { let [r, g, b] = t.apply([c[0], c[1], c[2]]); [r, g, b, c[3]] });
+        let toned = |c: [f32; 4]| {
+            tone.map_or(c, |t| {
+                let [r, g, b] = t.apply([c[0], c[1], c[2]]);
+                [r, g, b, c[3]]
+            })
+        };
         let fill = match *fill {
             Fill::None => return,
             Fill::Solid(c) => paint("fill", toned(unit(c))),
@@ -373,7 +414,15 @@ impl Writer<'_> {
                 let n = if tone.is_some() { 16 } else { 1 };
                 let (a, b) = (unit(a), unit(b));
                 let id = self.id("fill");
-                let _ = write!(self.defs, r#"<linearGradient id="{id}" gradientUnits="userSpaceOnUse" x1="{}" y1="{}" x2="{}" y2="{}" gradientTransform="{}">"#, num(p.x), num(p.y), num(q.x), num(q.y), matrix(m));
+                let _ = write!(
+                    self.defs,
+                    r#"<linearGradient id="{id}" gradientUnits="userSpaceOnUse" x1="{}" y1="{}" x2="{}" y2="{}" gradientTransform="{}">"#,
+                    num(p.x),
+                    num(p.y),
+                    num(q.x),
+                    num(q.y),
+                    matrix(m)
+                );
                 for i in 0..=n {
                     let t = i as f32 / n as f32;
                     let c = toned(std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t));

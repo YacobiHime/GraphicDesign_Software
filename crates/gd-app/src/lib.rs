@@ -344,7 +344,14 @@ impl App {
             }
             Ask::ExportSelected => {
                 let name = self.tab().and_then(|t| Some(t.doc.layer_name(t.doc.layer(*t.sel.first()?)?))).unwrap_or_default();
-                let f = d.set_title("選んだものだけ書き出す").add_filter("PNG", &["png"]).add_filter("JPEG", &["jpg"]).add_filter("SVG", &["svg"]).add_filter("PSD", &["psd"]).set_file_name(format!("{name}.png")).save_file();
+                let f = d
+                    .set_title("選んだものだけ書き出す")
+                    .add_filter("PNG", &["png"])
+                    .add_filter("JPEG", &["jpg"])
+                    .add_filter("SVG", &["svg"])
+                    .add_filter("PSD", &["psd"])
+                    .set_file_name(format!("{name}.png"))
+                    .save_file();
                 f.into_iter().for_each(|p| self.export_selected(p));
             }
             Ask::Sai { then } => {

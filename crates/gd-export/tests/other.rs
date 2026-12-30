@@ -81,11 +81,15 @@ fn hide(l: &mut Layer, pts: &[[f64; 2]], size: f64) {
     l.mask.as_mut().unwrap().hide = Arc::new(now);
 }
 
-/// 白の上に置いた見た目の、差の平均と、はっきり違う画素の割合（%）。
-fn differ(a: &[u8], b: &[u8]) -> (f64, f64) {
+/// 白の上に置いた見た目の、画素ごとの差。
+fn off_by(a: &[u8], b: &[u8]) -> Vec<i32> {
     assert_eq!(a.len(), b.len());
     let on = |p: &[u8], i: usize| (p[i] as i32 * p[3] as i32 + 255 * (255 - p[3] as i32)) / 255;
-    let list: Vec<i32> = a.chunks_exact(4).zip(b.chunks_exact(4)).map(|(a, b)| (0..3).map(|i| (on(a, i) - on(b, i)).abs()).max().unwrap()).collect();
+    a.chunks_exact(4).zip(b.chunks_exact(4)).map(|(a, b)| (0..3).map(|i| (on(a, i) - on(b, i)).abs()).max().unwrap()).collect()
+}
+/// 差の平均と、はっきり違う画素の割合（%）。
+fn differ(a: &[u8], b: &[u8]) -> (f64, f64) {
+    let list = off_by(a, b);
     let n = list.len() as f64;
     (list.iter().sum::<i32>() as f64 / n, list.iter().filter(|&&d| d > 24).count() as f64 / n * 100.0)
 }
@@ -95,7 +99,13 @@ fn drawn_by_others(text: &str) -> Vec<u8> {
     let (w, h) = (t.size().width() as u32, t.size().height() as u32);
     let mut p = tiny_skia::Pixmap::new(w, h).unwrap();
     resvg::render(&t, tiny_skia::Transform::default(), &mut p.as_mut());
-    p.pixels().iter().flat_map(|p| { let c = p.demultiply(); [c.red(), c.green(), c.blue(), c.alpha()] }).collect()
+    p.pixels()
+        .iter()
+        .flat_map(|p| {
+            let c = p.demultiply();
+            [c.red(), c.green(), c.blue(), c.alpha()]
+        })
+        .collect()
 }
 fn save(name: &str, bytes: &[u8]) {
     if let Some(d) = std::env::var_os("GD_OUT") {
@@ -123,7 +133,8 @@ fn same_psd(name: &str, doc: &Document) -> PsdFile {
     let p = dir.path().join("a.psd");
     std::fs::write(&p, bytes).unwrap();
     let f = gd_io::open_psd(&p).unwrap();
-    assert!(differ(&f.merged.as_ref().unwrap().pixels, &picture(doc)).0 < 0.01, "{name}: 完成画像が違う");
+    // PSDは白に重ねた色で持つ決まりなので、透けた所は少し丸められる
+    assert!(off_by(&f.merged.as_ref().unwrap().pixels, &picture(doc)).into_iter().all(|d| d <= 2), "{name}: 完成画像が違う");
     let c = f.check(&fonts()).unwrap();
     assert!(c.mean < 0.3 && c.percent < 0.2, "{name}: レイヤーを重ね直すと違う {c:?}");
     assert_eq!(f.notes, Vec::<String>::new());
@@ -301,4 +312,27 @@ fn psd_masks_hide_the_outside() {
     let f = same_psd("window", &d);
     assert_eq!(tree(&f.layers), ["背景", "写真"]);
     same_svg("window", &d, 0.3, 0.2);
+}
+
+/// 下地のないクリッピングはふつうに描く。途中に空の物があっても、続きは落とさない。
+#[test]
+fn odd_clipping_looks_the_same() {
+    for bg in [None, Some(Color([255, 255, 0, 128]))] {
+        let mut d = page(bg);
+        add(&mut d, "下地なし1", [20.0, 20.0], rect(120.0, 80.0, hex(0x3050d0))).clip = true;
+        add(&mut d, "空", [30.0, 30.0], words("", 30.0, hex(0))).clip = true;
+        add(&mut d, "下地なし2", [180.0, 40.0], rect(120.0, 80.0, hex(0xd05030))).clip = true;
+        add(&mut d, "下地", [40.0, 180.0], round(300.0, 100.0, hex(0x40a060)));
+        add(&mut d, "空", [30.0, 30.0], words("", 30.0, hex(0))).clip = true;
+        add(&mut d, "切り抜き", [200.0, 150.0], rect(200.0, 90.0, hex(0xffffff))).clip = true;
+        add(&mut d, "空の下地", [30.0, 30.0], words("", 30.0, hex(0)));
+        add(&mut d, "見えない", [380.0, 20.0], rect(80.0, 80.0, hex(0x000000))).clip = true;
+        let px = picture(&d);
+        let at = |x: usize, y: usize| <[u8; 4]>::try_from(&px[(y * W as usize + x) * 4..][..4]).unwrap();
+        assert_eq!((at(60, 60), at(240, 80), at(260, 200)), ([0x30, 0x50, 0xd0, 255], [0xd0, 0x50, 0x30, 255], [255; 4]));
+        assert_eq!(at(420, 60), at(420, 120), "空の下地で切り抜いた物は見えない");
+        let name = format!("clip-{}", bg.is_some());
+        same_svg(&name, &d, 0.1, 0.1);
+        same_psd(&name, &d);
+    }
 }

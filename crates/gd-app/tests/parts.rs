@@ -370,10 +370,47 @@ fn any_order_of_operations_holds_together() {
             assert_eq!(names.len(), n, "素材の名前が重なった: {seed} {log:?}");
             assert!(!t.doc.screens.is_empty());
         }
+        let doc = s.doc().clone();
+        for n in 0..doc.screens.len() {
+            let (psd, svg) = same_elsewhere(&doc, n);
+            if std::env::var_os("GD_SEEDS").is_some() {
+                println!("{seed} 画面{n} PSD {psd:.3} SVG {svg:.3}");
+            }
+            assert!(psd < 0.6, "PSDのレイヤーを重ね直すと違う: {psd:.3} {seed} {log:?}");
+            assert!(svg < 2.5, "SVGの見た目が違う: {svg:.3} {seed} {log:?}");
+        }
         for _ in 0..200 {
             s.run(Undo);
         }
         s.tab().tidy();
         assert_eq!(s.doc().screens, first.screens, "全部戻すと、最初と同じになる: {seed} {log:?}");
     }
+}
+
+/// PSDとSVGにして、ほかの部品で描き直した時の、画面との差の平均。
+fn same_elsewhere(doc: &Document, screen: usize) -> (f64, f64) {
+    let fonts = test_fonts();
+    let ours = gd_render::Renderer::new(fonts.clone()).scenes(doc).remove(screen);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.psd");
+    std::fs::write(&path, gd_export::psd(doc, screen, &fonts).unwrap()).unwrap();
+    let f = gd_io::open_psd(&path).unwrap();
+    assert_eq!(f.merged.as_ref().unwrap().pixels.len(), ours.flatten().len());
+    let psd = f.check(&fonts).map_or(0.0, |c| c.mean as f64);
+
+    let s = gd_export::svg(doc, screen, &fonts).unwrap();
+    let t = resvg::usvg::Tree::from_str(&s.text, &Default::default(), &Default::default()).unwrap();
+    let mut p = resvg::tiny_skia::Pixmap::new(ours.width, ours.height).unwrap();
+    resvg::render(&t, Default::default(), &mut p.as_mut());
+    let on = |c: u8, a: u8| (c as i32 * a as i32 + 255 * (255 - a as i32)) / 255;
+    let sum: i64 = p
+        .pixels()
+        .iter()
+        .zip(ours.flatten().chunks_exact(4))
+        .map(|(a, b)| {
+            let a = a.demultiply();
+            [(a.red(), b[0]), (a.green(), b[1]), (a.blue(), b[2])].map(|(x, y)| (on(x, a.alpha()) - on(y, b[3])).abs()).into_iter().max().unwrap() as i64
+        })
+        .sum();
+    (psd, sum as f64 / (ours.width * ours.height) as f64)
 }

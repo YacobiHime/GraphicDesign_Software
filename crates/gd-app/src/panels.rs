@@ -541,7 +541,13 @@ impl App {
                 if icon_button(ui, "minus", false, Tip { name: "縮小", key: keys.show(Cmd::ZoomOut), ..Default::default() }).clicked() {
                     run = Some(Cmd::ZoomOut);
                 }
-                if icon_button(ui, "flip", v.flip, Tip { name: "表示を左右反転", help: "絵は変えずに、見え方だけを裏返します", key: keys.show(Cmd::FlipView), ..Default::default() }).clicked()
+                if icon_button(
+                    ui,
+                    "flip",
+                    v.flip,
+                    Tip { name: "表示を左右反転", help: "絵は変えずに、見え方だけを裏返します", key: keys.show(Cmd::FlipView), ..Default::default() },
+                )
+                .clicked()
                 {
                     run = Some(Cmd::FlipView);
                 }
@@ -1264,11 +1270,7 @@ impl App {
                 (Cmd::Delete, "trash", "削除"),
             ];
             for (c, i, name) in items {
-                if ui
-                    .add_enabled_ui(self.enabled(c), |ui| icon_button(ui, i, false, Tip { name, key: self.set.keys.show(c), ..Default::default() }))
-                    .inner
-                    .clicked()
-                {
+                if ui.add_enabled_ui(self.enabled(c), |ui| icon_button(ui, i, false, Tip { name, key: self.set.keys.show(c), ..Default::default() })).inner.clicked() {
                     run = Some(c);
                 }
             }

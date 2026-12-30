@@ -35,15 +35,11 @@ pub fn psd(doc: &Document, screen: usize, fonts: &Arc<Fonts>) -> Result<Vec<u8>>
     }
     children.extend(layers(&mut b, doc, &s.layers, area));
     let merged = Renderer::new(fonts.clone()).scenes(doc).swap_remove(screen).flatten();
-    let file = raw::Psd {
-        width: w as f64,
-        height: h as f64,
-        children: Some(children),
-        image_data: Some(raw::PixelData { width: w, height: h, data: merged }),
-        ..Default::default()
-    };
+    let file =
+        raw::Psd { width: w as f64, height: h as f64, children: Some(children), image_data: Some(raw::PixelData { width: w, height: h, data: merged }), ..Default::default() };
     // 書き込みの部品は、書けない物があると止まる作りなので、作業中の作品を巻き込まないようにする
-    catch_unwind(AssertUnwindSafe(|| ag_psd::write_psd(&file, &raw::WriteOptions { no_background: Some(true), ..Default::default() }))).map_err(|_| Error("PSDにできませんでした".into()))
+    catch_unwind(AssertUnwindSafe(|| ag_psd::write_psd(&file, &raw::WriteOptions { no_background: Some(true), ..Default::default() })))
+        .map_err(|_| Error("PSDにできませんでした".into()))
 }
 
 fn pixels(name: &str, r: [i32; 4], data: Vec<u8>) -> raw::Layer {
@@ -62,14 +58,22 @@ fn whole(l: &Layer) -> bool {
 
 fn layers(b: &mut Baker, doc: &Document, list: &[Layer], area: [i32; 4]) -> Vec<raw::Layer> {
     let mut out = vec![];
-    let mut gone = false;
+    // クリッピングの下地。まだなければNone、何も描かれていなければSome(false)
+    let mut base = None;
     for l in list {
         // 何も描かれていない物で切り抜いていた物は、どこにも見えない
-        if l.clip && gone {
+        if l.clip && base == Some(false) {
             continue;
         }
-        let one = layer(b, doc, l, area);
-        gone = one.is_none();
+        let mut one = layer(b, doc, l, area);
+        if !l.clip {
+            base = Some(one.is_some());
+        } else if base.is_none()
+            && let Some(n) = &mut one
+        {
+            // 下地がなければ、ふつうに描く。印を残すと、足した「背景」で切り抜かれる
+            n.clipping = Some(false);
+        }
         out.extend(one);
     }
     out

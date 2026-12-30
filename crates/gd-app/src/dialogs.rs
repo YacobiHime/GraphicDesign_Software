@@ -533,27 +533,29 @@ impl App {
                     });
                     ui.end_row();
                     ui.label("大きさ");
-                    ui.add_enabled_ui(x.format.resizes(), |ui| ui.horizontal(|ui| {
-                        if !x.format.resizes() {
-                            ui.label("元のまま");
-                            return;
-                        }
-                        let sizes = [None, Some(2048), Some(1200)];
-                        let now = if e.custom { 3 } else { sizes.iter().position(|s| *s == x.long_side).unwrap_or(3) };
-                        if let Some(n) = seg(ui, &[("元のまま", ""), ("長い辺 2048", ""), ("長い辺 1200", ""), ("自由", "")], now, None) {
-                            e.custom = n == 3;
-                            if n < 3 {
-                                x.long_side = sizes[n];
-                            } else {
-                                x.long_side = x.long_side.or(Some(1600));
+                    ui.add_enabled_ui(x.format.resizes(), |ui| {
+                        ui.horizontal(|ui| {
+                            if !x.format.resizes() {
+                                ui.label("元のまま");
+                                return;
                             }
-                        }
-                        if now == 3
-                            && let Some(v) = text_field(ui, "long", &x.long_side.unwrap_or(1600).to_string(), 60.0, "").and_then(|s| parse_number(&s))
-                        {
-                            x.long_side = Some(v.clamp(1.0, 16384.0) as u32);
-                        }
-                    }));
+                            let sizes = [None, Some(2048), Some(1200)];
+                            let now = if e.custom { 3 } else { sizes.iter().position(|s| *s == x.long_side).unwrap_or(3) };
+                            if let Some(n) = seg(ui, &[("元のまま", ""), ("長い辺 2048", ""), ("長い辺 1200", ""), ("自由", "")], now, None) {
+                                e.custom = n == 3;
+                                if n < 3 {
+                                    x.long_side = sizes[n];
+                                } else {
+                                    x.long_side = x.long_side.or(Some(1600));
+                                }
+                            }
+                            if now == 3
+                                && let Some(v) = text_field(ui, "long", &x.long_side.unwrap_or(1600).to_string(), 60.0, "").and_then(|s| parse_number(&s))
+                            {
+                                x.long_side = Some(v.clamp(1.0, 16384.0) as u32);
+                            }
+                        })
+                    });
                     ui.end_row();
                     ui.label("保存先");
                     ui.horizontal(|ui| {

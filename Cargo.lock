@@ -1310,6 +1310,7 @@ dependencies = [
  "image",
  "raw-window-handle",
  "rayon",
+ "resvg",
  "rfd",
  "serde",
  "serde_json",
