@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use eframe::egui::{Context, Key, Modifiers, OutputCommand};
+use eframe::egui::{Context, OutputCommand};
 use gd_core::{
     kurbo::{Affine, Point, Rect, Vec2},
     *,
@@ -119,6 +119,11 @@ pub enum Cmd {
     GoOn,
     Ruby,
     ResetCurves,
+    /// くっきり・ふんわりを決めて、ブラシを選ぶ
+    Hard,
+    Soft,
+    NextTab,
+    PrevTab,
 }
 
 pub struct Info {
@@ -126,6 +131,7 @@ pub struct Info {
     pub name: &'static str,
     /// 他のソフトでの呼び名など、探す時の手がかり
     pub words: &'static str,
+    /// 標準のキー。いくつもある時は空白で区切る
     pub key: &'static str,
 }
 
@@ -166,7 +172,9 @@ pub const COMMANDS: &[Info] = &[
     i(Cmd::RegionKeep, "囲んだ部分だけ残す", "", "切り抜き トリミング クロップ マスク 抜き出す"),
     i(Cmd::RegionCut, "囲んだ部分を消す", "", "切り取る くり抜く 穴 マスク"),
     i(Cmd::RegionSplit, "囲んだ部分を別のレイヤーに分ける", "", "切り分け 分離 移動 選択範囲"),
-    i(Cmd::Tool(Tool::Brush), "ブラシ", "B", "鉛筆 ペン 描く エアブラシ 加筆 筆 ペイント"),
+    i(Cmd::Tool(Tool::Brush), "ブラシ", "B N", "鉛筆 ペン 描く エアブラシ 加筆 筆 ペイント"),
+    i(Cmd::Hard, "くっきりしたブラシ", "", "鉛筆 ペン 筆 水彩筆 ハード"),
+    i(Cmd::Soft, "ふんわりしたブラシ", "", "エアブラシ ソフト ぼかし 影"),
     i(Cmd::Tool(Tool::Eraser), "消しゴム", "E", "消す マスク レイヤーマスク 隠す"),
     i(Cmd::Restore, "消した部分を元に戻す", "", "マスク 削除 レイヤーマスク 復元"),
     i(Cmd::RestoreBit, "消した部分を、なぞって少しずつ戻す", "", "マスク レイヤーマスク 復元 白で塗る"),
@@ -189,8 +197,10 @@ pub const COMMANDS: &[Info] = &[
     i(Cmd::Save, "保存", "Ctrl+S", "上書き"),
     i(Cmd::SaveAs, "名前を付けて保存…", "Ctrl+Shift+S", "別名"),
     i(Cmd::CloseTab, "作品を閉じる", "Ctrl+W", "タブ"),
+    i(Cmd::NextTab, "次の作品を表示", "Ctrl+Tab", "タブ 切り替え"),
+    i(Cmd::PrevTab, "前の作品を表示", "Ctrl+Shift+Tab", "タブ 切り替え"),
     i(Cmd::Undo, "元に戻す", "Ctrl+Z", "取り消し アンドゥ"),
-    i(Cmd::Redo, "やり直す", "Ctrl+Y", "リドゥ"),
+    i(Cmd::Redo, "やり直す", "Ctrl+Y Ctrl+Shift+Z", "リドゥ"),
     i(Cmd::Cut, "切り取り", "Ctrl+X", "カット"),
     i(Cmd::Copy, "コピー", "Ctrl+C", ""),
     i(Cmd::Paste, "貼り付け", "Ctrl+V", "ペースト"),
@@ -235,7 +245,7 @@ pub const COMMANDS: &[Info] = &[
     i(Cmd::Labels, "道具の名前を表示・隠す", "", "ラベル"),
     i(Cmd::Pro, "かんたん・くわしい", "", "詳細 数値"),
     i(Cmd::Find, "機能を探す", "Ctrl+K", "検索"),
-    i(Cmd::Keys, "キー操作の一覧", "F1", "ショートカット ヘルプ"),
+    i(Cmd::Keys, "キー操作の一覧と変更…", "F1", "ショートカット ヘルプ キーボード カスタマイズ 割り当て"),
     i(Cmd::Settings, "設定…", "", "環境設定 sai2の場所 自動の控え"),
     i(Cmd::Inspect, "動作確認…", "", "筆圧 PSD 不具合 テスト"),
     i(Cmd::Practice, "練習用の作品を開く", "", "チュートリアル 使い方 見本"),
@@ -258,28 +268,6 @@ pub fn fold(s: &str) -> String {
 
 pub fn info(c: Cmd) -> Option<&'static Info> {
     COMMANDS.iter().find(|i| i.cmd == c)
-}
-
-/// 押されたキーに合う命令。
-pub fn by_key(key: Key, m: Modifiers) -> Option<Cmd> {
-    let ctrl = m.command || m.ctrl;
-    // キーボードの種類で「+」の場所が違うので、近いキーも受け付ける
-    if ctrl && !m.alt {
-        match key {
-            Key::Plus | Key::Equals | Key::Semicolon => return Some(Cmd::ZoomIn),
-            Key::Minus => return Some(Cmd::ZoomOut),
-            Key::Z if m.shift => return Some(Cmd::Redo),
-            _ => {}
-        }
-    }
-    let name = match key {
-        Key::OpenBracket | Key::OpenCurlyBracket => "[",
-        Key::CloseBracket | Key::CloseCurlyBracket => "]",
-        Key::Backspace => "Delete",
-        k => k.symbol_or_name(),
-    };
-    let want = format!("{}{}{}{name}", if ctrl { "Ctrl+" } else { "" }, if m.alt { "Alt+" } else { "" }, if m.shift { "Shift+" } else { "" });
-    COMMANDS.iter().find(|i| i.key == want).map(|i| i.cmd)
 }
 
 #[rustfmt::skip]
@@ -347,6 +335,7 @@ impl App {
         match c {
             Cmd::Undo => t.history.can_undo() || t.typing.is_some(),
             Cmd::Redo => t.history.can_redo(),
+            Cmd::NextTab | Cmd::PrevTab => self.tabs.len() > 1,
             Cmd::Cut
             | Cmd::Copy
             | Cmd::Duplicate
@@ -442,7 +431,7 @@ impl App {
             Cmd::Home => return self.home = true,
             Cmd::Settings => return self.dialog = Some(Dialog::Settings),
             Cmd::Find => return self.dialog = Some(Dialog::Find { query: String::new(), at: 0 }),
-            Cmd::Keys => return self.dialog = Some(Dialog::Keys),
+            Cmd::Keys => return self.dialog = Some(Dialog::Keys(Default::default())),
             Cmd::Inspect => return self.dialog = Some(Dialog::Inspect(Default::default())),
             Cmd::Practice => return self.open_practice(),
             Cmd::Look => return self.set.dark = !self.set.dark,
@@ -455,6 +444,14 @@ impl App {
                 return self.hsv.update(self.color);
             }
             Cmd::Tool(t) => return self.set_tool(t),
+            Cmd::Hard | Cmd::Soft => {
+                self.set.use_air = c == Cmd::Soft;
+                return self.set_tool(Tool::Brush);
+            }
+            Cmd::NextTab | Cmd::PrevTab => {
+                let n = self.tabs.len();
+                return self.show_tab((self.cur + if c == Cmd::NextTab { 1 } else { n - 1 }) % n);
+            }
             Cmd::Save => return self.save(self.cur, None),
             Cmd::SaveAs => return self.ask = Some(Ask::SaveAs { uid: self.tabs[self.cur].uid }),
             Cmd::CloseTab => return self.close_tab(self.cur),

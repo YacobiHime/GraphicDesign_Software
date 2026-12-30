@@ -37,7 +37,6 @@ pub struct ToolInfo {
     pub tool: Tool,
     pub icon: &'static str,
     pub name: &'static str,
-    pub key: &'static str,
     pub help: &'static str,
     pub also: &'static str,
 }
@@ -45,19 +44,19 @@ pub struct ToolInfo {
 /// Noneは区切り線
 #[rustfmt::skip]
 pub const TOOLS: &[Option<ToolInfo>] = &[
-    Some(ToolInfo { tool: Tool::Select, icon: "select", name: "選択", key: "V", help: "クリックで選び、ドラッグで動かす。角をドラッグすると大きさが変わる。", also: "sai2の「移動」、Photoshopの「移動ツール」" }),
-    Some(ToolInfo { tool: Tool::Region, icon: "region", name: "範囲選択", key: "M", help: "ドラッグで囲む。囲んだ部分だけを残したり、消したりできる。", also: "sai2の「選択範囲」「投げ縄」、Photoshopの「選択ツール」「切り抜き」" }),
-    Some(ToolInfo { tool: Tool::Text, icon: "text", name: "文字", key: "T", help: "クリックした場所に文字を置く。置いた文字は後から何度でも書き換えられる。", also: "sai2の「文字」" }),
-    Some(ToolInfo { tool: Tool::Shape, icon: "shape", name: "図形", key: "U", help: "ドラッグで四角や丸を描く。Shiftで正方形・正円。", also: "sai2の「図形」" }),
-    Some(ToolInfo { tool: Tool::Pen, icon: "pen", name: "ペン", key: "P", help: "クリックで点を置き、ドラッグで曲線にする。描いた後も、点を動かして直せる。", also: "sai2の「ペン入れレイヤー」、Illustrator・Photoshopの「ペンツール」" }),
+    Some(ToolInfo { tool: Tool::Select, icon: "select", name: "選択", help: "クリックで選び、ドラッグで動かす。角をドラッグすると大きさが変わる。", also: "sai2の「移動」、Photoshopの「移動ツール」" }),
+    Some(ToolInfo { tool: Tool::Region, icon: "region", name: "範囲選択", help: "ドラッグで囲む。囲んだ部分だけを残したり、消したりできる。", also: "sai2の「選択範囲」「投げ縄」、Photoshopの「選択ツール」「切り抜き」" }),
+    Some(ToolInfo { tool: Tool::Text, icon: "text", name: "文字", help: "クリックした場所に文字を置く。置いた文字は後から何度でも書き換えられる。", also: "sai2の「文字」" }),
+    Some(ToolInfo { tool: Tool::Shape, icon: "shape", name: "図形", help: "ドラッグで四角や丸を描く。Shiftで正方形・正円。", also: "sai2の「図形」" }),
+    Some(ToolInfo { tool: Tool::Pen, icon: "pen", name: "ペン", help: "クリックで点を置き、ドラッグで曲線にする。描いた後も、点を動かして直せる。", also: "sai2の「ペン入れレイヤー」、Illustrator・Photoshopの「ペンツール」" }),
     None,
-    Some(ToolInfo { tool: Tool::Brush, icon: "brush", name: "ブラシ", key: "B", help: "手で描く。描く場所がなければ、描画レイヤーが自動でできる。", also: "sai2の「ペン」「エアブラシ」（Nキーでも選べる）" }),
-    Some(ToolInfo { tool: Tool::Eraser, icon: "eraser", name: "消しゴム", key: "E", help: "絵や文字の一部を消す。隠すだけなので、後から元に戻せる。", also: "sai2の「消しゴム」、Photoshopの「レイヤーマスク」" }),
-    Some(ToolInfo { tool: Tool::Fill, icon: "fill", name: "塗り", key: "G", help: "クリックした文字や図形を、今の色で塗る。", also: "sai2の「バケツ」" }),
-    Some(ToolInfo { tool: Tool::Drop, icon: "drop", name: "スポイト", key: "I", help: "クリックした場所の色を取る。文字や図形の道具なら、右クリックでも取れる。", also: "sai2の「スポイト」" }),
+    Some(ToolInfo { tool: Tool::Brush, icon: "brush", name: "ブラシ", help: "手で描く。描く場所がなければ、描画レイヤーが自動でできる。", also: "sai2の「ペン」「エアブラシ」" }),
+    Some(ToolInfo { tool: Tool::Eraser, icon: "eraser", name: "消しゴム", help: "絵や文字の一部を消す。隠すだけなので、後から元に戻せる。", also: "sai2の「消しゴム」、Photoshopの「レイヤーマスク」" }),
+    Some(ToolInfo { tool: Tool::Fill, icon: "fill", name: "塗り", help: "クリックした文字や図形を、今の色で塗る。", also: "sai2の「バケツ」" }),
+    Some(ToolInfo { tool: Tool::Drop, icon: "drop", name: "スポイト", help: "クリックした場所の色を取る。文字や図形の道具なら、右クリックでも取れる。", also: "sai2の「スポイト」" }),
     None,
-    Some(ToolInfo { tool: Tool::Screen, icon: "board", name: "画面", key: "A", help: "何もない所をドラッグして、新しい画面（書き出す枠）を作る。", also: "Illustratorの「アートボード」" }),
-    Some(ToolInfo { tool: Tool::Hand, icon: "hand", name: "表示移動", key: "Space", help: "ドラッグで表示位置を動かす。スペースキーを押している間だけでも使える。", also: "sai2の「スペース＋ドラッグ」" }),
+    Some(ToolInfo { tool: Tool::Screen, icon: "board", name: "画面", help: "何もない所をドラッグして、新しい画面（書き出す枠）を作る。", also: "Illustratorの「アートボード」" }),
+    Some(ToolInfo { tool: Tool::Hand, icon: "hand", name: "表示移動", help: "ドラッグで表示位置を動かす。スペースキーを押している間だけでも使える。", also: "sai2の「スペース＋ドラッグ」" }),
 ];
 pub fn tool_info(t: Tool) -> &'static ToolInfo {
     TOOLS.iter().flatten().find(|i| i.tool == t).expect("すべての道具が表にある")
@@ -668,6 +667,7 @@ pub struct Settings {
     pub line_fill: bool,
     /// 筆圧を、WinTabという古い方式で受け取る。Windows Inkを切っている人のため
     pub wintab: bool,
+    pub keys: crate::keys::Keys,
     /// 窓を最大化して使っているか。次に開く時も同じにする
     pub maximized: bool,
 }
@@ -694,6 +694,7 @@ impl Default for Settings {
             line_width: 6.0,
             line_fill: false,
             wintab: false,
+            keys: Default::default(),
             maximized: true,
         }
     }

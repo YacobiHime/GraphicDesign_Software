@@ -5,6 +5,7 @@ pub mod commands;
 pub mod dialogs;
 mod icons;
 pub mod jobs;
+pub mod keys;
 mod materials;
 mod panels;
 mod parts;
@@ -415,7 +416,7 @@ impl App {
         let keys: Vec<_> =
             ctx.input(|i| i.events.iter().filter_map(|e| if let egui::Event::Key { key, pressed: true, modifiers, .. } = e { Some((*key, *modifiers)) } else { None }).collect());
         for (k, m) in keys {
-            if let Some(c) = commands::by_key(k, m).filter(|c| self.enabled(*c)) {
+            if let Some(c) = self.set.keys.find(k, m).filter(|c| self.enabled(*c)) {
                 self.run(c, ctx);
             }
         }

@@ -21,7 +21,7 @@ pub enum Dialog {
         query: String,
         at: usize,
     },
-    Keys,
+    Keys(crate::keys::KeysState),
     Settings,
     Inspect(Inspect),
     Message {
@@ -301,7 +301,7 @@ impl App {
             Dialog::New(n) => keep = self.new_dialog(ctx, n),
             Dialog::Export(e) => keep = self.export_dialog(ctx, e),
             Dialog::Find { query, at } => keep = self.find_dialog(ctx, query, at),
-            Dialog::Keys => keep = !dialog(ctx, "キー操作の一覧", vec2(720.0, 640.0), keys),
+            Dialog::Keys(k) => keep = self.keys_dialog(ctx, k),
             Dialog::Settings => keep = self.settings_dialog(ctx),
             Dialog::Inspect(i) => keep = self.inspect_dialog(ctx, i),
             Dialog::Message { title, text } => {
@@ -625,7 +625,7 @@ impl App {
                         );
                         let dim = if self.enabled(i.cmd) { 1.0 } else { 0.6 };
                         ui.painter().text(r.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, i.name, font(13.0), if on { c.accink } else { c.ink }.gamma_multiply(dim));
-                        ui.painter().text(r.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, i.key, font(12.0), if on { c.accink } else { c.sub });
+                        ui.painter().text(r.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, self.set.keys.show(i.cmd), font(12.0), if on { c.accink } else { c.sub });
                         res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, i.name));
                         if on && ui.input(|i| i.key_pressed(Key::ArrowDown) || i.key_pressed(Key::ArrowUp)) {
                             res.scroll_to_me(None);
@@ -679,6 +679,15 @@ impl App {
                         note(ui, "太さが変わらない時だけ、WinTabにしてください。「ヘルプ」の「動作確認」で、届いているか確かめられます。");
                     });
                     ui.end_row();
+                    ui.label("キー操作");
+                    ui.vertical(|ui| {
+                        self.base_choice(ui);
+                        if button(ui, "1つずつ変える…").clicked() {
+                            self.dialog = Some(Dialog::Keys(Default::default()));
+                        }
+                    });
+                    ui.end_row();
+                    let s = &mut self.set;
                     ui.label("自動の控え");
                     ui.vertical(|ui| {
                         let list = [1, 3, 5, 10];
@@ -802,36 +811,6 @@ fn ask_save(ctx: &egui::Context, text: &str, yes: &str, no: &str) -> Option<usiz
         });
     });
     hit.or(close.then_some(2))
-}
-
-fn keys(ui: &mut Ui) {
-    #[rustfmt::skip]
-    let groups: [(&str, &[(&str, &str)]); 4] = [
-        ("表示（sai2と同じ）", &[("表示を動かす", "スペース＋ドラッグ"), ("表示を回す", "Alt＋スペース＋ドラッグ"), ("拡大・縮小", "ホイール"), ("拡大（クリック）", "Ctrl＋スペース＋クリック"), ("横に動かす", "Shift＋ホイール")]),
-        ("マウスとペン", &[("どの道具でも動かす", "Ctrl＋ドラッグ"), ("選んで動かす", "Ctrl＋Shift＋ドラッグ"), ("複製しながら動かす", "Alt＋ドラッグ"), ("まっすぐ動かす", "Shift＋ドラッグ"), ("ぴったり合わせない", "動かしている間にCtrl"), ("一緒に選ぶ", "Shift＋クリック"), ("色を取る（描く道具）", "右クリック／Alt＋クリック"), ("1pxずつ動かす", "矢印キー（Shiftで10px）")]),
-        ("描く道具", &[("ブラシ・消しゴムの大きさ", "[ と ]／Ctrl＋Alt＋ドラッグ"), ("濃さ", "数字キー（5で50%、0で100%）"), ("真っすぐつなぐ", "Shift＋クリック"), ("ブラシ", "Nでも選べる（sai2と同じ）"), ("囲んだ所を消す", "範囲選択の間にDelete"), ("ペン：描き終わる", "Enter／最後の点をもう一度クリック"), ("ペン：1つ戻す", "Backspace"), ("ペン：角と曲線の切り替え", "点をAlt＋クリック")]),
-        ("文字を打っている時", &[("終わる", "Esc／Ctrl+Enter"), ("改行", "Enter"), ("全部を選ぶ", "Ctrl+A")]),
-    ];
-    foot(ui, |ui| {
-        ScrollArea::vertical().max_height(520.0).auto_shrink([false, true]).show(ui, |ui| {
-            let line = |ui: &mut Ui, a: &str, b: &str| {
-                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 23.0), Sense::hover());
-                ui.painter().text(r.left_center(), Align2::LEFT_CENTER, a, font(13.0), pal(ui).ink);
-                ui.painter().text(r.right_center(), Align2::RIGHT_CENTER, b, font(12.5), pal(ui).sub);
-            };
-            ui.spacing_mut().item_spacing.x = 26.0;
-            ui.set_max_width(ui.available_width() - 12.0);
-            ui.columns(2, |c| {
-                for (t, list) in groups {
-                    c[0].label(RichText::new(t).font(bold(13.5)));
-                    list.iter().for_each(|(a, b)| line(&mut c[0], a, b));
-                    c[0].add_space(12.0);
-                }
-                c[1].label(RichText::new("キー").font(bold(13.5)));
-                COMMANDS.iter().filter(|i| !i.key.is_empty()).for_each(|i| line(&mut c[1], i.name, i.key));
-            });
-        });
-    });
 }
 
 pub fn pictures_dir() -> Option<PathBuf> {

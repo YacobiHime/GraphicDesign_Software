@@ -226,10 +226,10 @@ impl App {
             if let Some(ed) = &mut t.typing {
                 if let Event::Key { key, pressed: true, modifiers, .. } = e
                     && ed.preedit.is_none()
-                    && (modifiers.command || matches!(key, Key::F1))
+                    && (modifiers.command || key.name().len() > 1 && key.name().starts_with('F'))
                     && !matches!(key, Key::A | Key::Z | Key::Y | Key::Enter | Key::Home | Key::End | Key::Backspace | Key::Delete)
                     && !matches!(key, Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown)
-                    && let Some(c) = commands::by_key(*key, *modifiers)
+                    && let Some(c) = self.set.keys.find(*key, *modifiers)
                 {
                     self.run(c, ctx);
                     continue;
@@ -332,12 +332,11 @@ impl App {
             }
             Key::Delete | Key::Backspace if self.tool == Tool::Pen && self.enabled(Cmd::DropNode) => return self.run(Cmd::DropNode, ctx),
             Key::Delete | Key::Backspace if self.enabled(Cmd::RegionCut) => return self.run(Cmd::RegionCut, ctx),
-            Key::N if !ctrl && !m.alt && !m.shift => return self.run(Cmd::Tool(Tool::Brush), ctx),
             Key::Enter if self.enabled(Cmd::EnterPart) => return self.run(Cmd::EnterPart, ctx),
             Key::Enter => return self.run(Cmd::EditText, ctx),
             _ => {}
         }
-        if let Some(c) = commands::by_key(key, m)
+        if let Some(c) = self.set.keys.find(key, m)
             && (!repeat || matches!(c, Cmd::Undo | Cmd::Redo | Cmd::ZoomIn | Cmd::ZoomOut | Cmd::Forward | Cmd::Backward))
         {
             self.run(c, ctx);
@@ -1460,8 +1459,8 @@ impl App {
                         }
                     }
                     ui.separator();
-                    for (c, i, name, key) in [(Cmd::Duplicate, "copy", "複製", "Ctrl+J"), (Cmd::Delete, "trash", "削除", "Delete")] {
-                        if sized_icon(ui, i, false, Tip { name, key, ..Default::default() }, 29.0, 18.0).clicked() {
+                    for (c, i, name) in [(Cmd::Duplicate, "copy", "複製"), (Cmd::Delete, "trash", "削除")] {
+                        if sized_icon(ui, i, false, Tip { name, key: self.set.keys.show(c), ..Default::default() }, 29.0, 18.0).clicked() {
                             run = Some(c);
                         }
                     }

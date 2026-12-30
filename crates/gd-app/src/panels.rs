@@ -77,7 +77,7 @@ impl App {
                 }
                 _ => i.name,
             };
-            let b = egui::Button::new(name).shortcut_text(RichText::new(i.key).small().weak()).min_size(vec2(230.0, 24.0));
+            let b = egui::Button::new(name).shortcut_text(RichText::new(self.set.keys.show(c)).small().weak()).min_size(vec2(230.0, 24.0));
             if ui.add_enabled(self.enabled(c), b).clicked() {
                 hit = Some(c);
                 ui.close();
@@ -104,7 +104,7 @@ impl App {
             ui.add_space(6.0);
             for (c, i) in [(Cmd::Undo, "undo"), (Cmd::Redo, "redo")] {
                 let Some(info) = commands::info(c) else { continue };
-                if ui.add_enabled_ui(self.enabled(c), |ui| icon_button(ui, i, false, Tip { name: info.name, key: info.key, ..Default::default() })).inner.clicked() {
+                if ui.add_enabled_ui(self.enabled(c), |ui| icon_button(ui, i, false, Tip { name: info.name, key: self.set.keys.show(c), ..Default::default() })).inner.clicked() {
                     run = Some(c);
                 }
             }
@@ -114,12 +114,12 @@ impl App {
             ui.painter().rect(r, 4.0, p.field, Pen::new(1.0, if res.hovered() { p.acc } else { p.line }), StrokeKind::Inside);
             icon(ui.painter(), "find", r.left_center() + vec2(16.0, 0.0), 17.0, p.sub);
             ui.painter().text(r.left_center() + vec2(32.0, 0.0), Align2::LEFT_CENTER, "機能を探す", font(13.0), p.sub);
-            ui.painter().text(r.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, "Ctrl+K", font(11.5), p.sub);
+            ui.painter().text(r.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, self.set.keys.show(Cmd::Find), font(11.5), p.sub);
             res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "機能を探す"));
             if tip(
                 res,
                 Tip {
-                    name: "機能を探す", help: "「フチ」「アートボード」など、他のソフトの呼び名でも見つかります", key: "Ctrl+K", ..Default::default()
+                    name: "機能を探す", help: "「フチ」「アートボード」など、他のソフトの呼び名でも見つかります", key: self.set.keys.show(Cmd::Find), ..Default::default()
                 },
             )
             .clicked()
@@ -132,7 +132,7 @@ impl App {
                         run = Some(Cmd::Export);
                     }
                     ui.add_space(4.0);
-                    if icon_button(ui, "save", false, Tip { name: "保存", key: "Ctrl+S", ..Default::default() }).clicked() {
+                    if icon_button(ui, "save", false, Tip { name: "保存", key: self.set.keys.show(Cmd::Save), ..Default::default() }).clicked() {
                         run = Some(Cmd::Save);
                     }
                     if self.jobs.busy + self.jobs.saving > 0 {
@@ -418,7 +418,11 @@ impl App {
                 ui.add_space(9.0);
                 continue;
             };
-            if tool_button(ui, i.icon, self.tool == i.tool, self.set.labels, Tip { name: i.name, help: i.help, key: i.key, also: i.also }).clicked() {
+            let mut key = self.set.keys.of(Cmd::Tool(i.tool)).join("／");
+            if i.tool == Tool::Hand {
+                key = if key.is_empty() { "スペース".into() } else { format!("{key}／スペース") };
+            }
+            if tool_button(ui, i.icon, self.tool == i.tool, self.set.labels, Tip { name: i.name, help: i.help, key: &key, also: i.also }).clicked() {
                 self.set_tool(i.tool);
             }
         }
@@ -515,17 +519,18 @@ impl App {
         ui.horizontal_centered(|ui| {
             ui.with_layout(Layout::right_to_left(EAlign::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
+                let keys = &self.set.keys;
                 let v = &mut self.tabs[self.cur].view;
                 let mid = v.center();
-                if icon_button(ui, "fit", false, Tip { name: "全体を表示", key: "Ctrl+0", ..Default::default() }).clicked() {
+                if icon_button(ui, "fit", false, Tip { name: "全体を表示", key: keys.show(Cmd::Fit), ..Default::default() }).clicked() {
                     run = Some(Cmd::Fit);
                 }
                 let (r, res) = ui.allocate_exact_size(vec2(46.0, 24.0), Sense::click());
                 ui.painter().text(r.right_center(), Align2::RIGHT_CENTER, format!("{:.0}%", v.zoom * 100.0), font(12.5), pal(ui).ink);
-                if tip(res, Tip { name: "実寸で表示", help: "押すと100%にします", key: "Ctrl+1", ..Default::default() }).clicked() {
+                if tip(res, Tip { name: "実寸で表示", help: "押すと100%にします", key: keys.show(Cmd::Actual), ..Default::default() }).clicked() {
                     run = Some(Cmd::Actual);
                 }
-                if icon_button(ui, "plus", false, Tip { name: "拡大", key: "Ctrl++", ..Default::default() }).clicked() {
+                if icon_button(ui, "plus", false, Tip { name: "拡大", key: keys.show(Cmd::ZoomIn), ..Default::default() }).clicked() {
                     run = Some(Cmd::ZoomIn);
                 }
                 let mut z = v.zoom.log2();
@@ -533,10 +538,10 @@ impl App {
                 if ui.add(egui::Slider::new(&mut z, -5.0..=5.0).show_value(false)).changed() {
                     v.change(mid, |v| v.zoom = 2f64.powf(z));
                 }
-                if icon_button(ui, "minus", false, Tip { name: "縮小", key: "Ctrl+-", ..Default::default() }).clicked() {
+                if icon_button(ui, "minus", false, Tip { name: "縮小", key: keys.show(Cmd::ZoomOut), ..Default::default() }).clicked() {
                     run = Some(Cmd::ZoomOut);
                 }
-                if icon_button(ui, "flip", v.flip, Tip { name: "表示を左右反転", help: "絵は変えずに、見え方だけを裏返します", key: "H", ..Default::default() }).clicked()
+                if icon_button(ui, "flip", v.flip, Tip { name: "表示を左右反転", help: "絵は変えずに、見え方だけを裏返します", key: keys.show(Cmd::FlipView), ..Default::default() }).clicked()
                 {
                     run = Some(Cmd::FlipView);
                 }
@@ -557,6 +562,15 @@ impl App {
                     ui.spacing_mut().item_spacing.x = 5.0;
                     ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
                     for (n, (k, what)) in hints.iter().enumerate() {
+                        // 変えられるキーは、今の割り当てで出す
+                        let k = match *k {
+                            "Ctrl+G" => self.set.keys.show(Cmd::Group),
+                            "Ctrl+Shift+G" => self.set.keys.show(Cmd::Ungroup),
+                            k => k,
+                        };
+                        if k.is_empty() {
+                            continue;
+                        }
                         // 途中で切れるくらいなら、その案内は出さない
                         let w = |s: &str, f| ui.painter().layout_no_wrap(s.to_owned(), f, Color32::WHITE).size().x;
                         if w(k, bold(12.5)) + w(what, font(12.5)) + 26.0 > ui.available_width() {
@@ -565,7 +579,7 @@ impl App {
                         if n > 0 {
                             ui.separator();
                         }
-                        ui.label(RichText::new(*k).font(bold(12.5)));
+                        ui.label(RichText::new(k).font(bold(12.5)));
                         ui.label(RichText::new(*what).font(font(12.5)).color(pal(ui).sub));
                     }
                 });
@@ -758,7 +772,7 @@ impl App {
             ui.painter().rect_filled(r.with_min_x(r.right() - two), 3.0, color32(self.color2));
             ui.painter().rect_stroke(r.with_max_x(r.right() - two - 4.0), 3.0, Pen::new(1.0, p.line), StrokeKind::Inside);
             ui.painter().rect_stroke(r.with_min_x(r.right() - two), 3.0, Pen::new(1.0, p.line), StrokeKind::Inside);
-            if tip(res, Tip { name: "2つの色を入れ替える", key: "X", ..Default::default() }).clicked() {
+            if tip(res, Tip { name: "2つの色を入れ替える", key: self.set.keys.show(Cmd::SwapColors), ..Default::default() }).clicked() {
                 std::mem::swap(&mut self.color, &mut self.color2);
                 let c = self.color;
                 self.apply_color(c);
@@ -1251,7 +1265,7 @@ impl App {
             ];
             for (c, i, name) in items {
                 if ui
-                    .add_enabled_ui(self.enabled(c), |ui| icon_button(ui, i, false, Tip { name, key: commands::info(c).map_or("", |i| i.key), ..Default::default() }))
+                    .add_enabled_ui(self.enabled(c), |ui| icon_button(ui, i, false, Tip { name, key: self.set.keys.show(c), ..Default::default() }))
                     .inner
                     .clicked()
                 {
