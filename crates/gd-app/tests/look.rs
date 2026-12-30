@@ -85,7 +85,7 @@ fn sample_psd() {
         ("肌", paint(&|x, y| ball(x, y, 600.0, 470.0, 165.0, 185.0).then_some([255, 226, 208]))),
         ("目", paint(&|x, y| (ball(x, y, 535.0, 480.0, 24.0, 38.0) || ball(x, y, 665.0, 480.0, 24.0, 38.0)).then_some([60, 90, 170]))),
     ];
-    let px = |data: Vec<u8>| raw::PixelData { width: w, height: h, data, ..Default::default() };
+    let px = |data: Vec<u8>| raw::PixelData { width: w, height: h, data };
     let mut merged = vec![0u8; (w * h * 4) as usize];
     for (_, l) in &list {
         merged.chunks_exact_mut(4).zip(l.chunks_exact(4)).filter(|(_, s)| s[3] > 0).for_each(|(d, s)| d.copy_from_slice(s));
@@ -170,4 +170,87 @@ fn pictures_of_game_parts() {
     s.app().toast = None;
     s.h.set_size(eframe::egui::vec2(1360.0, 1500.0));
     s.shot(&d, "g9-props");
+}
+
+/// 描く道具と加工。
+#[test]
+#[ignore = "人が見るための絵を作る"]
+fn pictures_of_drawing() {
+    use eframe::egui::{Event, PointerButton};
+    use gd_app::state::Tool;
+    use gd_core::{Color, Content};
+    let Some((mut s, d)) = begin() else { return };
+    s.run(Cmd::Practice);
+    s.app().practice = None;
+    let find = |s: &mut Window, f: &dyn Fn(&gd_core::Layer) -> bool| s.doc().screens[0].layers.iter().find(|l| f(l)).unwrap().id;
+    let logo = find(&mut s, &|l| matches!(&l.content, Content::Text(t) if t.text.starts_with("月夜")));
+    s.app().set.region_shape = 2;
+    // ブラシ
+    s.run(Cmd::Tool(Tool::Brush));
+    s.app().color = Color::hex(0xff9db0);
+    s.app().set.brush.size = 26.0;
+    let wave = |s: &mut Window, x: f64, y: f64, w: f64| {
+        let pts: Vec<_> = (0..=40).map(|i| i as f64 / 40.0).map(|k| s.at(x + w * k, y + 60.0 * (k * 9.0).sin())).collect();
+        s.h.event(Event::PointerMoved(pts[0]));
+        s.steps(1);
+        s.button(pts[0], PointerButton::Primary, true);
+        for p in &pts {
+            s.h.event(Event::PointerMoved(*p));
+            s.steps(1);
+        }
+        s.button(pts[40], PointerButton::Primary, false);
+    };
+    wave(&mut s, 200.0, 620.0, 900.0);
+    s.app().set.use_air = true;
+    s.app().color = Color::hex(0xc8f1ff);
+    wave(&mut s, 400.0, 760.0, 700.0);
+    s.shot(&d, "d1-brush");
+    // 消しゴムで戻す
+    s.tab().select(vec![logo]);
+    s.run(Cmd::Tool(Tool::Eraser));
+    let b = s.tab().bounds(logo).unwrap();
+    s.drag([b.x0, b.center().y], [b.x1, b.center().y]);
+    s.shot(&d, "d2-eraser");
+    s.app().back = true;
+    s.shot(&d, "d3-back");
+    s.run(Cmd::Restore);
+    // 範囲選択
+    s.run(Cmd::Tool(Tool::Region));
+    s.app().set.region_shape = 1;
+    s.drag([b.x0 + 100.0, b.y0 - 30.0], [b.x1 - 100.0, b.y1 + 30.0]);
+    s.shot(&d, "d4-region");
+    s.key(Modifiers::NONE, Key::Escape);
+    // ペン
+    s.run(Cmd::Tool(Tool::Pen));
+    s.app().color = Color::hex(0xffd978);
+    s.app().set.line_width = 10.0;
+    s.tab().select(vec![]);
+    s.click(250.0, 300.0);
+    s.drag([500.0, 160.0], [620.0, 160.0]);
+    s.drag([800.0, 420.0], [900.0, 470.0]);
+    let p = s.at(1100.0, 300.0);
+    s.h.event(Event::PointerMoved(p));
+    s.shot(&d, "d5-pen");
+    s.key(Modifiers::NONE, Key::Enter);
+    s.click(500.0, 160.0);
+    s.shot(&d, "d6-nodes");
+    s.run(Cmd::Tool(Tool::Select));
+    // ルビ
+    s.tab().select(vec![logo]);
+    s.run(Cmd::Ruby);
+    s.tab().edit_text_in_place("ルビ", |t| {
+        let r = t.kanji()[0].clone();
+        t.set_ruby(r.start, r.end, "つきよ");
+    });
+    s.shot(&d, "d7-ruby");
+    // トーンカーブとぼかし
+    s.app().set.pro = true;
+    let picture = find(&mut s, &|l| matches!(l.content, Content::Paint { .. }));
+    s.tab().select(vec![picture]);
+    s.run(Cmd::Blur);
+    s.tab().edit_sel("", None, |l| l.effects.curves.all = vec![[0.0, 0.0], [0.4, 0.6], [1.0, 1.0]]);
+    s.steps(3);
+    use egui_kittest::kittest::Queryable;
+    s.h.get_all_by_label("トーンカーブ").last().unwrap().scroll_to_me();
+    s.shot(&d, "d8-curves");
 }

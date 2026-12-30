@@ -107,6 +107,11 @@ pub struct App {
     cursor_at: Option<egui::Pos2>,
     /// 今のペンの筆圧
     force: Option<f32>,
+    /// WinTabで筆圧を受け取る窓口。開けなかった時はErr
+    tablet: Option<Result<gd_pen::Tablet, ()>>,
+    /// この描画までに届いた筆圧と、その最後の値
+    pressures: Vec<f32>,
+    pressure: f32,
     /// 最後に描き終えた所。Shiftを押しながら押すと、ここからつなぐ
     last_tip: Option<(u64, Id, gd_core::brush::Tip)>,
     guides: Vec<[Point; 2]>,
@@ -168,6 +173,9 @@ impl App {
             curve: 0,
             cursor_at: None,
             force: None,
+            tablet: None,
+            pressures: vec![],
+            pressure: 0.0,
             last_tip: None,
             guides: vec![],
             row_drag: None,
@@ -323,6 +331,27 @@ impl App {
         }
     }
 
+    /// WinTabを選んでいれば、届いた筆圧を読む。
+    fn read_tablet(&mut self, frame: &eframe::Frame) {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        self.pressures.clear();
+        if !self.set.wintab {
+            self.tablet = None;
+            return;
+        }
+        if self.tablet.is_none() {
+            let window = match frame.window_handle().map(|h| h.as_raw()) {
+                Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
+                _ => 0,
+            };
+            self.tablet = Some(gd_pen::Tablet::open(window).map_err(|e| self.say(format!("{e}。筆圧はWindows Inkで受け取ります"))));
+        }
+        if let Some(Ok(t)) = &mut self.tablet {
+            self.pressures = t.read();
+            self.pressure = self.pressures.last().copied().unwrap_or(self.pressure);
+        }
+    }
+
     fn show(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let p = theme::pal(ui);
@@ -401,6 +430,9 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        if !self.headless {
+            self.read_tablet(frame);
+        }
         self.show(ui);
         let ctx = ui.ctx().clone();
         // しまっている間は、最大化かどうかが分からない

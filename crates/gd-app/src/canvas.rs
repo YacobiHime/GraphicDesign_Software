@@ -131,20 +131,20 @@ fn angle(c: Pos2, p: Pos2) -> f64 {
 impl App {
     pub fn set_tool(&mut self, t: Tool) {
         self.finish_typing();
-        if t != self.tool {
-            for t in &mut self.tabs {
-                (t.region, t.drawing) = (None, None);
-            }
-            self.back = false;
-        }
         self.tool = t;
         self.hover = None;
-        // 触れない所に描こうとする前に、選んでいる物が何かを確かめられるようにする
-        if t == Tool::Pen
-            && let Some(t) = self.tabs.get_mut(self.cur)
-        {
-            t.node = None;
+        self.leave_tools();
+    }
+    /// 使っていない道具の、途中の物を片付ける。
+    fn leave_tools(&mut self) {
+        let Some(t) = self.tabs.get_mut(self.cur) else { return };
+        if self.tool != Tool::Region {
+            t.region = None;
         }
+        if self.tool != Tool::Pen {
+            (t.drawing, t.node) = (None, None);
+        }
+        self.back &= self.tool == Tool::Eraser;
     }
 
     pub fn canvas(&mut self, ui: &mut Ui) {
@@ -187,6 +187,7 @@ impl App {
         if self.tabs.is_empty() {
             return;
         }
+        self.leave_tools();
 
         let back = self.tool == Tool::Eraser && self.back && self.dialog.is_none();
         let t = &mut self.tabs[self.cur];
@@ -258,7 +259,7 @@ impl App {
                 }
                 Event::Paste(s) => self.paste_text(s),
                 Event::Key { key, pressed: true, modifiers, repeat, .. } => self.key(*key, *modifiers, *repeat, ctx),
-                Event::Key { key, pressed: false, .. } if matches!(key, Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown) => t.history.seal(),
+                Event::Key { key: Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown, pressed: false, .. } => t.history.seal(),
                 _ => {}
             }
         }
@@ -365,7 +366,7 @@ impl App {
             return;
         };
         let over = res.contains_pointer() || tap.is_some();
-        self.cursor_at = Some(pos).filter(|_| (over && !space) || self.drag.is_some());
+        self.cursor_at = ((over && !space) || self.drag.is_some()).then_some(pos);
         if over {
             // 拡大・縮小。Shiftを押している間は横に動かす
             let (scroll, zoom) = ctx.input(|i| (i.smooth_scroll_delta(), i.zoom_delta()));
@@ -408,7 +409,7 @@ impl App {
                 self.drop_drag();
             }
         }
-        if over && twice(&res) && self.tool == Tool::Select && !m.shift && !space && self.tabs[self.cur].typing.is_none() {
+        if over && twice(res) && self.tool == Tool::Select && !m.shift && !space && self.tabs[self.cur].typing.is_none() {
             self.open_at(pos, d);
         }
         let t = &self.tabs[self.cur];
@@ -580,7 +581,7 @@ impl App {
             }
         }
         // フォルダごと選んでいる時は、引けばフォルダが動き、押しただけなら中の物を選ぶ
-        self.start_move(pos, d, Some(id).filter(|_| in_folder || self.tabs[self.cur].sel.len() > 1));
+        self.start_move(pos, d, (in_folder || self.tabs[self.cur].sel.len() > 1).then_some(id));
     }
 
     fn start_move(&mut self, pos: Pos2, d: Point, click: Option<Id>) {
@@ -903,7 +904,10 @@ impl App {
         let (top, mid) = (at(0.5, 0.0), at(0.5, 0.5));
         let up = if top.distance(mid) > 0.5 { (top - mid).normalized() } else { vec2(0.0, -1.0) };
         out.push((None, top + up * 26.0));
-        out.extend(HANDLES.iter().enumerate().filter(|(i, _)| sides || i % 2 == 0).map(|(_, &(u, w))| (Some((u, w)), at(u, w))));
+        // 細い線などは、辺のつまみで全体が隠れて動かせなくなるので、短い向きのつまみを出さない
+        let (wide, tall) = (at(0.0, 0.0).distance(at(1.0, 0.0)) > 30.0, at(0.0, 0.0).distance(at(0.0, 1.0)) > 30.0);
+        let fits = |i: usize| i.is_multiple_of(2) || (sides && if i % 4 == 1 { tall } else { wide });
+        out.extend(HANDLES.iter().enumerate().filter(|(i, _)| fits(*i)).map(|(_, &(u, w))| (Some((u, w)), at(u, w))));
         out
     }
 

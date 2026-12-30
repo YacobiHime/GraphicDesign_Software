@@ -110,6 +110,8 @@ impl ExportState {
 #[derive(Default)]
 pub struct Inspect {
     pub force: Option<f32>,
+    /// WinTabで届いた回数
+    pub packets: usize,
     pub max: f32,
     pub steps: std::collections::BTreeSet<u32>,
     pub touches: usize,
@@ -299,7 +301,7 @@ impl App {
             Dialog::New(n) => keep = self.new_dialog(ctx, n),
             Dialog::Export(e) => keep = self.export_dialog(ctx, e),
             Dialog::Find { query, at } => keep = self.find_dialog(ctx, query, at),
-            Dialog::Keys => keep = !dialog(ctx, "キー操作の一覧", vec2(720.0, 640.0), |ui| keys(ui)),
+            Dialog::Keys => keep = !dialog(ctx, "キー操作の一覧", vec2(720.0, 640.0), keys),
             Dialog::Settings => keep = self.settings_dialog(ctx),
             Dialog::Inspect(i) => keep = self.inspect_dialog(ctx, i),
             Dialog::Message { title, text } => {
@@ -662,6 +664,15 @@ impl App {
                     ui.label("道具の名前");
                     ui.checkbox(&mut s.labels, "アイコンの下に名前を出す");
                     ui.end_row();
+                    ui.label("ペンの筆圧");
+                    ui.vertical(|ui| {
+                        if seg(ui, &[("自動（Windows Ink）", ""), ("WinTab", "")], s.wintab as usize, None).is_some() {
+                            s.wintab = !s.wintab;
+                            self.tablet = None;
+                        }
+                        note(ui, "太さが変わらない時だけ、WinTabにしてください。「ヘルプ」の「動作確認」で、届いているか確かめられます。");
+                    });
+                    ui.end_row();
                     ui.label("自動の控え");
                     ui.vertical(|ui| {
                         let list = [1, 3, 5, 10];
@@ -712,10 +723,16 @@ impl App {
                         }
                     }
                 }
+                let tablet = matches!(self.tablet, Some(Ok(_)));
+                for &f in self.pressures.iter().filter(|_| tablet) {
+                    i.packets += 1;
+                    i.max = i.max.max(f);
+                    i.steps.insert((f * 8192.0) as u32);
+                }
                 if i.touches == 0
                     && let Some(p) = res.interact_pointer_pos()
                 {
-                    i.trail.push((p, 0.2));
+                    i.trail.push((p, if tablet { self.pressure } else { 0.2 }));
                 }
                 let n = i.trail.len();
                 i.trail.drain(..n.saturating_sub(600));
@@ -723,6 +740,9 @@ impl App {
                     ui.painter().with_clip_rect(r).circle_filled(*p, 1.0 + f * 12.0, c.acc);
                 }
                 ui.label(match (i.touches, i.force) {
+                    (0, _) if i.packets > 0 => {
+                        format!("WinTabで届いています：今 {:.0}%　最大 {:.0}%　段階 {}　入力 {}回", self.pressure * 100.0, i.max * 100.0, i.steps.len(), i.packets)
+                    }
                     (0, _) => "まだペンの入力は届いていません（マウスでは筆圧は出ません）".into(),
                     (n, None) => format!("ペンの入力は{n}回届きましたが、筆圧の値がありません"),
                     (n, Some(f)) => format!("届いています：今 {:.0}%　最大 {:.0}%　段階 {}　入力 {n}回", f * 100.0, i.max * 100.0, i.steps.len()),
@@ -741,7 +761,7 @@ impl App {
                 }
                 ui.add_space(12.0);
                 if button(ui, "結果をコピー").clicked() {
-                    let pen = format!("筆圧：入力 {}回　最大 {:.3}　段階 {}", i.touches, i.max, i.steps.len());
+                    let pen = format!("筆圧：Windows Ink {}回　WinTab {}回　最大 {:.3}　段階 {}", i.touches, i.packets, i.max, i.steps.len());
                     let s = format!("版 {}\n画面の拡大率 {}\n{pen}\n{}", env!("CARGO_PKG_VERSION"), ctx.pixels_per_point(), i.lines.join("\n"));
                     ctx.copy_text(s);
                     self.say("コピーしました。そのまま貼り付けて送れます".into());
@@ -780,9 +800,10 @@ fn ask_save(ctx: &egui::Context, text: &str, yes: &str, no: &str) -> Option<usiz
 
 fn keys(ui: &mut Ui) {
     #[rustfmt::skip]
-    let groups: [(&str, &[(&str, &str)]); 3] = [
+    let groups: [(&str, &[(&str, &str)]); 4] = [
         ("表示（sai2と同じ）", &[("表示を動かす", "スペース＋ドラッグ"), ("表示を回す", "Alt＋スペース＋ドラッグ"), ("拡大・縮小", "ホイール"), ("拡大（クリック）", "Ctrl＋スペース＋クリック"), ("横に動かす", "Shift＋ホイール")]),
-        ("マウスとペン", &[("どの道具でも動かす", "Ctrl＋ドラッグ"), ("選んで動かす", "Ctrl＋Shift＋ドラッグ"), ("複製しながら動かす", "Alt＋ドラッグ"), ("まっすぐ動かす", "Shift＋ドラッグ"), ("ぴったり合わせない", "動かしている間にCtrl"), ("一緒に選ぶ", "Shift＋クリック"), ("色を取る（文字・図形・塗り）", "右クリック"), ("1pxずつ動かす", "矢印キー（Shiftで10px）")]),
+        ("マウスとペン", &[("どの道具でも動かす", "Ctrl＋ドラッグ"), ("選んで動かす", "Ctrl＋Shift＋ドラッグ"), ("複製しながら動かす", "Alt＋ドラッグ"), ("まっすぐ動かす", "Shift＋ドラッグ"), ("ぴったり合わせない", "動かしている間にCtrl"), ("一緒に選ぶ", "Shift＋クリック"), ("色を取る（描く道具）", "右クリック／Alt＋クリック"), ("1pxずつ動かす", "矢印キー（Shiftで10px）")]),
+        ("描く道具", &[("ブラシ・消しゴムの大きさ", "[ と ]／Ctrl＋Alt＋ドラッグ"), ("濃さ", "数字キー（5で50%、0で100%）"), ("真っすぐつなぐ", "Shift＋クリック"), ("ブラシ", "Nでも選べる（sai2と同じ）"), ("囲んだ所を消す", "範囲選択の間にDelete"), ("ペン：描き終わる", "Enter／最後の点をもう一度クリック"), ("ペン：1つ戻す", "Backspace"), ("ペン：角と曲線の切り替え", "点をAlt＋クリック")]),
         ("文字を打っている時", &[("終わる", "Esc／Ctrl+Enter"), ("改行", "Enter"), ("全部を選ぶ", "Ctrl+A")]),
     ];
     foot(ui, |ui| {

@@ -1237,9 +1237,11 @@ dependencies = [
  "gd-core",
  "gd-export",
  "gd-io",
+ "gd-pen",
  "gd-render",
  "gd-text",
  "image",
+ "raw-window-handle",
  "rayon",
  "rfd",
  "serde",
@@ -1288,6 +1290,13 @@ dependencies = [
  "serde_json",
  "tempfile",
  "zip",
+]
+
+[[package]]
+name = "gd-pen"
+version = "0.1.0"
+dependencies = [
+ "libloading",
 ]
 
 [[package]]

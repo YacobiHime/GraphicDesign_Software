@@ -1,0 +1,10 @@
+[package]
+name = "gd-pen"
+description = "ペンタブレットの筆圧を、WinTabで受け取る"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+libloading.workspace = true

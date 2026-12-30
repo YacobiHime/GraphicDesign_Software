@@ -170,31 +170,43 @@ impl App {
     }
 
     /// この描画までに届いた、ペン先の位置と筆圧。`started`でなければ、押した所から数える。
-    pub(super) fn samples(&mut self, ctx: &Context, mut started: bool) -> Vec<(Pos2, Option<f32>)> {
+    fn samples(&mut self, ctx: &Context, was_started: bool) -> Vec<(Pos2, Option<f32>)> {
+        let mut started = was_started;
+        let mut ended = false;
         let mut out = vec![];
         let mut last = None;
         ctx.input(|i| {
             for e in &i.events {
                 match e {
+                    _ if ended => {}
                     // ペンの入力は、同じ位置のマウスの動きより先に届く
                     Event::Touch { force, phase, .. } => self.force = force.filter(|_| !matches!(phase, TouchPhase::End | TouchPhase::Cancel)),
                     Event::PointerButton { button: PointerButton::Primary, pressed: true, pos, .. } => {
                         started = true;
                         out.push((*pos, self.force));
                     }
+                    Event::PointerButton { button: PointerButton::Primary, pressed: false, .. } => ended = started,
                     Event::PointerMoved(pos) => {
                         last = Some(*pos);
                         if started {
                             out.push((*pos, self.force));
                         }
                     }
-                    Event::PointerGone => self.force = None,
                     _ => {}
                 }
+            }
+            if i.events.contains(&Event::PointerGone) {
+                self.force = None;
             }
         });
         if !started {
             out.extend(last.or(ctx.pointer_latest_pos()).map(|p| (p, self.force)));
+        }
+        if matches!(self.tablet, Some(Ok(_))) {
+            // 描き始めは、浮かせていた間の0を除く
+            let got: Vec<f32> = self.pressures.iter().copied().filter(|&p| was_started || p > 0.0).collect();
+            let list = gd_pen::spread(&got, out.len(), self.pressure);
+            out.iter_mut().zip(list).for_each(|(o, p)| o.1 = o.1.or(p));
         }
         out
     }

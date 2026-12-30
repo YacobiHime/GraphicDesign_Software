@@ -355,7 +355,7 @@ fn resample(a: &Asset, src: &Raster, xf: &Xf, m: Affine) -> (Arc<Raster>, [i32; 
     let (x0, y0) = (r.x0, r.y0);
     // 縮める時は、近い大きさの縮小版から取り、さらに画素を4つに割って平均する
     let shrink = 1.0 / xf.sx.abs().max(xf.sy.abs()).max(1e-6);
-    let k = shrink.log2().floor().max(0.0).min(12.0) as u32;
+    let k = shrink.log2().floor().clamp(0.0, 12.0) as u32;
     let unit = (1u32 << k) as f64;
     let inv = m.inverse();
     let taps: &[(f64, f64)] = if shrink > 1.0 || xf.rot != 0.0 { &[(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] } else { &[(0.5, 0.5)] };

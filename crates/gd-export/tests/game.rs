@@ -288,3 +288,87 @@ fn empty_materials_are_reported() {
     assert_eq!((done.images, done.empty), (16, vec!["btn_continue".to_owned()]));
     assert_eq!(read(dir.path()).images.len(), 8);
 }
+
+/// 描いた絵・消した部分・ぼかし・ルビも、画面と同じ見た目で書き出される。
+#[test]
+fn retouched_materials_look_the_same() {
+    use gd_core::{
+        brush::{self, Tip, Trace},
+        kurbo::{Affine, Point},
+    };
+    let mut doc = Document::new("絵", 400, 300, None);
+    let line = |a: [f64; 2], b: [f64; 2], size: f64| {
+        let mut t = Trace::new(Affine::IDENTITY, 0.5, 0.0, [0, 0, 400, 300]);
+        [a, b].iter().for_each(|p| t.push(Tip { at: Point::new(p[0], p[1]), size, flow: 1.0 }));
+        t.finish();
+        t
+    };
+    let mut px = Cells::<4>::default();
+    line([60.0, 60.0], [180.0, 90.0], 30.0).apply(&Cells::default(), &mut px, brush::paint(Color::hex(0xff8040), 0.8));
+    let id = doc.new_id();
+    let mut l = Layer::new(id, Content::Paint { px: Arc::new(px) });
+    l.effects.blur = 4.0;
+    l.effects.strokes.push(Stroke { width: 4.0, color: Color::WHITE, corner: Default::default() });
+    doc.screens[0].layers.push(l);
+    doc.set_export_name(id, "splash").unwrap();
+
+    let id = doc.new_id();
+    let mut l = Layer::new(id, Content::Shape(Shape { w: 120.0, h: 100.0, fill: Fill::Solid(Color::hex(0x3050d0)), ..Default::default() }));
+    l.xf = Xf::at(240.0, 30.0);
+    let mut mask = l.new_mask();
+    let mut hide = Cells::<1>::default();
+    line([20.0, 20.0], [90.0, 80.0], 24.0).apply(&Cells::default(), &mut hide, brush::hide(1.0));
+    mask.hide = Arc::new(hide);
+    l.mask = Some(mask);
+    doc.screens[0].layers.push(l);
+    doc.set_export_name(id, "panel").unwrap();
+
+    let id = doc.new_id();
+    let mut t = Text {
+        text: "設定をはじめる".into(),
+        font: "BIZ UDPGothic".into(),
+        weight: 400,
+        size: 40.0,
+        fill: Fill::Solid(Color::BLACK),
+        align: Align::Start,
+        vertical: false,
+        line_height: 1.25,
+        spacing: 0.0,
+        ruby: vec![],
+    };
+    t.set_ruby(0, "設定".len(), "はじ");
+    let mut l = Layer::new(id, Content::Text(t));
+    l.xf = Xf::at(40.0, 200.0);
+    doc.screens[0].layers.push(l);
+    doc.set_export_name(id, "label").unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let opt = Options::default();
+    let done = write(&doc, "絵", &items(&doc, dir.path(), &opt, &[]), dir.path(), &opt, &fonts()).unwrap();
+    assert!(done.empty.is_empty());
+    let l = read(dir.path());
+    let want = picture(&doc);
+    assert!(want.chunks_exact(4).filter(|p| p[3] > 0).count() > 10000);
+    assert!(differ(&assemble(dir.path(), &l, "normal", 1).px, &want).0 <= 2);
+}
+
+/// 画像に入れない文字のルビは、文字数で数えた位置と読みで渡す。
+#[test]
+fn ruby_is_told_to_the_game() {
+    let (mut doc, ids) = title();
+    let p = doc.layer_mut(ids[2]).unwrap();
+    p.part_mut().unwrap().no_text = true;
+    p.visit_mut(&mut |l| {
+        if let Content::Text(t) = &mut l.content {
+            t.text = "の設定".into();
+            t.set_ruby("の".len(), t.text.len(), "はじ");
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let opt = Options::default();
+    write(&doc, "ui", &items(&doc, dir.path(), &opt, &[]), dir.path(), &opt, &fonts()).unwrap();
+    let l = read(dir.path());
+    let t = &l.images.iter().find(|i| i.name == "btn_settings").unwrap().texts[0];
+    assert_eq!(t.ruby, [gd_export::RubyInfo { start: 1, length: 2, text: "はじ".into() }]);
+    assert!(l.images.iter().filter(|i| i.name != "btn_settings").all(|i| i.texts.is_empty()));
+}

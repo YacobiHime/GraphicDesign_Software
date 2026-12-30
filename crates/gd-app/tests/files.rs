@@ -10,7 +10,7 @@ use gd_app::{Ask, Dialog, commands::Cmd, jobs::How};
 use gd_core::*;
 
 fn psd(path: &Path, color: [u8; 4], names: &[&str]) {
-    let px = |w: u32, h: u32, c: [u8; 4]| raw::PixelData { width: w, height: h, data: c.repeat((w * h) as usize), ..Default::default() };
+    let px = |w: u32, h: u32, c: [u8; 4]| raw::PixelData { width: w, height: h, data: c.repeat((w * h) as usize) };
     let children = names
         .iter()
         .map(|n| {

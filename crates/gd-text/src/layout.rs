@@ -28,8 +28,6 @@ pub struct Layout {
     /// 文字の箱（縁取りは含まない）
     pub bounds: Rect,
     pub lines: Vec<Line>,
-    /// 行の始まりから、次の行の始まりまで
-    pitch: f64,
     pub vertical: bool,
     /// 指定の書体がPCになく、別の書体で代えた
     pub substituted: bool,
@@ -299,8 +297,7 @@ fn fit(line: &str, start: usize, body: &mut [Unit], list: &mut [Above], gap: f64
 pub fn layout(fonts: &Fonts, t: &Text) -> Layout {
     let (primary, substituted) = fonts.primary(&t.font, t.weight);
     let (lh, gap, small) = (t.size * t.line_height, t.spacing * t.size, t.size * RUBY);
-    let pitch = if t.ruby.is_empty() { lh } else { lh.max(t.size * RUBY_PITCH) };
-    let mut out = Layout { outline: BezPath::new(), bounds: Rect::ZERO, lines: vec![], pitch, vertical: t.vertical, substituted };
+    let mut out = Layout { outline: BezPath::new(), bounds: Rect::ZERO, lines: vec![], vertical: t.vertical, substituted };
     let mut faces: Vec<Loaded> = primary.into_iter().collect();
     let mut seen = HashMap::new();
 
@@ -320,9 +317,15 @@ pub fn layout(fonts: &Fonts, t: &Text) -> Layout {
     let parsed: Vec<Option<Face>> = faces.iter().map(Loaded::face).collect();
     let along = |v: f64| Affine::translate(if t.vertical { (0.0, v) } else { (v, 0.0) });
 
+    let mut at = 0.0;
     for (n, ((start, line), runs)) in sources.iter().zip(runs).enumerate() {
+        // ルビのある行だけ、前の行との間を空ける
+        let ruby = t.ruby.iter().any(|r| r.start >= *start && r.start < start + line.len());
+        if n > 0 {
+            at += if ruby { lh.max(t.size * RUBY_PITCH) } else { lh };
+        }
         // 横書きは行の上端のy、縦書きは列の右端のx
-        let pos = if t.vertical { -(n as f64) * pitch } else { n as f64 * pitch };
+        let pos = if t.vertical { -at } else { at };
         let (body_at, ruby_at) =
             if t.vertical { (pos - lh / 2.0, pos - lh / 2.0 + (t.size + small) / 2.0) } else { (pos + (lh - t.size) / 2.0, pos + (lh - t.size) / 2.0 - small) };
         let mut body = units(&parsed, &runs, line, *start, t.size, body_at);
@@ -406,8 +409,7 @@ impl Layout {
     pub fn hit(&self, p: Point) -> usize {
         let (along, across) = if self.vertical { (p.y, -p.x) } else { (p.x, p.y) };
         // 行の間は、ルビのある次の行に入れる
-        let between = self.pitch - self.lines[0].size;
-        let n = ((across + between) / self.pitch.max(1e-6)).floor().clamp(0.0, (self.lines.len() - 1) as f64) as usize;
+        let n = self.lines.iter().position(|l| across < l.pos.abs() + l.size).unwrap_or(self.lines.len() - 1);
         self.nearest(n, along)
     }
     fn nearest(&self, line: usize, along: f64) -> usize {

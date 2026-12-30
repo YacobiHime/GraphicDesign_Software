@@ -574,10 +574,10 @@ impl Layer {
     }
 }
 
-fn find<'a>(list: &'a [Layer], id: Id) -> Option<&'a Layer> {
+fn find(list: &[Layer], id: Id) -> Option<&Layer> {
     list.iter().find_map(|l| if l.id == id { Some(l) } else { find(l.children(), id) })
 }
-fn find_mut<'a>(list: &'a mut [Layer], id: Id) -> Option<&'a mut Layer> {
+fn find_mut(list: &mut [Layer], id: Id) -> Option<&mut Layer> {
     for l in list {
         if l.id == id {
             return Some(l);

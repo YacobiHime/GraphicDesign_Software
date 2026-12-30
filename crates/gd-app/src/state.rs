@@ -666,7 +666,7 @@ pub struct Settings {
     /// ペンの線の太さ。塗る形を描く時は使わない
     pub line_width: f64,
     pub line_fill: bool,
-    /// 筆圧を、WinTabという古い方式で受け取る
+    /// 筆圧を、WinTabという古い方式で受け取る。Windows Inkを切っている人のため
     pub wintab: bool,
     /// 窓を最大化して使っているか。次に開く時も同じにする
     pub maximized: bool,

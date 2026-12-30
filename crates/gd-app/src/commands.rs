@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use eframe::egui::{Context, Key, Modifiers, OutputCommand};
 use gd_core::{
-    kurbo::{Point, Rect, Vec2},
+    kurbo::{Affine, Point, Rect, Vec2},
     *,
 };
 use gd_render::Renderer;
@@ -364,7 +364,8 @@ impl App {
             Cmd::LeavePart => t.inside.is_some(),
             Cmd::Slice => one.is_some() && !is_text,
             Cmd::AddStroke | Cmd::Shadow | Cmd::Glow | Cmd::Blur => !t.sel.is_empty(),
-            Cmd::Style(_) | Cmd::FlipH | Cmd::FlipV => t.sel.iter().any(|&i| t.doc.layer(i).is_some_and(|l| !l.is_folder())),
+            Cmd::FlipH | Cmd::FlipV => !t.sel.is_empty(),
+            Cmd::Style(_) => t.sel.iter().any(|&i| t.doc.layer(i).is_some_and(|l| !l.is_folder())),
             Cmd::RegionKeep | Cmd::RegionCut | Cmd::RegionSplit => t.region.is_some() && !t.sel.is_empty(),
             Cmd::Restore => t.sel.iter().any(|&i| t.doc.layer(i).is_some_and(|l| l.mask.is_some())),
             Cmd::RestoreBit => one.is_some_and(|l| l.mask.is_some()),
@@ -669,18 +670,18 @@ impl App {
             Cmd::ResetAdjust => t.edit_sel("色合いを元に戻す", None, |l| l.effects.adjust = Adjust::default()),
             Cmd::FlipH | Cmd::FlipV => {
                 let horizontal = c == Cmd::FlipH;
-                let mut leaves = vec![];
-                sel.iter().filter_map(|&i| t.doc.layer(i)).for_each(|l| {
-                    l.visit(&mut |l| {
-                        if !l.is_folder() {
-                            leaves.push(l.id)
-                        }
-                    })
-                });
+                let (mut leaves, mut folders) = (vec![], vec![]);
+                sel.iter().filter_map(|&i| t.doc.layer(i)).for_each(|l| l.visit(&mut |l| if l.is_folder() { folders.push((l.id, t.origin(l.id))) } else { leaves.push(l.id) }));
                 let Some(all) = t.bounds_of(&sel) else { return };
                 let centers: Vec<(Id, Point, Vec2)> =
                     leaves.iter().filter_map(|&i| Some((i, t.renderer.local_box(&t.doc, t.doc.layer(i)?)?.center(), t.doc.screen(t.doc.place(i)?.screen)?.origin()))).collect();
                 t.edit("反転", None, |d| {
+                    // フォルダには自分の位置がないので、マスクを裏返す
+                    for (i, o) in folders {
+                        let c = all.center() - o;
+                        let m = if horizontal { Affine::new([-1.0, 0.0, 0.0, 1.0, 2.0 * c.x, 0.0]) } else { Affine::new([1.0, 0.0, 0.0, -1.0, 0.0, 2.0 * c.y]) };
+                        d.layer_mut(i).and_then(|l| l.mask.as_mut()).into_iter().for_each(|k| k.at = m * k.at);
+                    }
                     for (i, c, o) in centers {
                         let Some(l) = d.layer_mut(i) else { continue };
                         let mut at = l.xf.affine() * c;

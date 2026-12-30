@@ -130,7 +130,7 @@ impl App {
             let t = &self.tabs[self.cur];
             let Some(l) = t.doc.layer(id).cloned() else { continue };
             let title = t.doc.layer_name(&l);
-            if !e.pics.contains_key(&id) {
+            if let std::collections::hash_map::Entry::Vacant(e) = e.pics.entry(id) {
                 if budget > 0 {
                     budget -= 1;
                     let pic = gd_export::render(&t.doc, id, &it.states, &self.fonts).map(|(p, n)| {
@@ -140,7 +140,7 @@ impl App {
                         let img = ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &r.thumbnail(w, h));
                         Pic { tex: ui.ctx().load_texture("material", img, TextureOptions::LINEAR), size: [p.width, p.height], nine: n.is_some() }
                     });
-                    e.pics.insert(id, pic);
+                    e.insert(pic);
                 }
                 ui.ctx().request_repaint();
             }

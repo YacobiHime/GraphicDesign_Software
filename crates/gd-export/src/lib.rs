@@ -20,7 +20,7 @@ use gd_text::Fonts;
 use rayon::prelude::*;
 
 pub use cut::{Cut, Pixels, cut, render};
-pub use layout::{AtlasSpot, Image, LayoutFile, NineSlice, ScreenInfo, TextInfo};
+pub use layout::{AtlasSpot, Image, LayoutFile, NineSlice, RubyInfo, ScreenInfo, TextInfo};
 
 /// 書き出し方の設定。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]

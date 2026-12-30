@@ -250,6 +250,7 @@ fn screens_line_up_and_layers_move_between_them() {
 #[test]
 fn any_order_of_operations_holds_together() {
     use Cmd::*;
+    use gd_app::state::Tool as Kind;
     let list = [
         MakePart,
         MakeButton,
@@ -281,6 +282,20 @@ fn any_order_of_operations_holds_together() {
         Copy,
         Paste,
         DeleteScreen,
+        Tool(Kind::Region),
+        Tool(Kind::Pen),
+        Tool(Kind::Brush),
+        Tool(Kind::Eraser),
+        RegionKeep,
+        RegionCut,
+        RegionSplit,
+        Restore,
+        RestoreBit,
+        Blur,
+        Line,
+        TurnNode,
+        DropNode,
+        GoOn,
     ];
     // `GD_SEEDS=100..160`のようにすると、ほかの並びも試せる
     let seeds = std::env::var("GD_SEEDS").ok().and_then(|v| v.split_once("..").map(|(a, b)| a.parse().unwrap()..b.parse().unwrap())).unwrap_or(1..9u64);
@@ -298,7 +313,14 @@ fn any_order_of_operations_holds_together() {
         };
         for _ in 0..90 {
             let (x, y) = (next(760) as f64 + 20.0, next(560) as f64 + 20.0);
-            match next(9) {
+            // 道具の途中の動きも、確かめる
+            if next(3) == 0 {
+                let c = [Tool(Kind::Region), Tool(Kind::Pen), Tool(Kind::Brush), Tool(Kind::Eraser)][next(4) as usize];
+                log.push(format!("{c:?}"));
+                s.run(c);
+                s.app().set.region_shape = next(3) as usize;
+            }
+            match next(10) {
                 0..=4 => {
                     let c = list[next(list.len() as u64) as usize];
                     log.push(format!("{c:?}"));
@@ -316,6 +338,11 @@ fn any_order_of_operations_holds_together() {
                     let to = [next(760) as f64 + 20.0, next(560) as f64 + 20.0];
                     log.push(format!("drag {x} {y} {to:?}"));
                     s.drag([x, y], to);
+                }
+                8 => {
+                    let k = [Key::Backspace, Key::Enter, Key::Delete][next(3) as usize];
+                    log.push(format!("{k:?}"));
+                    s.key(NONE, k);
                 }
                 _ => {
                     log.push("esc".into());

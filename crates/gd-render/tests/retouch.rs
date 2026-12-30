@@ -121,7 +121,7 @@ fn continued_drawing_matches_a_fresh_one() {
         let (below, id) = (b.push(pic), b.push(blank()));
         for i in [below, id] {
             let l = b.layer(i);
-            l.xf = Xf { x: 90.0, y: 60.0, rot, sx: k, sy: k, ..l.xf };
+            l.xf = Xf { x: 90.0, y: 60.0, rot, sx: k, sy: k };
             l.mask = Some(l.new_mask());
             l.effects.blur = blur;
             if edge {

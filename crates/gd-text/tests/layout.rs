@@ -132,6 +132,9 @@ fn ruby_sits_above_without_moving_the_text() {
     assert_eq!(two.lines[1].pos, 155.0);
     assert_eq!(two.hit(Point::new(0.0, 130.0)), 10, "行の間は、次の行として選ぶ");
     assert_eq!(two.hit(Point::new(0.0, 60.0)), 0);
+    // ルビのない行との間は、ふだんのまま
+    let first = layout(&f, &with_ruby("月夜の\n魔法", &[("月夜", "あい")]));
+    assert_eq!(first.lines[1].pos, 120.0);
 }
 
 #[test]

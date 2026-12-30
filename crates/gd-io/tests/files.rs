@@ -20,7 +20,7 @@ fn fill(w: u32, h: u32, c: [u8; 4]) -> Vec<u8> {
     c.repeat((w * h) as usize)
 }
 fn pixels(w: u32, h: u32, c: [u8; 4]) -> raw::PixelData {
-    raw::PixelData { width: w, height: h, data: fill(w, h, c), ..Default::default() }
+    raw::PixelData { width: w, height: h, data: fill(w, h, c) }
 }
 
 fn layer(name: &str, x: i32, y: i32, w: u32, h: u32, c: [u8; 4]) -> raw::Layer {
