@@ -244,6 +244,25 @@ impl Tab {
         self.edit(label, key.as_deref(), |d| ids.iter().for_each(|&i| d.layer_mut(i).into_iter().for_each(&mut f)));
     }
 
+    /// 文字の並べ方を変える。見た目の場所（左上の角）は動かさない。
+    pub fn edit_text_in_place(&mut self, label: &str, f: impl Fn(&mut Text)) {
+        let ids = self.sel.clone();
+        let boxes: Vec<_> = ids.iter().map(|&i| self.doc.layer(i).cloned().and_then(|l| Some((self.renderer.local_box(&self.doc, &l)?, l.xf)))).collect();
+        self.edit_sel(label, None, |l| {
+            if let Content::Text(t) = &mut l.content {
+                f(t);
+            }
+        });
+        for (i, old) in ids.into_iter().zip(boxes) {
+            let (Some((b, xf)), Some(l)) = (old, self.doc.layer(i).cloned()) else { continue };
+            if let Some(now) = self.renderer.local_box(&self.doc, &l)
+                && let Some(l) = self.doc.layer_mut(i)
+            {
+                l.xf.pin(now.origin(), xf.affine() * b.origin());
+            }
+        }
+    }
+
     /// なくなった物への参照を外す。
     pub fn tidy(&mut self) {
         let doc = &self.doc;

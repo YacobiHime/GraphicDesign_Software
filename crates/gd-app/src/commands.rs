@@ -532,11 +532,7 @@ impl App {
                 t.target = Target::Fill;
                 self.practiced(1);
             }
-            Cmd::Vertical => t.edit_sel("縦書き・横書きを切り替え", None, |l| {
-                if let Content::Text(t) = &mut l.content {
-                    t.vertical = !t.vertical;
-                }
-            }),
+            Cmd::Vertical => t.edit_text_in_place("縦書き・横書きを切り替え", |t| t.vertical = !t.vertical),
             Cmd::ResetAdjust => t.edit_sel("色合いを元に戻す", None, |l| l.effects.adjust = Adjust::default()),
             Cmd::FlipH | Cmd::FlipV => {
                 let horizontal = c == Cmd::FlipH;

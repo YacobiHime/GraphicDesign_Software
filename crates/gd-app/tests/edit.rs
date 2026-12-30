@@ -442,3 +442,23 @@ fn a_pen_can_drag_things_and_rows() {
     let now: Vec<Id> = s.doc().screens[0].layers.iter().map(|l| l.id).collect();
     assert_eq!(now, rows.into_iter().rev().collect::<Vec<_>>());
 }
+
+#[test]
+fn direction_and_alignment_keep_the_place() {
+    let mut s = start(None);
+    s.open("a", page(vec![text(2, 100.0, 100.0, 60.0, "月夜の\n白い魔法")]));
+    s.click(150.0, 130.0);
+    let a = s.tab().bounds(2).unwrap();
+    for label in ["中央揃え", "右揃え", "縦書き"] {
+        s.h.get_all_by_label(label).next().unwrap().click();
+        s.steps(2);
+        let b = s.tab().bounds(2).unwrap();
+        assert!((a.x0 - b.x0).abs() < 0.01 && (a.y0 - b.y0).abs() < 0.01, "{label}: {a:?} {b:?}");
+    }
+    let b = s.tab().bounds(2).unwrap();
+    assert!(b.height() > b.width());
+    for _ in 0..3 {
+        s.run(Cmd::Undo);
+    }
+    assert_eq!(s.tab().bounds(2), Some(a));
+}

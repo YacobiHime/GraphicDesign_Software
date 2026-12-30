@@ -42,6 +42,7 @@ impl App {
     pub fn menu_items(&self, ui: &mut Ui, list: &[Option<Cmd>]) -> Option<Cmd> {
         let mut hit = None;
         ui.set_min_width(230.0);
+        ui.spacing_mut().button_padding = vec2(8.0, 4.0);
         for c in list {
             let Some(c) = *c else {
                 ui.separator();
@@ -260,21 +261,7 @@ impl App {
         let icons = if x.vertical { [":at", ":am", ":ab"] } else { [":tl", ":tc", ":tr"] };
         let items: Vec<(&str, &str)> = icons.into_iter().zip(names).collect();
         if let Some(n) = seg(ui, &items, all.iter().position(|a| *a == x.align).unwrap_or(0), None) {
-            // 揃え方を変えても、文字の見た目の場所は動かさない
-            let t = &mut self.tabs[self.cur];
-            let ids = t.sel.clone();
-            let boxes: Vec<_> = ids.iter().map(|&i| t.doc.layer(i).cloned().and_then(|l| Some((t.renderer.local_box(&t.doc, &l)?, l.xf)))).collect();
-            t.edit_sel("文字揃え", None, |l| {
-                if let Content::Text(t) = &mut l.content {
-                    t.align = all[n]
-                }
-            });
-            for (i, b) in ids.into_iter().zip(boxes) {
-                let (Some((b, xf)), Some(l)) = (b, t.doc.layer(i).cloned()) else { continue };
-                if let Some(now) = t.renderer.local_box(&t.doc, &l) {
-                    t.doc.layer_mut(i).into_iter().for_each(|l| l.xf.pin(now.origin(), xf.affine() * b.origin()));
-                }
-            }
+            self.tabs[self.cur].edit_text_in_place("文字揃え", |t| t.align = all[n]);
         }
     }
 

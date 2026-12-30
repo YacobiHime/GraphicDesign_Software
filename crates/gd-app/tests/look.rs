@@ -98,3 +98,28 @@ fn sample_psd() {
     let p = raw::Psd { width: w as f64, height: h as f64, children: Some(children.into()), image_data: Some(px(merged)), ..Default::default() };
     std::fs::write(std::path::Path::new(&dir).join("立ち絵.psd"), ag_psd::write_psd(&p, &raw::WriteOptions::default())).unwrap();
 }
+
+#[test]
+#[ignore = "人が見るための絵を作る"]
+fn pictures_of_details() {
+    let Some((mut s, d)) = begin() else { return };
+    s.steps(3);
+    s.run(Cmd::Practice);
+    let logo = s.doc().screens[0].layers.iter().find(|l| matches!(&l.content, gd_core::Content::Text(t) if t.text.starts_with("月夜"))).unwrap().id;
+    let c = s.tab().bounds(logo).unwrap().center();
+    s.click(c.x, c.y);
+    s.run(Cmd::Vertical);
+    s.run(Cmd::Style(3));
+    s.app().set.pro = true;
+    s.shot(&d, "20-vertical");
+    let p = eframe::egui::pos2(100.0, 20.0);
+    s.click_at(p);
+    s.shot(&d, "21-menu");
+    s.click_at(eframe::egui::pos2(1200.0, 846.0));
+    s.steps(30);
+    let p = s.at(1000.0, 200.0);
+    s.h.event(eframe::egui::Event::PointerMoved(p));
+    s.button(p, eframe::egui::PointerButton::Secondary, true);
+    s.button(p, eframe::egui::PointerButton::Secondary, false);
+    s.shot(&d, "22-context");
+}
