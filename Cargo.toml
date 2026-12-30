@@ -14,11 +14,14 @@ gd-text = { path = "crates/gd-text" }
 gd-render = { path = "crates/gd-render" }
 gd-io = { path = "crates/gd-io" }
 ag-psd = "0.3"
+eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "wayland", "wgpu", "x11"] }
+egui_kittest = { version = "0.38.1", features = ["eframe", "wgpu"] }
 fontdb = "0.24"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp"] }
 kurbo = { version = "0.13", features = ["serde"] }
 notify = "9"
 rayon = "1.12"
+rfd = "0.18"
 rustybuzz = "0.20"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"

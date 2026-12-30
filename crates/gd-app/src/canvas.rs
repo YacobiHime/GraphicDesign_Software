@@ -1,0 +1,1207 @@
+//! キャンバス。押す・引く・選ぶ、の動きと、枠やつまみの表示。
+
+use eframe::egui::{
+    self, Align2, Color32, CursorIcon, Event, EventFilter, IMEPurpose, Id as WId, Key, Modifiers, Order, PointerButton, Pos2, Rect as SRect, Sense, Shape as Draw, Stroke as Pen, StrokeKind, Ui,
+    output::IMEOutput, pos2, vec2,
+};
+use gd_core::{
+    kurbo::{Affine, Point, Rect, Vec2},
+    *,
+};
+
+use crate::{
+    App,
+    commands::{self, Cmd},
+    state::{SHAPES, Tool},
+    textedit::{Next, TextEditing, text_of},
+    theme::{bold, font, pal},
+    widgets::{Tip, icon_text, sized_icon, tip},
+};
+
+pub fn canvas_id() -> WId {
+    WId::unique("canvas")
+}
+
+pub struct Drag {
+    /// 始める前の作品。動かすたびに、ここから作り直す
+    before: Document,
+    start: Point,
+    from: Pos2,
+    moved: bool,
+    kind: Kind,
+}
+
+enum Kind {
+    Pan { x: f64, y: f64 },
+    Spin { rot: f64, angle: f64 },
+    Move { ids: Vec<Id>, box0: Rect, others: Vec<Rect>, click: Option<Id> },
+    /// `at`はつまみの場所（0〜1）
+    Resize { ids: Vec<Id>, at: (f64, f64), grab: Vec2 },
+    Turn { ids: Vec<Id>, center: Point, angle: f64, rot: f64 },
+    Band { keep: Vec<Id>, else_select: Option<Id>, area: Option<Rect> },
+    Shape { id: Option<Id> },
+    Screen { id: Option<Id> },
+    Caret,
+}
+
+/// つまみの場所。角と辺を交互に、左上から時計回り。
+const HANDLES: [(f64, f64); 8] = [(0.0, 0.0), (0.5, 0.0), (1.0, 0.0), (1.0, 0.5), (1.0, 1.0), (0.5, 1.0), (0.0, 1.0), (0.0, 0.5)];
+/// 「画面いっぱい」とみなす割合
+const FULL: f64 = 0.98;
+
+fn lerp(q: &[Point; 4], u: f64, v: f64) -> Point {
+    let top = q[0].lerp(q[1], u);
+    top.lerp(q[3].lerp(q[2], u), v)
+}
+fn rect_from(a: Point, b: Point, square: bool) -> Rect {
+    let mut d = b - a;
+    if square {
+        let m = d.x.abs().max(d.y.abs());
+        d = Vec2::new(m.copysign(d.x), m.copysign(d.y));
+    }
+    Rect::from_points(a, a + d)
+}
+fn angle(c: Pos2, p: Pos2) -> f64 {
+    ((p.y - c.y) as f64).atan2((p.x - c.x) as f64).to_degrees()
+}
+
+impl App {
+    pub fn set_tool(&mut self, t: Tool) {
+        self.finish_typing();
+        self.tool = t;
+        self.hover = None;
+    }
+
+    pub fn canvas(&mut self, ui: &mut Ui) {
+        let p = pal(ui);
+        let rect = ui.available_rect_before_wrap();
+        ui.painter().rect_filled(rect, 0.0, p.canvas);
+        let id = canvas_id();
+        let res = ui.interact(rect, id, Sense::click_and_drag());
+        res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, "キャンバス"));
+        let ctx = ui.ctx().clone();
+        {
+            let t = &mut self.tabs[self.cur];
+            // パネルを隠した時などに、絵が画面の上で動かないようにする
+            let shift = t.view.origin - rect.min;
+            if t.view.size != egui::Vec2::ZERO {
+                (t.view.x, t.view.y) = (t.view.x + shift.x as f64, t.view.y + shift.y as f64);
+            }
+            (t.view.origin, t.view.size, t.view.ppp) = (rect.min, rect.size(), ctx.pixels_per_point() as f64);
+            if let Some(what) = t.view.fit.take() {
+                let b = what.and_then(|i| t.doc.screen(i).map(Screen::rect)).or_else(|| t.doc.screens.iter().map(Screen::rect).reduce(|a, b| a.union(b)));
+                b.into_iter().for_each(|b| t.view.fit(b));
+            }
+        }
+        // ほかに文字を打つ場所がなければ、キー操作はキャンバスが受け取る
+        let free = self.dialog.is_none() && !egui::Popup::is_any_open(&ctx);
+        ctx.memory_mut(|m| {
+            if free && (m.focused().is_none() || (res.is_pointer_button_down_on() && !m.has_focus(id))) {
+                m.request_focus(id);
+            }
+            if m.has_focus(id) {
+                m.set_focus_lock_filter(id, EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true });
+            }
+        });
+        // 窓やメニューを閉じたキーが、続けてキャンバスにも効かないよう、前の描画の時の状態で決める
+        let focused = self.keys_ready && ctx.memory(|m| m.has_focus(id)) && self.dialog.is_none();
+        if focused {
+            self.keys(&ctx);
+        }
+        self.pointer(ui, &res, focused);
+        if self.tabs.is_empty() {
+            return;
+        }
+
+        self.tabs[self.cur].refresh();
+        let q = ui.painter_at(rect);
+        {
+            let t = &mut self.tabs[self.cur];
+            t.tiles.begin();
+            for s in &t.doc.screens {
+                if let Some((_, scene)) = t.scenes.iter().find(|(i, _)| *i == s.id) {
+                    t.tiles.draw(&ctx, &q, &t.view, s, scene);
+                }
+            }
+            t.tiles.end();
+        }
+        self.overlay(ui, &q);
+        self.typing_overlay(ui, &q, focused);
+        self.context_menu(&res);
+        self.task_bar(ui, rect);
+        self.coach(ui, rect);
+    }
+
+    // ---- キー
+
+    fn keys(&mut self, ctx: &egui::Context) {
+        let (events, time) = ctx.input(|i| (i.events.clone(), i.time));
+        for e in &events {
+            if self.tabs.is_empty() {
+                return;
+            }
+            let t = &mut self.tabs[self.cur];
+            if let Some(ed) = &mut t.typing {
+                if let Event::Key { key, pressed: true, modifiers, .. } = e
+                    && ed.preedit.is_none()
+                    && (modifiers.command || matches!(key, Key::F1))
+                    && !matches!(key, Key::A | Key::Z | Key::Y | Key::Enter | Key::Home | Key::End | Key::Backspace | Key::Delete)
+                    && !matches!(key, Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown)
+                    && let Some(c) = commands::by_key(*key, *modifiers)
+                {
+                    self.run(c, ctx);
+                    continue;
+                }
+                let fonts = self.fonts.clone();
+                let Some(text) = text_of(&mut t.doc, ed.id) else { continue };
+                let was = (ed.caret, ed.anchor, text.text.len());
+                let next = ed.event(e, text, &fonts);
+                if was != (ed.caret, ed.anchor, text.text.len()) || matches!(e, Event::Ime(_)) {
+                    ed.touched = time;
+                }
+                match next {
+                    Next::Stay => {}
+                    Next::Done => self.finish_typing(),
+                    Next::Copy(s) => ctx.copy_text(s),
+                }
+                continue;
+            }
+            match e {
+                Event::Copy => self.run(Cmd::Copy, ctx),
+                Event::Cut => self.run(Cmd::Cut, ctx),
+                Event::PasteImage(img) => {
+                    let px = img.pixels().iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
+                    self.paste_image(img.resolution()[0] as u32, img.resolution()[1] as u32, px);
+                }
+                Event::Paste(s) => self.paste_text(s),
+                Event::Key { key, pressed: true, modifiers, repeat, .. } => self.key(*key, *modifiers, *repeat, ctx),
+                Event::Key { key, pressed: false, .. } if matches!(key, Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown) => t.history.seal(),
+                _ => {}
+            }
+        }
+    }
+
+    fn paste_text(&mut self, s: &str) {
+        let s = s.trim_end_matches('\n').to_owned();
+        if s.is_empty() {
+            return;
+        }
+        let c = self.tabs[self.cur].view.center();
+        let at = self.tabs[self.cur].view.to_doc(c);
+        self.new_text(at, s);
+        self.say("貼り付けた文字を置きました".into());
+    }
+
+    fn key(&mut self, key: Key, m: Modifiers, repeat: bool, ctx: &egui::Context) {
+        let ctrl = m.command || m.ctrl;
+        let step = match key {
+            Key::ArrowLeft => Some((-1.0, 0.0)),
+            Key::ArrowRight => Some((1.0, 0.0)),
+            Key::ArrowUp => Some((0.0, -1.0)),
+            Key::ArrowDown => Some((0.0, 1.0)),
+            _ => None,
+        };
+        if let Some((x, y)) = step {
+            let t = &mut self.tabs[self.cur];
+            let ids = t.doc.top_level(&t.sel);
+            if !ids.is_empty() && !ctrl && ids.iter().all(|&i| !t.is_locked(i)) {
+                let k = if m.shift { 10.0 } else { 1.0 };
+                t.edit("移動", Some(&format!("nudge{ids:?}")), |d| ids.iter().for_each(|&i| d.layer_mut(i).into_iter().for_each(|l| l.translate(Vec2::new(x * k, y * k)))));
+            }
+            return;
+        }
+        match key {
+            Key::Escape => {
+                if self.drag.is_some() {
+                    self.cancel_drag();
+                } else if self.tool != Tool::Select {
+                    self.set_tool(Tool::Select);
+                } else {
+                    self.tabs[self.cur].select(vec![]);
+                }
+                return;
+            }
+            Key::Enter => return self.run(Cmd::EditText, ctx),
+            _ => {}
+        }
+        if let Some(c) = commands::by_key(key, m)
+            && (!repeat || matches!(c, Cmd::Undo | Cmd::Redo | Cmd::ZoomIn | Cmd::ZoomOut | Cmd::Forward | Cmd::Backward))
+        {
+            self.run(c, ctx);
+        }
+    }
+
+    // ---- 押す・引く
+
+    fn pointer(&mut self, ui: &Ui, res: &egui::Response, focused: bool) {
+        let ctx = ui.ctx();
+        let (pos, m, space, time) = ctx.input(|i| (i.pointer.latest_pos(), i.modifiers, i.key_down(Key::Space), i.time));
+        let typing = self.tabs[self.cur].typing.is_some();
+        let space = space && focused && !typing;
+        let Some(pos) = pos else {
+            self.hover = None;
+            return;
+        };
+        let over = res.contains_pointer();
+        if over {
+            // 拡大・縮小。Shiftを押している間は横に動かす
+            let (scroll, zoom) = ctx.input(|i| (i.smooth_scroll_delta(), i.zoom_delta()));
+            let t = &mut self.tabs[self.cur];
+            if zoom != 1.0 {
+                t.view.change(pos, |v| v.zoom *= zoom as f64);
+            } else if scroll.y != 0.0 && !m.shift {
+                t.view.change(pos, |v| v.zoom *= (scroll.y as f64 * 0.0028).exp());
+            }
+            if scroll.x != 0.0 {
+                t.view.x += scroll.x as f64;
+            }
+        }
+        let pressed = |b| over && ctx.input(|i| i.pointer.button_pressed(b));
+        let released = ctx.input(|i| i.pointer.any_released());
+        let d = self.tabs[self.cur].view.to_doc(pos);
+
+        if self.drag.is_none() {
+            if pressed(PointerButton::Middle) || (pressed(PointerButton::Primary) && (space || self.tool == Tool::Hand)) {
+                self.view_drag(pos, m, space);
+            } else if pressed(PointerButton::Primary) {
+                self.down(ui, pos, d, m, time);
+            } else if pressed(PointerButton::Secondary) {
+                if self.tool == Tool::Select {
+                    self.finish_typing();
+                    let t = &mut self.tabs[self.cur];
+                    match t.hit(d) {
+                        Some(id) if !t.sel.contains(&id) && !t.doc.ancestors(id).iter().any(|a| t.sel.contains(a)) => t.select(vec![id]),
+                        _ => {}
+                    }
+                } else {
+                    self.pick_color(d);
+                }
+            }
+        }
+        if self.drag.is_some() {
+            self.drag_to(pos, d, m);
+            if released || !ctx.input(|i| i.pointer.any_down()) {
+                self.drop_drag();
+            }
+        }
+        if over && res.double_clicked() && self.tool == Tool::Select && !m.shift && !space && self.tabs[self.cur].typing.is_none() {
+            self.open_at(pos, d);
+        }
+        self.hover = (over && self.drag.is_none() && !space && matches!(self.tool, Tool::Select | Tool::Fill | Tool::Text)).then(|| self.tabs[self.cur].hit(d)).flatten();
+        if over || self.drag.is_some() {
+            ctx.set_cursor_icon(self.cursor(pos, d, space));
+        }
+    }
+
+    fn view_drag(&mut self, pos: Pos2, m: Modifiers, space: bool) {
+        let v = &mut self.tabs[self.cur].view;
+        if space && (m.command || m.ctrl) {
+            return v.change(pos, |v| v.zoom *= if m.alt { 1.0 / 1.4 } else { 1.4 });
+        }
+        let kind = if space && m.alt { Kind::Spin { rot: v.rot, angle: angle(v.center(), pos) } } else { Kind::Pan { x: v.x, y: v.y } };
+        self.begin(pos, Point::ZERO, kind);
+    }
+
+    fn begin(&mut self, from: Pos2, start: Point, kind: Kind) {
+        self.drag = Some(Drag { before: self.tabs[self.cur].doc.clone(), start, from, moved: false, kind });
+    }
+
+    fn down(&mut self, ui: &Ui, pos: Pos2, d: Point, m: Modifiers, time: f64) {
+        // 打っている文字の上なら、カーソルを動かす
+        if let Some(byte) = self.caret_at(d) {
+            let t = &mut self.tabs[self.cur];
+            if let Some(ed) = &mut t.typing {
+                if ed.preedit.is_some() {
+                    ui.memory_mut(|m| m.interrupt_ime());
+                    return;
+                }
+                ed.caret = byte;
+                if !m.shift {
+                    ed.anchor = byte;
+                }
+                ed.touched = time;
+            }
+            return self.begin(pos, d, Kind::Caret);
+        }
+        self.finish_typing();
+        let ctrl = m.command || m.ctrl;
+        if m.alt && self.tool != Tool::Select && !ctrl {
+            return self.pick_color(d);
+        }
+        // どの道具でも、Ctrlを押しながら引けば動かせる（sai2と同じ）
+        if ctrl {
+            let t = &mut self.tabs[self.cur];
+            if m.shift && let Some(id) = t.hit(d) {
+                t.select(vec![id]);
+            }
+            return self.start_move(pos, d, None);
+        }
+        match self.tool {
+            Tool::Select => self.down_select(pos, d, m),
+            Tool::Text => {
+                let hit = self.tabs[self.cur].hit(d);
+                self.tool = Tool::Select;
+                if let Some(id) = hit.filter(|&i| matches!(self.tabs[self.cur].doc.layer(i).map(|l| &l.content), Some(Content::Text(_)))) {
+                    self.tabs[self.cur].select(vec![id]);
+                    return self.start_typing();
+                }
+                self.new_text(d, String::new());
+                self.start_typing_fresh();
+            }
+            Tool::Shape => self.begin(pos, d, Kind::Shape { id: None }),
+            Tool::Fill => self.fill_at(d),
+            Tool::Drop => self.pick_color(d),
+            Tool::Screen => {
+                let t = &mut self.tabs[self.cur];
+                if let Some(s) = t.doc.screens.iter().rev().find(|s| s.rect().contains(d)).map(|s| s.id) {
+                    t.select(vec![]);
+                    t.screen = s;
+                } else {
+                    self.begin(pos, d, Kind::Screen { id: None });
+                }
+            }
+            Tool::Hand => {}
+        }
+    }
+
+    fn down_select(&mut self, pos: Pos2, d: Point, m: Modifiers) {
+        if let Some(h) = self.handle_at(pos) {
+            let t = &mut self.tabs[self.cur];
+            let ids = t.doc.top_level(&t.sel);
+            let Some(q) = t.quad(&ids) else { return };
+            let kind = match h {
+                Some(at) => Kind::Resize { ids, at, grab: lerp(&q, at.0, at.1) - d },
+                None => {
+                    let c = lerp(&q, 0.5, 0.5);
+                    let rot = t.one().map_or(0.0, |l| l.xf.rot);
+                    Kind::Turn { ids, center: c, angle: angle(t.view.to_screen(c), pos), rot }
+                }
+            };
+            return self.begin(pos, d, kind);
+        }
+        let t = &mut self.tabs[self.cur];
+        if let Some(s) = label_at(t, pos) {
+            t.select(vec![]);
+            t.screen = s;
+            return;
+        }
+        let Some(id) = t.hit(d) else {
+            if !m.shift {
+                t.select(vec![]);
+            }
+            if let Some(s) = t.doc.screens.iter().rev().find(|s| s.rect().contains(d)) {
+                t.screen = s.id;
+            }
+            let keep = t.sel.clone();
+            return self.begin(pos, d, Kind::Band { keep, else_select: None, area: None });
+        };
+        if m.shift {
+            let mut s = t.sel.clone();
+            if s.contains(&id) { s.retain(|&i| i != id) } else { s.push(id) }
+            return t.select(s);
+        }
+        let in_folder = t.doc.ancestors(id).iter().any(|a| t.sel.contains(a));
+        let was = t.sel.contains(&id) || in_folder;
+        if !was {
+            // 画面いっぱいの絵は、1回選んでからでないと動かない。背景をうっかり動かさないため
+            let full = t.bounds(id).zip(t.doc.place(id).and_then(|p| t.doc.screen(p.screen))).is_some_and(|(b, s)| b.width() >= s.width as f64 * FULL && b.height() >= s.height as f64 * FULL);
+            t.select(vec![id]);
+            if full {
+                return self.begin(pos, d, Kind::Band { keep: vec![], else_select: Some(id), area: None });
+            }
+        }
+        // フォルダごと選んでいる時は、引けばフォルダが動き、押しただけなら中の物を選ぶ
+        self.start_move(pos, d, Some(id).filter(|_| in_folder || t_len(&self.tabs[self.cur].sel) > 1));
+    }
+
+    fn start_move(&mut self, pos: Pos2, d: Point, click: Option<Id>) {
+        let t = &mut self.tabs[self.cur];
+        let ids: Vec<Id> = t.doc.top_level(&t.sel);
+        if ids.is_empty() {
+            return;
+        }
+        if ids.iter().any(|&i| t.is_locked(i)) {
+            return self.say_with("固定されているので動きません".into(), "固定を外す", Cmd::Lock);
+        }
+        let Some(box0) = t.bounds_of(&ids) else { return };
+        let screen = t.doc.place(ids[0]).map_or(t.screen, |p| p.screen);
+        // 揃える相手。画面と、同じ画面の他の物
+        let mut others = vec![];
+        if let Some(s) = t.doc.screen(screen) {
+            others.push(s.rect());
+            let mut leaves = vec![];
+            fn collect(list: &[Layer], skip: &[Id], out: &mut Vec<Id>) {
+                for l in list.iter().filter(|l| l.visible && !skip.contains(&l.id)) {
+                    if l.is_folder() { collect(l.children(), skip, out) } else { out.push(l.id) }
+                }
+            }
+            collect(&s.layers, &ids, &mut leaves);
+            let full = s.width as f64 * FULL;
+            others.extend(leaves.into_iter().take(200).filter_map(|i| t.bounds(i)).filter(|b| b.width() < full));
+        }
+        self.begin(pos, d, Kind::Move { ids, box0, others, click });
+    }
+
+    fn drag_to(&mut self, pos: Pos2, d: Point, m: Modifiers) {
+        let Some(g) = &mut self.drag else { return };
+        let t = &mut self.tabs[self.cur];
+        if !g.moved && pos.distance(g.from) < 4.0 && !matches!(g.kind, Kind::Pan { .. } | Kind::Spin { .. } | Kind::Caret) {
+            return;
+        }
+        let first = !g.moved;
+        g.moved = true;
+        let ctrl = m.command || m.ctrl;
+        match &mut g.kind {
+            Kind::Pan { x, y } => {
+                let v = pos - g.from;
+                (t.view.x, t.view.y) = (*x + v.x as f64, *y + v.y as f64);
+            }
+            Kind::Spin { rot, angle: a0 } => {
+                let c = t.view.center();
+                let to = (*rot + angle(c, pos) - *a0).round();
+                t.view.change(c, |v| v.rot = if m.shift { (to / 15.0).round() * 15.0 } else { to });
+            }
+            Kind::Move { ids, box0, others, .. } => {
+                if first && m.alt {
+                    // Altを押しながら引くと、写しができる（Photoshop・Illustratorと同じ）
+                    let mut made = vec![];
+                    for &i in ids.iter() {
+                        let (Some(l), Some(p)) = (g.before.layer(i).cloned(), g.before.place(i)) else { continue };
+                        let n = t.doc.duplicate(&l);
+                        made.push(n.id);
+                        t.doc.insert(Place { index: p.index + 1, ..p }, n);
+                    }
+                    self.drag_base = Some(t.doc.clone());
+                    *ids = made.clone();
+                    t.sel = made;
+                }
+                let mut v = d - g.start;
+                if m.shift {
+                    if v.x.abs() > v.y.abs() { v.y = 0.0 } else { v.x = 0.0 }
+                }
+                self.guides.clear();
+                if !ctrl {
+                    v = snap(v, box0, others, 7.0 * t.view.ppp / t.view.zoom, &mut self.guides);
+                }
+                let v = Vec2::new(v.x.round(), v.y.round());
+                t.doc = self.drag_base.as_ref().unwrap_or(&g.before).clone();
+                ids.iter().for_each(|&i| t.doc.layer_mut(i).into_iter().for_each(|l| l.translate(v)));
+            }
+            Kind::Resize { ids, at, grab } => {
+                let (ids, at, to) = (ids.clone(), *at, d + *grab);
+                t.doc = g.before.clone();
+                resize(t, &ids, at, to, m.shift);
+            }
+            Kind::Turn { ids, center, angle: a0, rot } => {
+                let c = t.view.to_screen(*center);
+                let turned = (angle(c, pos) - *a0) * if t.view.flip { -1.0 } else { 1.0 };
+                let to = *rot + turned;
+                // まっすぐに近い角度では、ぴったり止まる
+                let near = (to / 90.0).round() * 90.0;
+                let to = if m.shift { (to / 15.0).round() * 15.0 } else if (to - near).abs() < 2.0 { near } else { to.round() };
+                t.doc = g.before.clone();
+                for &i in ids.iter() {
+                    let o = t.doc.place(i).and_then(|p| t.doc.screen(p.screen)).map_or(Vec2::ZERO, Screen::origin);
+                    t.doc.layer_mut(i).into_iter().for_each(|l| l.transform(*center - o, 1.0, to - *rot));
+                }
+            }
+            Kind::Band { area, .. } => *area = Some(rect_from(g.start, d, false)),
+            Kind::Shape { id } => {
+                let r = rect_from(g.start, d, m.shift);
+                let (_, _, kind, round) = SHAPES[self.shape];
+                let (w, h) = (r.width().round().max(1.0), r.height().round().max(1.0));
+                let i = *id.get_or_insert_with(|| {
+                    if let Some(s) = t.doc.screens.iter().rev().find(|s| s.rect().contains(g.start)) {
+                        t.screen = s.id;
+                    }
+                    let at = t.anchor();
+                    let i = t.doc.new_id();
+                    let s = Shape { kind, w, h, radius: 0.0, fill: Fill::Solid(self.color) };
+                    t.doc.insert(at, Layer::new(i, Content::Shape(s)));
+                    i
+                });
+                let o = t.doc.place(i).and_then(|p| t.doc.screen(p.screen)).map_or(Vec2::ZERO, Screen::origin);
+                if let Some(l) = t.doc.layer_mut(i) {
+                    l.xf = Xf::at((r.x0 - o.x).round(), (r.y0 - o.y).round());
+                    if let Content::Shape(s) = &mut l.content {
+                        (s.w, s.h) = (w, h);
+                        s.radius = if round { (w.min(h) * 0.2).round() } else { 0.0 };
+                    }
+                }
+            }
+            Kind::Screen { id } => {
+                let r = rect_from(g.start, d, m.shift);
+                if r.width() < 8.0 || r.height() < 8.0 {
+                    return;
+                }
+                let i = *id.get_or_insert_with(|| {
+                    let i = t.doc.new_id();
+                    let name = format!("画面 {}", t.doc.screens.len() + 1);
+                    t.doc.screens.push(Screen { id: i, name, pos: [0, 0], width: 1, height: 1, background: Some(Color::WHITE), layers: vec![] });
+                    i
+                });
+                if let Some(s) = t.doc.screen_mut(i) {
+                    s.pos = [r.x0.round() as i32, r.y0.round() as i32];
+                    (s.width, s.height) = (r.width().round().clamp(1.0, 16384.0) as u32, r.height().round().clamp(1.0, 16384.0) as u32);
+                }
+            }
+            Kind::Caret => {
+                if let Some(b) = self.caret_near(d)
+                    && let Some(ed) = &mut self.tabs[self.cur].typing
+                {
+                    ed.caret = b;
+                }
+            }
+        }
+    }
+
+    fn drop_drag(&mut self) {
+        self.guides.clear();
+        self.drag_base = None;
+        let Some(g) = self.drag.take() else { return };
+        let t = &mut self.tabs[self.cur];
+        let label = match &g.kind {
+            Kind::Move { .. } => "移動",
+            Kind::Resize { .. } => "大きさを変更",
+            Kind::Turn { .. } => "回転",
+            Kind::Shape { .. } => "図形を追加",
+            Kind::Screen { .. } => "画面を追加",
+            _ => "",
+        };
+        match g.kind {
+            Kind::Move { click: Some(id), .. } if !g.moved => t.select(vec![id]),
+            Kind::Band { keep, else_select, area } => {
+                let Some(a) = area else { return };
+                let mut ids = vec![];
+                t.doc.screens.iter().for_each(|s| s.layers.iter().for_each(|l| l.visit(&mut |l| if !l.is_folder() { ids.push(l.id) })));
+                ids.retain(|&i| {
+                    let full = t.doc.place(i).and_then(|p| t.doc.screen(p.screen)).map_or(0.0, |s| s.width as f64 * FULL);
+                    !t.is_locked(i) && !t.is_hidden(i) && t.bounds(i).is_some_and(|b| b.width() < full && b.x0 < a.x1 && b.x1 > a.x0 && b.y0 < a.y1 && b.y1 > a.y0)
+                });
+                let mut all = keep;
+                ids.into_iter().for_each(|i| if !all.contains(&i) { all.push(i) });
+                if all.is_empty() {
+                    all.extend(else_select);
+                }
+                t.select(all);
+            }
+            Kind::Shape { id } => {
+                let id = id.unwrap_or_else(|| {
+                    // 押しただけの時は、ちょうどよい大きさで置く
+                    let (_, _, kind, round) = SHAPES[self.shape];
+                    let s = t.doc.screens.iter().rev().find(|s| s.rect().contains(g.start)).or(t.doc.screen(t.screen)).cloned();
+                    let Some(s) = s else { return 0 };
+                    t.screen = s.id;
+                    let h = (s.width.min(s.height) as f64 * 0.2).round().max(8.0);
+                    let w = if kind == ShapeKind::Rect { h * 2.0 } else { h };
+                    let at = t.anchor();
+                    let i = t.doc.new_id();
+                    let shape = Shape { kind, w, h, radius: if round { (h * 0.2).round() } else { 0.0 }, fill: Fill::Solid(self.color) };
+                    let mut l = Layer::new(i, Content::Shape(shape));
+                    l.xf = Xf::at((g.start.x - s.origin().x - w / 2.0).round(), (g.start.y - s.origin().y - h / 2.0).round());
+                    t.doc.insert(at, l);
+                    i
+                });
+                t.select(vec![id]);
+                self.tool = Tool::Select;
+            }
+            Kind::Screen { id: Some(id) } => {
+                t.select(vec![]);
+                t.screen = id;
+                self.tool = Tool::Select;
+            }
+            _ => {}
+        }
+        let t = &mut self.tabs[self.cur];
+        if !label.is_empty() && t.doc != g.before {
+            t.history.record(&g.before, label, None);
+            if label == "移動" {
+                self.practiced(2);
+            }
+        }
+    }
+
+    fn cancel_drag(&mut self) {
+        self.guides.clear();
+        self.drag_base = None;
+        if let Some(g) = self.drag.take() {
+            let t = &mut self.tabs[self.cur];
+            t.doc = g.before;
+            t.tidy();
+        }
+    }
+
+    /// 押した所のつまみ。Some(None)は回転。
+    fn handle_at(&mut self, pos: Pos2) -> Option<Option<(f64, f64)>> {
+        let hs = self.handles();
+        hs.into_iter().find(|(_, p)| p.distance(pos) < 9.0).map(|(h, _)| h)
+    }
+    fn handles(&mut self) -> Vec<(Option<(f64, f64)>, Pos2)> {
+        let t = &mut self.tabs[self.cur];
+        if t.sel.is_empty() || t.typing.is_some() || self.tool != Tool::Select {
+            return vec![];
+        }
+        let ids = t.doc.top_level(&t.sel);
+        if ids.iter().any(|&i| t.is_locked(i) || t.is_hidden(i)) {
+            return vec![];
+        }
+        let Some(q) = t.quad(&ids) else { return vec![] };
+        // 文字とまとまりは縦横の比を保つので、角だけを出す
+        let sides = t.one().is_some_and(|l| matches!(l.content, Content::Image { .. } | Content::Shape(_)));
+        let v = t.view;
+        let at = |u, w| v.to_screen(lerp(&q, u, w));
+        let mut out: Vec<_> = vec![];
+        let (top, mid) = (at(0.5, 0.0), at(0.5, 0.5));
+        let up = if top.distance(mid) > 0.5 { (top - mid).normalized() } else { vec2(0.0, -1.0) };
+        out.push((None, top + up * 26.0));
+        out.extend(HANDLES.iter().enumerate().filter(|(i, _)| sides || i % 2 == 0).map(|(_, &(u, w))| (Some((u, w)), at(u, w))));
+        out
+    }
+
+    fn cursor(&mut self, pos: Pos2, d: Point, space: bool) -> CursorIcon {
+        match self.drag.as_ref().map(|g| &g.kind) {
+            Some(Kind::Pan { .. } | Kind::Spin { .. } | Kind::Turn { .. }) => return CursorIcon::Grabbing,
+            Some(Kind::Move { .. }) => return CursorIcon::Move,
+            Some(Kind::Caret) => return CursorIcon::Text,
+            Some(_) => return CursorIcon::Crosshair,
+            None => {}
+        }
+        if space || self.tool == Tool::Hand {
+            return CursorIcon::Grab;
+        }
+        if self.caret_at(d).is_some() {
+            return CursorIcon::Text;
+        }
+        match self.tool {
+            Tool::Text => CursorIcon::Text,
+            Tool::Select => {
+                let hs = self.handles();
+                if let Some((h, p)) = hs.iter().find(|(_, p)| p.distance(pos) < 9.0) {
+                    if h.is_none() {
+                        return CursorIcon::Grab;
+                    }
+                    // つまみの向きに合った矢印にする
+                    let c = hs[1..].iter().fold(egui::Vec2::ZERO, |a, (_, p)| a + p.to_vec2()) / (hs.len() - 1) as f32;
+                    let a = angle(c.to_pos2(), *p).rem_euclid(180.0);
+                    return [CursorIcon::ResizeHorizontal, CursorIcon::ResizeNwSe, CursorIcon::ResizeVertical, CursorIcon::ResizeNeSw][((a + 22.5) / 45.0) as usize % 4];
+                }
+                if self.hover.is_some() { CursorIcon::Move } else { CursorIcon::Default }
+            }
+            _ => CursorIcon::Crosshair,
+        }
+    }
+
+    // ---- 開く・塗る・色を取る
+
+    fn open_at(&mut self, pos: Pos2, d: Point) {
+        if self.handle_at(pos).is_some_and(|h| h.is_some()) {
+            return;
+        }
+        let t = &mut self.tabs[self.cur];
+        let Some(id) = t.hit(d) else { return };
+        t.select(vec![id]);
+        self.drag = None;
+        let text = matches!(t.doc.layer(id).map(|l| &l.content), Some(Content::Text(_)));
+        if text {
+            self.start_typing();
+        } else if self.source_of_selected().is_some() {
+            self.open_in_sai();
+        }
+    }
+
+    fn fill_at(&mut self, d: Point) {
+        let color = self.color;
+        let t = &mut self.tabs[self.cur];
+        match t.hit(d) {
+            Some(id) if t.doc.layer(id).is_some_and(|l| l.fill_ref().is_some()) => {
+                t.edit("塗り", None, |doc| {
+                    if let Some(f) = doc.layer_mut(id).and_then(Layer::fill_mut) {
+                        *f = Fill::Solid(color);
+                    }
+                });
+                t.select(vec![id]);
+            }
+            Some(_) => self.say("絵は塗りつぶせません。文字か図形、または画面の背景をクリックしてください".into()),
+            None => {
+                if let Some(s) = t.doc.screens.iter().rev().find(|s| s.rect().contains(d)).map(|s| s.id) {
+                    t.edit("画面の背景を塗る", None, |doc| doc.screen_mut(s).into_iter().for_each(|s| s.background = Some(color)));
+                    t.screen = s;
+                }
+            }
+        }
+    }
+
+    fn pick_color(&mut self, d: Point) {
+        if let Some(c) = self.tabs[self.cur].color_at(d) {
+            self.color = c;
+            self.hsv.update(c);
+        }
+    }
+
+    // ---- 文字を打つ
+
+    /// 今の色と書体で、新しい文字を置く。
+    fn new_text(&mut self, at: Point, text: String) {
+        let family = self.set.font.clone().filter(|f| self.fonts.family(f).is_some()).unwrap_or_else(|| self.fonts.default_family().to_owned());
+        let weight = self.fonts.family(&family).and_then(|f| f.weights.iter().copied().min_by_key(|w| w.abs_diff(700))).unwrap_or(400);
+        let color = self.color;
+        let t = &mut self.tabs[self.cur];
+        self.typing_before = Some(t.doc.clone());
+        if let Some(s) = t.doc.screens.iter().rev().find(|s| s.rect().contains(at)).map(|s| s.id) {
+            if t.sel.last().and_then(|&i| t.doc.place(i)).is_some_and(|p| p.screen != s) {
+                t.sel.clear();
+            }
+            t.screen = s;
+        }
+        let Some(s) = t.doc.screen(t.screen) else { return };
+        // 絵の大きさによらず、見た目が同じくらいの大きさで始める
+        let size = (s.width.min(s.height) as f64 / 12.0).clamp(12.0, 400.0).round();
+        let p = at - s.origin();
+        let content = Text { text, font: family, weight, size, fill: Fill::Solid(color), align: Align::Start, vertical: false, line_height: 1.25, spacing: 0.0 };
+        t.add("文字を追加", Content::Text(content), |l| l.xf = Xf::at(p.x.round(), (p.y - size * 0.62).round()));
+    }
+
+    fn start_typing_fresh(&mut self) {
+        let before = self.typing_before.take();
+        let t = &mut self.tabs[self.cur];
+        if let (Some(before), &[id]) = (before, &t.sel[..]) {
+            // 置いた時の記録は、打ち終わった時にまとめて付け直す
+            let mut now = t.doc.clone();
+            t.history.cancel(&mut now);
+            t.typing = Some(TextEditing::new(id, before, true, 0));
+        }
+    }
+
+    pub fn start_typing(&mut self) {
+        self.tool = Tool::Select;
+        let t = &mut self.tabs[self.cur];
+        let Some(l) = t.one() else { return };
+        let Content::Text(text) = &l.content else { return };
+        let (id, len) = (l.id, text.text.len());
+        if t.is_locked(id) {
+            return self.say_with("固定されているので書き換えられません".into(), "固定を外す", Cmd::Lock);
+        }
+        t.typing = Some(TextEditing::new(id, t.doc.clone(), false, len));
+    }
+
+    /// 打ち終わりにする。変わっていれば、1回の操作として記録する。
+    pub fn finish_typing(&mut self) {
+        self.typing_before = None;
+        let Some(t) = self.tabs.get_mut(self.cur) else { return };
+        let Some(ed) = t.typing.take() else { return };
+        // 変換の途中で終えた時は、変換中の文字を捨てる
+        if let Some(r) = ed.preedit.clone()
+            && let Some(text) = text_of(&mut t.doc, ed.id)
+        {
+            text.text.replace_range(r, "");
+        }
+        let empty = text_of(&mut t.doc, ed.id).is_none_or(|x| x.text.trim().is_empty());
+        if empty {
+            t.doc = ed.before;
+            t.tidy();
+            return;
+        }
+        if t.doc != ed.before {
+            t.history.record(&ed.before, if ed.fresh { "文字を追加" } else { "文字を書き換え" }, None);
+            if !ed.fresh {
+                self.practiced(0);
+            }
+        }
+    }
+
+    /// 打っている文字の、画面に対する変形。
+    fn typing_affine(&self) -> Option<(Affine, &Layer)> {
+        let t = self.tab()?;
+        let id = t.typing.as_ref()?.id;
+        let l = t.doc.layer(id)?;
+        Some((Affine::translate(t.doc.screen(t.doc.place(id)?.screen)?.origin()) * l.xf.affine(), l))
+    }
+    fn caret_near(&mut self, d: Point) -> Option<usize> {
+        let (m, l) = self.typing_affine()?;
+        let (id, q, Content::Text(text)) = (l.id, m.inverse() * d, l.content.clone()) else { return None };
+        Some(self.tabs[self.cur].renderer.layout(id, &text).hit(q))
+    }
+    fn caret_at(&mut self, d: Point) -> Option<usize> {
+        let (m, l) = self.typing_affine()?;
+        let (id, q, Content::Text(text)) = (l.id, m.inverse() * d, l.content.clone()) else { return None };
+        let lay = self.tabs[self.cur].renderer.layout(id, &text);
+        lay.bounds.inflate(text.size * 0.25, text.size * 0.25).contains(q).then(|| lay.hit(q))
+    }
+
+    fn typing_overlay(&mut self, ui: &Ui, q: &egui::Painter, focused: bool) {
+        let Some((m, l)) = self.typing_affine() else { return };
+        let (id, Content::Text(text)) = (l.id, l.content.clone()) else { return };
+        let p = pal(ui);
+        let t = &mut self.tabs[self.cur];
+        let lay = t.renderer.layout(id, &text);
+        let v = t.view;
+        let m = v.affine() * m;
+        let at = |x: f64, y: f64| {
+            let q = m * Point::new(x, y);
+            pos2(q.x as f32, q.y as f32)
+        };
+        let corners = |r: Rect| vec![at(r.x0, r.y0), at(r.x1, r.y0), at(r.x1, r.y1), at(r.x0, r.y1)];
+        let Some(ed) = &t.typing else { return };
+        let b = lay.bounds.inflate(text.size * 0.08, text.size * 0.04);
+        q.add(Draw::closed_line(corners(b), Pen::new(1.5, p.acc)));
+        if text.text.is_empty() {
+            let c = lay.caret(0);
+            q.text(at(c.p0.x + text.size * 0.12, (c.p0.y + c.p1.y) / 2.0), Align2::LEFT_CENTER, "文字を入力", font((text.size * v.zoom / v.ppp * 0.6).clamp(12.0, 60.0) as f32), Color32::from_gray(150));
+        }
+        if let Some(r) = &ed.preedit {
+            // 変換中の文字には下線（縦書きは右側の線）を引き、選んでいる文節は太くする
+            let line = |r: std::ops::Range<usize>, w: f32| {
+                for s in lay.selection(r) {
+                    let (a, b) = if text.vertical { (at(s.x1, s.y0), at(s.x1, s.y1)) } else { (at(s.x0, s.y1), at(s.x1, s.y1)) };
+                    q.line_segment([a, b], Pen::new(w + 2.0, Color32::from_black_alpha(140)));
+                    q.line_segment([a, b], Pen::new(w, Color32::WHITE));
+                }
+            };
+            line(r.clone(), 1.5);
+            if let Some(c) = &ed.clause {
+                line(c.clone(), 3.5);
+            }
+        } else if !ed.range().is_empty() {
+            for s in lay.selection(ed.range()) {
+                q.add(Draw::convex_polygon(corners(s), p.acc.gamma_multiply(0.35), Pen::NONE));
+            }
+        }
+        let c = lay.caret(ed.caret);
+        let (a, b) = (at(c.p0.x, c.p0.y), at(c.p1.x, c.p1.y));
+        let time = ui.input(|i| i.time) - ed.touched;
+        if focused && time.rem_euclid(1.06) < 0.53 {
+            q.line_segment([a, b], Pen::new(4.0, Color32::from_black_alpha(150)));
+            q.line_segment([a, b], Pen::new(2.0, Color32::WHITE));
+        }
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(270));
+        if focused && ui.memory(|m| m.owns_ime_events(canvas_id())) {
+            // 変換候補を、打っている場所のすぐそばに出してもらう
+            let area = SRect::from_points(&corners(lay.bounds));
+            ui.output_mut(|o| o.ime = Some(IMEOutput { purpose: IMEPurpose::Normal, rect: area, cursor_rect: SRect::from_two_pos(a, b), should_interrupt_composition: false }));
+        }
+    }
+
+    // ---- 枠・つまみ・案内
+
+    fn overlay(&mut self, ui: &Ui, q: &egui::Painter) {
+        let p = pal(ui);
+        let typing = self.tabs[self.cur].typing.is_some();
+        let hover = self.hover.filter(|h| !self.tabs[self.cur].sel.contains(h));
+        let handles = self.handles();
+        let t = &mut self.tabs[self.cur];
+        let v = t.view;
+        let line = |pts: &[Point; 4], pen: Pen| q.add(Draw::closed_line(pts.iter().map(|&p| v.to_screen(p)).collect(), pen));
+        for s in &t.doc.screens {
+            let on = s.id == t.screen && t.sel.is_empty();
+            let r = s.rect();
+            let c = [Point::new(r.x0, r.y0), Point::new(r.x1, r.y0), Point::new(r.x1, r.y1), Point::new(r.x0, r.y1)];
+            if on {
+                line(&c, Pen::new(1.5, p.acc));
+            }
+            let g = q.layout_no_wrap(format!("{}　{}×{}", s.name, s.width, s.height), if on { bold(13.0) } else { font(13.0) }, if on { p.acc } else { p.ink });
+            let at = v.to_screen(if v.flip { c[1] } else { c[0] });
+            let turn = eframe::emath::Rot2::from_angle((v.rot as f32).to_radians());
+            q.add(eframe::epaint::TextShape::new(at + turn * vec2(1.0, -g.size().y - 5.0), g, p.ink).with_angle((v.rot as f32).to_radians()));
+        }
+        if let Some(h) = hover
+            && let Some(c) = t.quad(&[h])
+        {
+            line(&c, Pen::new(1.5, p.acc.gamma_multiply(0.75)));
+        }
+        if !typing {
+            for id in t.sel.clone() {
+                if let Some(c) = t.quad(&[id]) {
+                    line(&c, Pen::new(1.6, p.acc));
+                }
+            }
+            if t.sel.len() > 1 {
+                let ids = t.sel.clone();
+                if let Some(c) = t.quad(&ids) {
+                    line(&c, Pen::new(1.0, p.acc));
+                }
+            }
+        }
+        if self.drag.as_ref().is_none_or(|g| matches!(g.kind, Kind::Resize { .. } | Kind::Turn { .. })) {
+            let mid = t.quad(&t.sel.clone()).map(|c| v.to_screen(lerp(&c, 0.5, 0.0)));
+            for (h, at) in &handles {
+                match h {
+                    None => {
+                        if let Some(m) = mid {
+                            q.line_segment([m, *at], Pen::new(1.5, p.acc));
+                        }
+                        q.circle(*at, 7.0, Color32::WHITE, Pen::new(1.6, p.acc));
+                    }
+                    Some(_) => drop(q.rect(SRect::from_center_size(*at, vec2(10.0, 10.0)), 0.0, Color32::WHITE, Pen::new(1.6, p.acc), StrokeKind::Middle)),
+                }
+            }
+        }
+        for [a, b] in &self.guides {
+            q.line_segment([v.to_screen(*a), v.to_screen(*b)], Pen::new(1.3, Color32::from_rgb(255, 79, 163)));
+        }
+        if let Some(Drag { kind: Kind::Band { area: Some(a), .. }, .. }) = &self.drag {
+            let c = [Point::new(a.x0, a.y0), Point::new(a.x1, a.y0), Point::new(a.x1, a.y1), Point::new(a.x0, a.y1)].map(|p| v.to_screen(p));
+            q.add(Draw::convex_polygon(c.to_vec(), p.acc.gamma_multiply(0.14), Pen::new(1.0, p.acc)));
+        }
+    }
+
+    fn context_menu(&mut self, res: &egui::Response) {
+        if self.tool != Tool::Select {
+            return;
+        }
+        let one = self.tabs[self.cur].one().cloned();
+        let mut run = None;
+        res.context_menu(|ui| {
+            use Cmd::*;
+            let list: &[Option<Cmd>] = if self.tabs[self.cur].sel.is_empty() {
+                &[Some(Paste), Some(Place), None, Some(Fit)]
+            } else if one.as_ref().is_some_and(|l| matches!(l.content, Content::Text(_))) {
+                &[Some(EditText), Some(Vertical), None, Some(Duplicate), Some(Copy), Some(Paste), None, Some(Forward), Some(Backward), None, Some(Group), Some(Clip), Some(Lock), None, Some(ExportSelected), None, Some(Delete)]
+            } else if one.as_ref().is_some_and(|l| self.source_of(l).is_some()) {
+                &[Some(Sai), Some(Reload), Some(Split), None, Some(Duplicate), Some(Copy), Some(Paste), None, Some(Forward), Some(Backward), None, Some(Group), Some(Clip), Some(Lock), None, Some(ExportSelected), None, Some(Delete)]
+            } else {
+                &[Some(Duplicate), Some(Copy), Some(Paste), None, Some(Forward), Some(Backward), None, Some(Group), Some(Ungroup), Some(Clip), Some(Lock), None, Some(ExportSelected), None, Some(Delete)]
+            };
+            run = self.menu_items(ui, list);
+        });
+        if let Some(c) = run {
+            self.run(c, &res.ctx);
+        }
+    }
+
+    /// 選んだ物の近くに、よく使う操作だけを出す。
+    fn task_bar(&mut self, ui: &Ui, area: SRect) {
+        let t = &mut self.tabs[self.cur];
+        if self.drag.is_some() || t.typing.is_some() || self.tool != Tool::Select || t.sel.is_empty() || self.dialog.is_some() || ui.input(|i| i.modifiers.shift) {
+            return;
+        }
+        let ids = t.sel.clone();
+        let Some(c) = t.quad(&ids) else { return };
+        let own = SRect::from_points(&c.map(|p| t.view.to_screen(p)));
+        // 一番じゃまにならない場所を選ぶ
+        let mut others = vec![];
+        t.doc.screens.iter().for_each(|s| {
+            s.layers.iter().for_each(|l| l.visit(&mut |l| if !l.is_folder() && l.visible && !ids.contains(&l.id) { others.push((l.id, s.width as f64 * FULL)) }));
+        });
+        let v = t.view;
+        let mut boxes: Vec<SRect> = others
+            .into_iter()
+            .take(100)
+            .filter_map(|(i, full)| t.bounds(i).filter(|b| b.width() < full))
+            .map(|b| SRect::from_points(&[Point::new(b.x0, b.y0), Point::new(b.x1, b.y0), Point::new(b.x1, b.y1), Point::new(b.x0, b.y1)].map(|p| v.to_screen(p))))
+            .collect();
+        boxes.push(own);
+        let id = WId::unique("task bar");
+        let size = ui.ctx().memory(|m| m.area_rect(id)).map_or(vec2(360.0, 38.0), |r| r.size());
+        let inside = area.shrink(8.0);
+        let clamp = |lo: f32, v: f32, hi: f32| v.clamp(lo, hi.max(lo));
+        let x = clamp(inside.left(), own.center().x - size.x / 2.0, inside.right() - size.x);
+        let y = clamp(inside.top(), own.center().y - size.y / 2.0, inside.bottom() - size.y);
+        let spots = [pos2(x, own.bottom() + 16.0), pos2(x, own.top() - size.y - 44.0), pos2(own.right() + 18.0, y), pos2(own.left() - size.x - 18.0, y)];
+        let best = spots
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| inside.contains_rect(SRect::from_min_size(**p, size)))
+            .map(|(i, p)| {
+                let r = SRect::from_min_size(*p, size);
+                let hit: f32 = boxes.iter().map(|b| b.intersect(r)).filter(|b| b.is_positive()).map(|b| b.area()).sum();
+                (hit + i as f32 * 400.0, *p)
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map_or(pos2(x, inside.bottom() - size.y), |b| b.1);
+
+        let t = &self.tabs[self.cur];
+        let one = t.one().cloned();
+        let mut run = None;
+        egui::Area::new(id).order(Order::Middle).fixed_pos(best).constrain(false).show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).inner_margin(4).corner_radius(8).show(ui, |ui| {
+                ui.set_min_height(29.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    let mut b = |ui: &mut Ui, c: Cmd, i: &str, text: &str, main: bool| {
+                        if icon_text(ui, i, text, main).clicked() {
+                            run = Some(c);
+                        }
+                    };
+                    match one.as_ref().map(|l| &l.content) {
+                        None => {
+                            b(ui, Cmd::Align(commands::Edge::Center), "ac", "左右の中央を揃える", false);
+                            if t.sel.len() > 2 {
+                                b(ui, Cmd::Spread(own.width() > own.height()), "am", "等間隔に並べる", false);
+                            }
+                            b(ui, Cmd::Group, "folder", "フォルダにまとめる", true);
+                        }
+                        Some(Content::Text(x)) => {
+                            b(ui, Cmd::EditText, "edit", "文字を書き換える", true);
+                            b(ui, Cmd::AddStroke, "text", "縁取りを追加", false);
+                            let (i, s) = if x.vertical { ("horz", "横書きに") } else { ("vert", "縦書きに") };
+                            b(ui, Cmd::Vertical, i, s, false);
+                        }
+                        Some(Content::Shape(s)) => {
+                            b(ui, Cmd::AddStroke, "shape", "縁取りを追加", true);
+                            b(ui, Cmd::Gradient, "fill", if matches!(s.fill, Fill::Gradient { .. }) { "1色にする" } else { "グラデーション" }, false);
+                        }
+                        Some(Content::Image { .. }) => {
+                            if self.enabled(Cmd::Sai) {
+                                b(ui, Cmd::Sai, "image", "sai2で開く", true);
+                            }
+                            b(ui, Cmd::AddStroke, "shape", "縁取りを追加", false);
+                            b(ui, Cmd::Tool(Tool::Text), "text", "文字を置く", false);
+                        }
+                        Some(Content::Folder(f)) => {
+                            if f.psd.is_some() {
+                                b(ui, Cmd::Sai, "image", "sai2で開く", true);
+                            }
+                            b(ui, Cmd::Ungroup, "folder", "まとまりを解除", false);
+                        }
+                    }
+                    ui.separator();
+                    for (c, i, name, key) in [(Cmd::Duplicate, "copy", "複製", "Ctrl+J"), (Cmd::Delete, "trash", "削除", "Delete")] {
+                        if sized_icon(ui, i, false, Tip { name, key, ..Default::default() }, 29.0, 18.0).clicked() {
+                            run = Some(c);
+                        }
+                    }
+                });
+            });
+        });
+        if let Some(c) = run {
+            self.run(c, ui.ctx());
+        }
+    }
+
+    /// 練習の案内。
+    fn coach(&mut self, ui: &Ui, area: SRect) {
+        const STEPS: [&str; 4] = [
+            "ロゴの文字をダブルクリックして、書き換えてみる（終わりはEsc）",
+            "右の「スタイル」か、近くの「縁取りを追加」で飾ってみる",
+            "選んだものをドラッグして、動かしてみる",
+            "右上の「書き出し」を押してみる",
+        ];
+        let Some((uid, done)) = self.practice else { return };
+        if self.tabs[self.cur].uid != uid || self.dialog.is_some() {
+            return;
+        }
+        let Some(n) = done.iter().position(|d| !d) else { return };
+        let mut close = false;
+        egui::Area::new(WId::unique("coach")).order(Order::Middle).pivot(Align2::CENTER_TOP).fixed_pos(area.center_top() + vec2(0.0, 9.0)).show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).inner_margin(egui::Margin { left: 12, right: 4, top: 3, bottom: 3 }).corner_radius(8).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(format!("練習 {}/4", n + 1)).font(bold(13.0)).color(pal(ui).acc));
+                    ui.label(STEPS[n]);
+                    close = tip(sized_icon(ui, "close", false, Tip::new("練習を閉じる"), 26.0, 16.0), Tip::default()).clicked();
+                });
+            });
+        });
+        if close {
+            self.practice = None;
+        }
+    }
+
+    pub fn practiced(&mut self, n: usize) {
+        if let Some((uid, done)) = &mut self.practice
+            && self.tabs.get(self.cur).is_some_and(|t| t.uid == *uid)
+        {
+            done[n] = true;
+            if done.iter().all(|d| *d) {
+                self.practice = None;
+                self.say("練習はこれで全部です。あとは自由に触ってみてください".into());
+            }
+        }
+    }
+}
+
+fn t_len(v: &[Id]) -> usize {
+    v.len()
+}
+
+/// 画面の名前を押したか。
+fn label_at(t: &crate::state::Tab, pos: Pos2) -> Option<Id> {
+    t.doc.screens.iter().find_map(|s| {
+        let r = s.rect();
+        let at = t.view.to_screen(if t.view.flip { Point::new(r.x1, r.y0) } else { Point::new(r.x0, r.y0) });
+        let turn = eframe::emath::Rot2::from_angle((t.view.rot as f32).to_radians()).inverse();
+        let q = turn * (pos - at);
+        (q.y > -24.0 && q.y < -2.0 && q.x > 0.0 && q.x < 60.0 + s.name.chars().count() as f32 * 13.0 + 40.0).then_some(s.id)
+    })
+}
+
+/// 近くの物の端や中央に、ぴたっと合わせる。
+fn snap(v: Vec2, b: &Rect, others: &[Rect], limit: f64, guides: &mut Vec<[Point; 2]>) -> Vec2 {
+    let mut best: [Option<(f64, f64, Rect)>; 2] = [None, None];
+    for o in others {
+        for f in [0.0, 0.5, 1.0] {
+            for g in [0.0, 0.5, 1.0] {
+                let x = o.x0 + o.width() * f;
+                let y = o.y0 + o.height() * f;
+                for (slot, d, at) in [(0, x - (b.x0 + v.x + b.width() * g), x), (1, y - (b.y0 + v.y + b.height() * g), y)] {
+                    if d.abs() < limit && best[slot].is_none_or(|k| d.abs() < k.0.abs()) {
+                        best[slot] = Some((d, at, *o));
+                    }
+                }
+            }
+        }
+    }
+    let v = Vec2::new(v.x + best[0].map_or(0.0, |k| k.0), v.y + best[1].map_or(0.0, |k| k.0));
+    let now = *b + v;
+    if let Some((_, x, o)) = best[0] {
+        guides.push([Point::new(x, o.y0.min(now.y0)), Point::new(x, o.y1.max(now.y1))]);
+    }
+    if let Some((_, y, o)) = best[1] {
+        guides.push([Point::new(o.x0.min(now.x0), y), Point::new(o.x1.max(now.x1), y)]);
+    }
+    v
+}
+
+/// つまみを`to`まで引いた時の大きさにする。向かい側の角は動かない。
+fn resize(t: &mut crate::state::Tab, ids: &[Id], at: (f64, f64), to: Point, shift: bool) {
+    let anchor = (1.0 - at.0, 1.0 - at.1);
+    if let [id] = *ids
+        && let Some(l) = t.doc.layer(id).cloned()
+        && let Some(b) = t.renderer.local_box(&t.doc, &l)
+    {
+        let o = t.doc.place(id).and_then(|p| t.doc.screen(p.screen)).map_or(Vec2::ZERO, Screen::origin);
+        let q = l.xf.affine().inverse() * (to - o);
+        let spot = |b: &Rect, (u, v): (f64, f64)| Point::new(b.x0 + b.width() * u, b.y0 + b.height() * v);
+        let fixed = l.xf.affine() * spot(&b, anchor);
+        let side = |f: f64, lo: f64, hi: f64, q: f64| if f == 0.5 { 1.0 } else { ((if f == 1.0 { q - lo } else { hi - q }) / (hi - lo).max(1e-6)).max(0.0) };
+        let (mut kx, mut ky) = (side(at.0, b.x0, b.x1, q.x), side(at.1, b.y0, b.y1, q.y));
+        let shape = matches!(l.content, Content::Shape(_));
+        let corner = at.0 != 0.5 && at.1 != 0.5;
+        if corner && (shape == shift) {
+            kx = kx.max(ky);
+            ky = kx;
+        }
+        // つぶれて見えなくならないよう、4画素で止める
+        kx = kx.max(4.0 / (b.width() * l.xf.sx.abs()).max(1e-6)).max(0.001);
+        ky = ky.max(4.0 / (b.height() * l.xf.sy.abs()).max(1e-6)).max(0.001);
+        if corner && (shape == shift) {
+            kx = kx.max(ky);
+            ky = kx;
+        }
+        let Some(n) = t.doc.layer_mut(id) else { return };
+        match &mut n.content {
+            Content::Text(x) => {
+                let size = (x.size * kx * 10.0).round() / 10.0;
+                kx = size / x.size;
+                ky = kx;
+                x.size = size;
+            }
+            Content::Shape(s) => (s.w, s.h) = ((s.w * kx).round().max(1.0), (s.h * ky).round().max(1.0)),
+            _ => (n.xf.sx, n.xf.sy) = (n.xf.sx * kx, n.xf.sy * ky),
+        }
+        if (kx - ky).abs() < 1e-9 && !shape {
+            n.effects.scale(kx);
+        }
+        let n = n.clone();
+        let Some(nb) = t.renderer.local_box(&t.doc, &n) else { return };
+        t.doc.layer_mut(id).into_iter().for_each(|l| l.xf.pin(spot(&nb, anchor), fixed));
+        return;
+    }
+    // まとまりは、比を保って中身ごと変える
+    let Some(b) = t.bounds_of(ids) else { return };
+    let fixed = Point::new(b.x0 + b.width() * anchor.0, b.y0 + b.height() * anchor.1);
+    let k = ((to.x - fixed.x) * (at.0 - anchor.0) / b.width().max(1e-6)).max((to.y - fixed.y) * (at.1 - anchor.1) / b.height().max(1e-6)).max(0.01);
+    for &i in ids {
+        let o = t.doc.place(i).and_then(|p| t.doc.screen(p.screen)).map_or(Vec2::ZERO, Screen::origin);
+        t.doc.layer_mut(i).into_iter().for_each(|l| l.transform(fixed - o, k, 0.0));
+    }
+}

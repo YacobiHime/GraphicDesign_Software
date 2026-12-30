@@ -1,0 +1,469 @@
+//! 開いている作品と、画面の状態。
+
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use eframe::egui::{Pos2, Vec2, pos2};
+use gd_core::{
+    kurbo::{Affine, Point, Rect},
+    *,
+};
+use gd_io::Format;
+use gd_render::{Raster, Renderer, Scene};
+use gd_text::Fonts;
+use serde::{Deserialize, Serialize};
+
+use crate::{textedit::TextEditing, tiles::Tiles};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tool {
+    Select,
+    Text,
+    Shape,
+    Fill,
+    Drop,
+    Screen,
+    Hand,
+}
+
+pub struct ToolInfo {
+    pub tool: Tool,
+    pub icon: &'static str,
+    pub name: &'static str,
+    pub key: &'static str,
+    pub help: &'static str,
+    pub also: &'static str,
+}
+
+/// Noneは区切り線
+#[rustfmt::skip]
+pub const TOOLS: &[Option<ToolInfo>] = &[
+    Some(ToolInfo { tool: Tool::Select, icon: "select", name: "選択", key: "V", help: "クリックで選び、ドラッグで動かす。角をドラッグすると大きさが変わる。", also: "sai2の「移動」、Photoshopの「移動ツール」" }),
+    Some(ToolInfo { tool: Tool::Text, icon: "text", name: "文字", key: "T", help: "クリックした場所に文字を置く。置いた文字は後から何度でも書き換えられる。", also: "sai2の「文字」" }),
+    Some(ToolInfo { tool: Tool::Shape, icon: "shape", name: "図形", key: "U", help: "ドラッグで四角や丸を描く。Shiftで正方形・正円。", also: "sai2の「図形」" }),
+    None,
+    Some(ToolInfo { tool: Tool::Fill, icon: "fill", name: "塗り", key: "G", help: "クリックした文字や図形を、今の色で塗る。", also: "sai2の「バケツ」" }),
+    Some(ToolInfo { tool: Tool::Drop, icon: "drop", name: "スポイト", key: "I", help: "クリックした場所の色を取る。文字や図形の道具なら、右クリックでも取れる。", also: "sai2の「スポイト」" }),
+    None,
+    Some(ToolInfo { tool: Tool::Screen, icon: "board", name: "画面", key: "A", help: "何もない所をドラッグして、新しい画面（書き出す枠）を作る。", also: "Illustratorの「アートボード」" }),
+    Some(ToolInfo { tool: Tool::Hand, icon: "hand", name: "表示移動", key: "Space", help: "ドラッグで表示位置を動かす。スペースキーを押している間だけでも使える。", also: "sai2の「スペース＋ドラッグ」" }),
+];
+pub fn tool_info(t: Tool) -> &'static ToolInfo {
+    TOOLS.iter().flatten().find(|i| i.tool == t).expect("すべての道具が表にある")
+}
+
+#[rustfmt::skip]
+pub const SHAPES: &[(&str, &str, ShapeKind, bool)] = &[
+    (":rect", "四角", ShapeKind::Rect, false), (":round", "角丸", ShapeKind::Rect, true), (":ellipse", "円", ShapeKind::Ellipse, false),
+    (":tri", "三角", ShapeKind::Triangle, false), (":star", "星", ShapeKind::Star, false),
+];
+
+/// カラーサークルで変える相手。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Target {
+    Fill,
+    /// グラデーションの下の色
+    Fill2,
+    Stroke(usize),
+    Shadow,
+    Glow,
+}
+
+impl Target {
+    pub fn get(self, l: &Layer) -> Option<Color> {
+        match self {
+            Target::Fill => l.fill_ref()?.first(),
+            Target::Fill2 => match l.fill_ref()? {
+                Fill::Gradient { b, .. } => Some(*b),
+                _ => None,
+            },
+            Target::Stroke(i) => l.effects.strokes.get(i).map(|s| s.color),
+            Target::Shadow => l.effects.shadow.map(|s| s.color),
+            Target::Glow => l.effects.glow.map(|g| g.color),
+        }
+    }
+    pub fn set(self, l: &mut Layer, c: Color) {
+        match self {
+            Target::Fill => match l.fill_mut() {
+                Some(Fill::Gradient { a, .. }) => *a = c,
+                Some(f) => *f = Fill::Solid(c),
+                None => {}
+            },
+            Target::Fill2 => {
+                if let Some(Fill::Gradient { b, .. }) = l.fill_mut() {
+                    *b = c;
+                }
+            }
+            Target::Stroke(i) => l.effects.strokes.get_mut(i).into_iter().for_each(|s| s.color = c),
+            Target::Shadow => l.effects.shadow.iter_mut().for_each(|s| s.color = c),
+            Target::Glow => l.effects.glow.iter_mut().for_each(|g| g.color = c),
+        }
+    }
+    pub fn label(self, l: &Layer) -> String {
+        match self {
+            Target::Fill if matches!(l.fill_ref(), Some(Fill::Gradient { .. })) => "塗り（上の色）".into(),
+            Target::Fill => "塗り".into(),
+            Target::Fill2 => "塗り（下の色）".into(),
+            Target::Stroke(i) => format!("縁取り {}", i + 1),
+            Target::Shadow => "影".into(),
+            Target::Glow => "光彩".into(),
+        }
+    }
+}
+
+/// 作業台の見え方。
+#[derive(Clone, Copy, Debug)]
+pub struct View {
+    /// キャンバスの左上から見た、作業台の原点の位置
+    pub x: f64,
+    pub y: f64,
+    /// 作品の1画素が、画面の何画素になるか
+    pub zoom: f64,
+    /// 度
+    pub rot: f64,
+    pub flip: bool,
+    /// キャンバスの場所と大きさ、画面の細かさ
+    pub origin: Pos2,
+    pub size: Vec2,
+    pub ppp: f64,
+    /// 大きさが決まったら、この範囲を画面いっぱいに見せる
+    pub fit: Option<Option<Id>>,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        View { x: 0.0, y: 0.0, zoom: 1.0, rot: 0.0, flip: false, origin: Pos2::ZERO, size: Vec2::ZERO, ppp: 1.0, fit: Some(None) }
+    }
+}
+
+impl View {
+    pub fn affine(&self) -> Affine {
+        let s = self.zoom / self.ppp;
+        let mut t = (self.origin.x as f64 + self.x, self.origin.y as f64 + self.y);
+        if self.rot == 0.0 {
+            // 画素の境目を画面の画素に合わせ、等倍でぼやけないようにする
+            t = ((t.0 * self.ppp).round() / self.ppp, (t.1 * self.ppp).round() / self.ppp);
+        }
+        Affine::translate(t) * Affine::rotate(self.rot.to_radians()) * Affine::scale_non_uniform(if self.flip { -s } else { s }, s)
+    }
+    pub fn to_doc(&self, p: Pos2) -> Point {
+        self.affine().inverse() * Point::new(p.x as f64, p.y as f64)
+    }
+    pub fn to_screen(&self, p: Point) -> Pos2 {
+        let q = self.affine() * p;
+        pos2(q.x as f32, q.y as f32)
+    }
+    pub fn center(&self) -> Pos2 {
+        self.origin + self.size / 2.0
+    }
+    /// `at`に見えている場所を動かさずに、見え方を変える。
+    pub fn change(&mut self, at: Pos2, f: impl FnOnce(&mut View)) {
+        let d = self.to_doc(at);
+        f(self);
+        self.zoom = self.zoom.clamp(0.02, 64.0);
+        self.rot = (self.rot + 540.0).rem_euclid(360.0) - 180.0;
+        let q = self.to_screen(d);
+        self.x += (at.x - q.x) as f64;
+        self.y += (at.y - q.y) as f64;
+    }
+    pub fn fit(&mut self, b: Rect) {
+        let (w, h) = (self.size.x as f64, self.size.y as f64);
+        (self.rot, self.flip) = (0.0, false);
+        // 上に名前、下に「次にできること」を出す余裕を残す
+        self.zoom = ((w - 56.0) / b.width()).min((h - 130.0) / b.height()).max(0.01) * self.ppp;
+        self.zoom = self.zoom.clamp(0.02, 4.0);
+        let s = self.zoom / self.ppp;
+        self.x = w / 2.0 - b.center().x * s;
+        self.y = h / 2.0 - b.center().y * s + 12.0;
+    }
+}
+
+pub struct Tab {
+    pub uid: u64,
+    pub name: String,
+    pub path: Option<PathBuf>,
+    pub doc: Document,
+    pub history: History,
+    pub sel: Vec<Id>,
+    /// 何も選んでいない時の、作業中の画面
+    pub screen: Id,
+    pub target: Target,
+    pub view: View,
+    pub typing: Option<TextEditing>,
+    pub renderer: Renderer,
+    shown: Option<Document>,
+    pub scenes: Vec<(Id, Scene)>,
+    pub tiles: Tiles,
+    /// 最後に自動で控えた内容
+    pub backed_up: Option<Document>,
+    /// 前回の控えから戻した作品なら、その控え
+    pub restored: Option<PathBuf>,
+    /// レイヤーの一覧で、選んだ行が見えるように動かす
+    pub reveal: bool,
+}
+
+impl Tab {
+    pub fn new(uid: u64, name: &str, doc: Document, fonts: Arc<Fonts>) -> Self {
+        Tab {
+            uid,
+            name: name.into(),
+            path: None,
+            screen: doc.screens[0].id,
+            doc,
+            history: History::new(),
+            sel: vec![],
+            target: Target::Fill,
+            view: View::default(),
+            typing: None,
+            renderer: Renderer::new(fonts),
+            shown: None,
+            scenes: vec![],
+            tiles: Tiles::default(),
+            backed_up: None,
+            restored: None,
+            reveal: false,
+        }
+    }
+
+    /// 作品を変える。`key`が同じ間は、元に戻す時の1回にまとめる。
+    pub fn edit(&mut self, label: &str, key: Option<&str>, f: impl FnOnce(&mut Document)) {
+        // 文字を打っている間の変更は、打ち終わった時に1回として記録する
+        if self.typing.is_none() {
+            self.history.record(&self.doc, label, key);
+        }
+        f(&mut self.doc);
+        self.tidy();
+    }
+    /// 選んでいるものを1つずつ変える。
+    pub fn edit_sel(&mut self, label: &str, key: Option<&str>, mut f: impl FnMut(&mut Layer)) {
+        let ids = self.sel.clone();
+        let key = key.map(|k| format!("{k}{ids:?}"));
+        self.edit(label, key.as_deref(), |d| ids.iter().for_each(|&i| d.layer_mut(i).into_iter().for_each(&mut f)));
+    }
+
+    /// なくなった物への参照を外す。
+    pub fn tidy(&mut self) {
+        let doc = &self.doc;
+        self.sel.retain(|&i| doc.layer(i).is_some());
+        if doc.screen(self.screen).is_none() {
+            self.screen = doc.screens[0].id;
+        }
+    }
+
+    pub fn one(&self) -> Option<&Layer> {
+        if let [id] = self.sel[..] { self.doc.layer(id) } else { None }
+    }
+    pub fn select(&mut self, ids: Vec<Id>) {
+        if let Some(p) = ids.last().and_then(|&i| self.doc.place(i)) {
+            self.screen = p.screen;
+        }
+        self.reveal = self.sel != ids;
+        self.sel = ids;
+        self.target = match self.one() {
+            Some(l) if l.fill_ref().is_none() || self.target.get(l).is_none() => {
+                if l.fill_ref().is_some() || l.effects.strokes.is_empty() { Target::Fill } else { Target::Stroke(0) }
+            }
+            _ => self.target,
+        };
+    }
+
+    /// 自分か、入っているフォルダが固定・非表示か。
+    pub fn is_locked(&self, id: Id) -> bool {
+        std::iter::once(id).chain(self.doc.ancestors(id)).any(|i| self.doc.layer(i).is_some_and(|l| l.locked))
+    }
+    pub fn is_hidden(&self, id: Id) -> bool {
+        std::iter::once(id).chain(self.doc.ancestors(id)).any(|i| self.doc.layer(i).is_some_and(|l| !l.visible))
+    }
+
+    /// 作業台の座標での外枠。
+    pub fn bounds(&mut self, id: Id) -> Option<Rect> {
+        let l = self.doc.layer(id)?;
+        let o = self.doc.screen(self.doc.place(id)?.screen)?.origin();
+        self.renderer.bounds(&self.doc, l).map(|b| b + o)
+    }
+    pub fn bounds_of(&mut self, ids: &[Id]) -> Option<Rect> {
+        ids.iter().filter_map(|&i| self.bounds(i)).reduce(|a, b| a.union(b))
+    }
+    /// 作業台の座標での四隅（左上から時計回り）。傾いた物は傾いたまま。
+    pub fn quad(&mut self, ids: &[Id]) -> Option<[Point; 4]> {
+        let corners = |b: Rect| [Point::new(b.x0, b.y0), Point::new(b.x1, b.y0), Point::new(b.x1, b.y1), Point::new(b.x0, b.y1)];
+        if let [id] = *ids
+            && let Some(l) = self.doc.layer(id)
+            && let Some(b) = self.renderer.local_box(&self.doc, l)
+        {
+            let m = Affine::translate(self.doc.screen(self.doc.place(id)?.screen)?.origin()) * l.xf.affine();
+            return Some(corners(b).map(|p| m * p));
+        }
+        self.bounds_of(ids).map(corners)
+    }
+
+    /// 作業台の座標の点に見えている、一番上のレイヤー。
+    pub fn hit(&mut self, p: Point) -> Option<Id> {
+        fn go(r: &mut Renderer, d: &Document, list: &[Layer], p: Point) -> Option<Id> {
+            for (i, l) in list.iter().enumerate().rev() {
+                if !l.visible || l.locked {
+                    continue;
+                }
+                if l.is_folder() {
+                    if let Some(id) = go(r, d, l.children(), p) {
+                        return Some(id);
+                    }
+                    continue;
+                }
+                // クリッピングした物は、下地から外れた所には見えていない
+                let base = l.clip.then(|| list[..i].iter().rev().find(|b| !b.clip)).flatten();
+                if r.hit(d, l, p) && base.is_none_or(|b| b.is_folder() || r.hit(d, b, p)) {
+                    return Some(l.id);
+                }
+            }
+            None
+        }
+        let s = self.doc.screens.iter().rev().find(|s| s.rect().contains(p))?;
+        go(&mut self.renderer, &self.doc, &s.layers, p - s.origin())
+    }
+
+    /// 変わった所だけを描き直す準備をする。
+    pub fn refresh(&mut self) {
+        if self.shown.as_ref() == Some(&self.doc) {
+            return;
+        }
+        let new: Vec<(Id, Scene)> = self.doc.screens.iter().map(|s| s.id).zip(self.renderer.scenes(&self.doc)).collect();
+        for (id, s) in &new {
+            match self.scenes.iter().find(|(i, _)| i == id) {
+                Some((_, old)) => self.tiles.invalidate(*id, s.changed(old)),
+                None => self.tiles.invalidate(*id, Some([i32::MIN, i32::MIN, i32::MAX, i32::MAX])),
+            }
+        }
+        self.scenes = new;
+        self.shown = Some(self.doc.clone());
+    }
+    pub fn scene(&self, screen: Id) -> Option<&Scene> {
+        self.scenes.iter().find(|(i, _)| *i == screen).map(|(_, s)| s)
+    }
+    /// 作業台の座標の点の色。
+    pub fn color_at(&mut self, p: Point) -> Option<Color> {
+        self.refresh();
+        let s = self.doc.screens.iter().rev().find(|s| s.rect().contains(p))?;
+        let q = p - s.origin();
+        let [r, g, b, a] = self.scene(s.id)?.pixel(q.x.floor() as i32, q.y.floor() as i32);
+        (a > 12).then_some(Color([r, g, b, 255]))
+    }
+
+    /// 新しい物を入れる場所。選んでいる物のすぐ上。
+    pub fn anchor(&self) -> Place {
+        match self.sel.last().and_then(|&i| self.doc.place(i)) {
+            Some(p) if p.screen == self.screen => Place { index: p.index + 1, ..p },
+            _ => Place { screen: self.screen, parent: None, index: usize::MAX },
+        }
+    }
+    /// 新しいレイヤーを足して選ぶ。
+    pub fn add(&mut self, label: &str, content: Content, set: impl FnOnce(&mut Layer)) -> Id {
+        let at = self.anchor();
+        let id = self.doc.next_id;
+        self.edit(label, None, |d| {
+            let mut l = Layer::new(d.new_id(), content);
+            set(&mut l);
+            d.insert(at, l);
+        });
+        self.select(vec![id]);
+        id
+    }
+
+    pub fn is_modified(&self) -> bool {
+        self.history.is_modified()
+    }
+}
+
+/// 色相・彩度・明度。灰色にしても色相を忘れないよう、色とは別に持つ。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hsv {
+    pub h: f64,
+    pub s: f64,
+    pub v: f64,
+}
+impl Hsv {
+    pub fn color(self) -> Color {
+        let f = |n: f64| {
+            let k = (n + self.h / 60.0) % 6.0;
+            ((self.v - self.v * self.s * k.min(4.0 - k).clamp(0.0, 1.0)) * 255.0).round() as u8
+        };
+        Color([f(5.0), f(3.0), f(1.0), 255])
+    }
+    pub fn update(&mut self, c: Color) {
+        if self.color().0[..3] == c.0[..3] {
+            return;
+        }
+        let [r, g, b] = [c.0[0], c.0[1], c.0[2]].map(|v| v as f64 / 255.0);
+        let v = r.max(g).max(b);
+        let d = v - r.min(g).min(b);
+        if d > 0.0 {
+            self.h = 60.0 * if v == r { ((g - b) / d).rem_euclid(6.0) } else if v == g { (b - r) / d + 2.0 } else { (r - g) / d + 4.0 };
+        }
+        if v > 0.0 {
+            self.s = d / v;
+        }
+        self.v = v;
+    }
+}
+
+/// 次に開いた時も覚えておく設定。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub dark: bool,
+    pub labels: bool,
+    /// レイヤーを左に置く（sai2に近い配置）
+    pub layers_left: bool,
+    /// 「くわしい」
+    pub pro: bool,
+    pub sai: Option<PathBuf>,
+    pub recent: Vec<PathBuf>,
+    pub font: Option<String>,
+    pub export: ExportSettings,
+    pub backup_minutes: u32,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { dark: true, labels: true, layers_left: false, pro: false, sai: None, recent: vec![], font: None, export: ExportSettings::default(), backup_minutes: 3 }
+    }
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExportSettings {
+    pub format: Format,
+    /// 長い方の辺。Noneは元の大きさ
+    pub long_side: Option<u32>,
+    pub dir: Option<PathBuf>,
+}
+impl Default for ExportSettings {
+    fn default() -> Self {
+        ExportSettings { format: Format::Png, long_side: None, dir: None }
+    }
+}
+
+impl Settings {
+    pub fn load(dir: &Path) -> Self {
+        std::fs::read(dir.join("settings.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+    pub fn save(&self, dir: &Path) {
+        let _ = std::fs::create_dir_all(dir);
+        if let Ok(b) = serde_json::to_vec_pretty(self) {
+            let _ = std::fs::write(dir.join("settings.json"), b);
+        }
+    }
+    pub fn remember(&mut self, p: &Path) {
+        self.recent.retain(|r| r != p);
+        self.recent.insert(0, p.to_owned());
+        self.recent.truncate(12);
+    }
+}
+
+/// 小さな見本の絵。中身が同じ間は作り直さない。
+#[derive(Default)]
+pub struct Thumbs {
+    pub layers: HashMap<(u64, Id), (Arc<Raster>, eframe::egui::TextureHandle)>,
+    pub named: HashMap<String, eframe::egui::TextureHandle>,
+}

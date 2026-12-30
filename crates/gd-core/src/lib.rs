@@ -4,6 +4,7 @@ mod blend;
 mod document;
 mod history;
 mod style;
+mod transform;
 
 pub use blend::BlendMode;
 pub use document::*;

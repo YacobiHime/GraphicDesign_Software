@@ -91,6 +91,52 @@ pub fn write_png(path: &Path, w: u32, h: u32, px: &[u8]) -> Result<()> {
     write_whole(path, &png(w, h, px, false)?)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Format {
+    Png,
+    /// 透明な所は白になる
+    Jpeg,
+}
+
+/// 1枚の絵として書き出す。`size`があれば、その大きさに縮める・広げる。
+pub fn write_picture(path: &Path, w: u32, h: u32, px: Vec<u8>, size: Option<(u32, u32)>, format: Format) -> Result<()> {
+    let (w, h, px) = match size {
+        Some((nw, nh)) if (nw, nh) != (w, h) => (nw, nh, resize(w, h, &px, nw, nh)),
+        _ => (w, h, px),
+    };
+    match format {
+        Format::Png => write_png(path, w, h, &px),
+        Format::Jpeg => {
+            let rgb: Vec<u8> = px.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]].map(|c| ((c as u32 * p[3] as u32 + 255 * (255 - p[3] as u32) + 127) / 255) as u8)).collect();
+            let mut out = vec![];
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 93)
+                .write_image(&rgb, w, h, ExtendedColorType::Rgb8)
+                .map_err(|e| Error(format!("JPEGにできませんでした。{e}")))?;
+            write_whole(path, &out)
+        }
+    }
+}
+
+/// 透明な画素の色がにじまないよう、アルファを掛けてから大きさを変える。
+fn resize(w: u32, h: u32, px: &[u8], nw: u32, nh: u32) -> Vec<u8> {
+    let src: Vec<f32> = px
+        .chunks_exact(4)
+        .flat_map(|p| {
+            let a = p[3] as f32 / 255.0;
+            [p[0] as f32 / 255.0 * a, p[1] as f32 / 255.0 * a, p[2] as f32 / 255.0 * a, a]
+        })
+        .collect();
+    let img = image::Rgba32FImage::from_raw(w, h, src).expect("画素の数は大きさと合っている");
+    let out = image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Lanczos3);
+    out.pixels()
+        .flat_map(|p| {
+            let a = p[3].clamp(0.0, 1.0);
+            let c = |v: f32| if a > 0.0 { ((v / a).clamp(0.0, 1.0) * 255.0 + 0.5) as u8 } else { 0 };
+            [c(p[0]), c(p[1]), c(p[2]), (a * 255.0 + 0.5) as u8]
+        })
+        .collect()
+}
+
 /// 別名で書き終えてから置き換える。途中で止まっても、前のファイルが残る。
 pub(crate) fn write_whole(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut tmp = path.as_os_str().to_owned();

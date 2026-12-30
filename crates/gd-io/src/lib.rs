@@ -5,8 +5,8 @@ mod project;
 mod psd;
 mod watch;
 
-pub use picture::{Picture, is_picture, open_picture, png, read_stable, write_png};
-pub use project::{EXTENSION, Loaded, Saver, load, sources};
+pub use picture::{Format, Picture, is_picture, open_picture, png, read_stable, write_picture, write_png};
+pub use project::{EXTENSION, Loaded, Saver, load, preview, sources};
 pub use psd::{Check, Kind, PsdFile, PsdLayer, Refresh, open_psd};
 pub use watch::Watcher;
 

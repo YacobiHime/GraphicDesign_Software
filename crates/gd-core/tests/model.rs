@@ -84,3 +84,25 @@ fn colors_parse() {
     assert_eq!(Color::parse("あいう"), None);
     assert_eq!(Color::parse("#12"), None);
 }
+
+#[test]
+fn turning_a_folder_moves_everything_around_its_center() {
+    let mut d = Document::new("画面", 100, 100, None);
+    let mut add = |x: f64| {
+        let id = d.new_id();
+        let mut l = Layer::new(id, Content::Shape(Shape { kind: ShapeKind::Rect, w: 10.0, h: 10.0, radius: 2.0, fill: Fill::None }));
+        l.xf = Xf::at(x, 0.0);
+        l.effects.strokes.push(Stroke { color: Color::WHITE, width: 3.0, corner: Corner::Round });
+        d.screens[0].layers.push(l);
+        id
+    };
+    let (a, b) = (add(0.0), add(20.0));
+    let f = d.group(&[a, b]).unwrap();
+    d.layer_mut(f).unwrap().transform(kurbo::Point::new(10.0, 0.0), 2.0, 90.0);
+    let get = |id| d.layer(id).unwrap();
+    let near = |l: &Layer, x: f64, y: f64| assert!((l.xf.x - x).abs() < 1e-9 && (l.xf.y - y).abs() < 1e-9, "{:?}", l.xf);
+    near(get(a), 10.0, -20.0);
+    near(get(b), 10.0, 20.0);
+    let Content::Shape(s) = &get(b).content else { panic!() };
+    assert_eq!((s.w, s.radius, get(b).effects.strokes[0].width, get(b).xf.rot), (20.0, 4.0, 6.0, 90.0));
+}

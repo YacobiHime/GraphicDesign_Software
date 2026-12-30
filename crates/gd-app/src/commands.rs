@@ -1,0 +1,707 @@
+//! 命令。メニュー・キー・ボタン・「機能を探す」は、すべてここを通る。
+
+use std::{collections::BTreeMap, sync::Arc};
+
+use eframe::egui::{Context, Key, Modifiers, OutputCommand};
+use gd_core::{
+    kurbo::{Point, Rect, Vec2},
+    *,
+};
+use gd_render::Renderer;
+
+use crate::{
+    App, Ask, Dialog,
+    state::{Tab, Target, Tool},
+};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Edge {
+    Left,
+    Center,
+    Right,
+    Top,
+    Middle,
+    Bottom,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Cmd {
+    New,
+    Open,
+    Home,
+    Place,
+    Save,
+    SaveAs,
+    CloseTab,
+    Export,
+    ExportSelected,
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    Duplicate,
+    Delete,
+    Transform,
+    SelectAll,
+    Deselect,
+    Forward,
+    Backward,
+    Front,
+    Back,
+    Group,
+    Ungroup,
+    Clip,
+    Lock,
+    Visible,
+    AddScreen,
+    DeleteScreen,
+    EditText,
+    AddStroke,
+    RemoveStroke(usize),
+    Shadow,
+    Glow,
+    Gradient,
+    Vertical,
+    ResetAdjust,
+    FlipH,
+    FlipV,
+    Sai,
+    Reload,
+    Split,
+    Align(Edge),
+    Spread(bool),
+    Style(usize),
+    Tool(Tool),
+    ZoomIn,
+    ZoomOut,
+    Fit,
+    FitScreen,
+    Actual,
+    FlipView,
+    ResetRotation,
+    HidePanels,
+    SwapColors,
+    LayersSide,
+    Look,
+    Labels,
+    Pro,
+    Find,
+    Keys,
+    Settings,
+    Inspect,
+    Practice,
+}
+
+pub struct Info {
+    pub cmd: Cmd,
+    pub name: &'static str,
+    /// 他のソフトでの呼び名など、探す時の手がかり
+    pub words: &'static str,
+    pub key: &'static str,
+}
+
+const fn i(cmd: Cmd, name: &'static str, key: &'static str, words: &'static str) -> Info {
+    Info { cmd, name, words, key }
+}
+
+#[rustfmt::skip]
+pub const COMMANDS: &[Info] = &[
+    i(Cmd::AddStroke, "縁取りを追加", "", "フチ ふちどり 袋文字 境界線 ストローク アピアランス 輪郭"),
+    i(Cmd::Shadow, "影を付ける・外す", "", "ドロップシャドウ シャドウ かげ"),
+    i(Cmd::Glow, "光彩を付ける・外す", "", "グロー 外側 発光 ネオン ひかり"),
+    i(Cmd::Gradient, "グラデーション・1色", "", "グラデ 塗り"),
+    i(Cmd::Tool(Tool::Text), "文字を置く", "T", "テキスト もじ 文字入れ"),
+    i(Cmd::EditText, "文字を書き換える", "Enter", "テキスト 編集 打ち直す"),
+    i(Cmd::Vertical, "縦書き・横書き", "", "たてがき 縦組み テキスト"),
+    i(Cmd::Tool(Tool::Shape), "図形を描く", "U", "四角 丸 長方形 楕円 シェイプ 星 三角"),
+    i(Cmd::Place, "絵を配置…", "", "PSD 画像 読み込み 埋め込み リンク 貼る"),
+    i(Cmd::Sai, "sai2で開く", "", "サイ PaintTool 直す 編集"),
+    i(Cmd::Reload, "元の絵を読み直す", "", "更新 リロード PSD 反映"),
+    i(Cmd::Split, "PSDのレイヤーを分ける", "", "ばらす 分解 展開 レイヤー"),
+    i(Cmd::Export, "書き出し…", "Ctrl+Shift+E", "PNG JPEG 画像 出力 エクスポート 保存"),
+    i(Cmd::ExportSelected, "選んだものだけ書き出す…", "", "PNG 素材 切り出し アセット 透過"),
+    i(Cmd::Tool(Tool::Select), "選択", "V", "移動 動かす 矢印"),
+    i(Cmd::Tool(Tool::Fill), "塗り", "G", "バケツ 塗りつぶし 色"),
+    i(Cmd::Tool(Tool::Drop), "スポイト", "I", "色を取る カラー"),
+    i(Cmd::Tool(Tool::Screen), "画面を描いて追加", "A", "アートボード キャンバス ページ"),
+    i(Cmd::Tool(Tool::Hand), "表示移動", "", "手のひら スクロール"),
+    i(Cmd::New, "新規作成…", "Ctrl+N", "新しい作品 キャンバス"),
+    i(Cmd::Open, "開く…", "Ctrl+O", "ファイル 作品 PSD"),
+    i(Cmd::Home, "ホーム", "", "最近 はじめ"),
+    i(Cmd::Save, "保存", "Ctrl+S", "上書き"),
+    i(Cmd::SaveAs, "名前を付けて保存…", "Ctrl+Shift+S", "別名"),
+    i(Cmd::CloseTab, "作品を閉じる", "Ctrl+W", "タブ"),
+    i(Cmd::Undo, "元に戻す", "Ctrl+Z", "取り消し アンドゥ"),
+    i(Cmd::Redo, "やり直す", "Ctrl+Y", "リドゥ"),
+    i(Cmd::Cut, "切り取り", "Ctrl+X", "カット"),
+    i(Cmd::Copy, "コピー", "Ctrl+C", ""),
+    i(Cmd::Paste, "貼り付け", "Ctrl+V", "ペースト"),
+    i(Cmd::Duplicate, "複製", "Ctrl+J", "コピー 増やす"),
+    i(Cmd::Delete, "削除", "Delete", "消す"),
+    i(Cmd::Transform, "変形", "Ctrl+T", "自由変形 拡大 縮小 回転 大きさ"),
+    i(Cmd::FlipH, "左右を反転", "", "ミラー 裏返す"),
+    i(Cmd::FlipV, "上下を反転", "", "ミラー 裏返す"),
+    i(Cmd::SelectAll, "すべて選択", "Ctrl+A", ""),
+    i(Cmd::Deselect, "選択を解除", "Ctrl+D", ""),
+    i(Cmd::Forward, "前へ", "Ctrl+]", "重ね順 上へ"),
+    i(Cmd::Backward, "後ろへ", "Ctrl+[", "重ね順 下へ"),
+    i(Cmd::Front, "一番前へ", "Ctrl+Shift+]", "重ね順 最前面"),
+    i(Cmd::Back, "一番後ろへ", "Ctrl+Shift+[", "重ね順 最背面"),
+    i(Cmd::Group, "フォルダにまとめる", "Ctrl+G", "グループ化 レイヤーセット"),
+    i(Cmd::Ungroup, "まとまりを解除", "Ctrl+Shift+G", "グループ解除"),
+    i(Cmd::Clip, "下のレイヤーでクリッピング", "Ctrl+Alt+G", "クリッピングマスク クリップ"),
+    i(Cmd::Lock, "固定する・外す", "", "ロック 動かない"),
+    i(Cmd::Visible, "表示する・隠す", "", "非表示 目"),
+    i(Cmd::AddScreen, "画面を追加", "", "アートボード キャンバス ページ"),
+    i(Cmd::DeleteScreen, "この画面を削除", "", "アートボード"),
+    i(Cmd::Align(Edge::Left), "左を揃える", "", "整列"),
+    i(Cmd::Align(Edge::Center), "左右の中央を揃える", "", "整列 真ん中 センター"),
+    i(Cmd::Align(Edge::Right), "右を揃える", "", "整列"),
+    i(Cmd::Align(Edge::Top), "上を揃える", "", "整列"),
+    i(Cmd::Align(Edge::Middle), "上下の中央を揃える", "", "整列 真ん中 センター"),
+    i(Cmd::Align(Edge::Bottom), "下を揃える", "", "整列"),
+    i(Cmd::Spread(true), "左右に等間隔で並べる", "", "整列 分布"),
+    i(Cmd::Spread(false), "上下に等間隔で並べる", "", "整列 分布"),
+    i(Cmd::ResetAdjust, "色合いを元に戻す", "", "明るさ コントラスト 彩度 色相 色調補正"),
+    i(Cmd::ZoomIn, "拡大", "Ctrl++", "ズーム"),
+    i(Cmd::ZoomOut, "縮小", "Ctrl+-", "ズーム"),
+    i(Cmd::Fit, "全体を表示", "Ctrl+0", "フィット"),
+    i(Cmd::FitScreen, "今の画面に合わせる", "", "フィット"),
+    i(Cmd::Actual, "実寸で表示", "Ctrl+1", "100% 等倍 原寸"),
+    i(Cmd::FlipView, "表示だけ左右反転", "H", "ミラー デッサン"),
+    i(Cmd::ResetRotation, "表示の回転を戻す", "", ""),
+    i(Cmd::HidePanels, "パネルを隠す・出す", "Tab", "全画面"),
+    i(Cmd::SwapColors, "2つの色を入れ替える", "X", "描画色 背景色"),
+    i(Cmd::LayersSide, "レイヤーの場所を左右入れ替える", "", "配置 パネル sai2"),
+    i(Cmd::Look, "明るい配色・暗い配色", "", "テーマ ダーク ライト"),
+    i(Cmd::Labels, "道具の名前を表示・隠す", "", "ラベル"),
+    i(Cmd::Pro, "かんたん・くわしい", "", "詳細 数値"),
+    i(Cmd::Find, "機能を探す", "Ctrl+K", "検索"),
+    i(Cmd::Keys, "キー操作の一覧", "F1", "ショートカット ヘルプ"),
+    i(Cmd::Settings, "設定…", "", "環境設定 sai2の場所 自動の控え"),
+    i(Cmd::Inspect, "動作確認…", "", "筆圧 PSD 不具合 テスト"),
+    i(Cmd::Practice, "練習用の作品を開く", "", "チュートリアル 使い方 見本"),
+];
+
+/// 探す時に、大文字・小文字・ひらがな・カタカナ・全角の違いをなくす。
+pub fn fold(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_whitespace())
+        .flat_map(|c| match c {
+            'ぁ'..='ん' => char::from_u32(c as u32 + 0x60).unwrap_or(c),
+            '！'..='～' => char::from_u32(c as u32 - 0xfee0).unwrap_or(c),
+            c => c,
+        }
+        .to_lowercase())
+        .collect()
+}
+
+pub fn info(c: Cmd) -> Option<&'static Info> {
+    COMMANDS.iter().find(|i| i.cmd == c)
+}
+
+/// 押されたキーに合う命令。
+pub fn by_key(key: Key, m: Modifiers) -> Option<Cmd> {
+    let ctrl = m.command || m.ctrl;
+    // キーボードの種類で「+」の場所が違うので、近いキーも受け付ける
+    if ctrl && !m.alt {
+        match key {
+            Key::Plus | Key::Equals | Key::Semicolon => return Some(Cmd::ZoomIn),
+            Key::Minus => return Some(Cmd::ZoomOut),
+            Key::Z if m.shift => return Some(Cmd::Redo),
+            _ => {}
+        }
+    }
+    let name = match key {
+        Key::OpenBracket | Key::OpenCurlyBracket => "[",
+        Key::CloseBracket | Key::CloseCurlyBracket => "]",
+        Key::Backspace => "Delete",
+        k => k.symbol_or_name(),
+    };
+    let want = format!("{}{}{}{name}", if ctrl { "Ctrl+" } else { "" }, if m.alt { "Alt+" } else { "" }, if m.shift { "Shift+" } else { "" });
+    COMMANDS.iter().find(|i| i.key == want).map(|i| i.cmd)
+}
+
+#[rustfmt::skip]
+pub const MENUS: &[(&str, &[Option<Cmd>])] = &[
+    ("ファイル", &[Some(Cmd::New), Some(Cmd::Open), Some(Cmd::Home), None, Some(Cmd::Place), None, Some(Cmd::Save), Some(Cmd::SaveAs), Some(Cmd::CloseTab), None, Some(Cmd::Export), Some(Cmd::ExportSelected), None, Some(Cmd::Settings)]),
+    ("編集", &[Some(Cmd::Undo), Some(Cmd::Redo), None, Some(Cmd::Cut), Some(Cmd::Copy), Some(Cmd::Paste), Some(Cmd::Duplicate), Some(Cmd::Delete), None, Some(Cmd::Transform), Some(Cmd::FlipH), Some(Cmd::FlipV)]),
+    ("レイヤー", &[Some(Cmd::Forward), Some(Cmd::Backward), Some(Cmd::Front), Some(Cmd::Back), None, Some(Cmd::Group), Some(Cmd::Ungroup), Some(Cmd::Clip), Some(Cmd::Lock), Some(Cmd::Visible), None, Some(Cmd::Sai), Some(Cmd::Reload), Some(Cmd::Split), None, Some(Cmd::AddScreen), Some(Cmd::DeleteScreen)]),
+    ("選択", &[Some(Cmd::SelectAll), Some(Cmd::Deselect)]),
+    ("効果", &[Some(Cmd::AddStroke), Some(Cmd::Shadow), Some(Cmd::Glow), Some(Cmd::Gradient), None, Some(Cmd::Vertical), None, Some(Cmd::ResetAdjust)]),
+    ("表示", &[Some(Cmd::ZoomIn), Some(Cmd::ZoomOut), Some(Cmd::Fit), Some(Cmd::FitScreen), Some(Cmd::Actual), None, Some(Cmd::FlipView), Some(Cmd::ResetRotation), Some(Cmd::HidePanels), None, Some(Cmd::LayersSide), Some(Cmd::Look), Some(Cmd::Labels), Some(Cmd::Pro)]),
+    ("ヘルプ", &[Some(Cmd::Find), Some(Cmd::Keys), Some(Cmd::Practice), None, Some(Cmd::Inspect)]),
+];
+
+/// コピーした物。絵の画素も一緒に持つので、別の作品にも貼れる。
+pub struct Clipboard {
+    layers: Vec<Layer>,
+    assets: BTreeMap<Id, Arc<Asset>>,
+    /// 他のソフトへ渡した絵。貼る時に、他のソフトの絵と見分けるため
+    pub image: (u32, u32, Vec<u8>),
+}
+
+/// 選んだ物だけの絵と、作業台での左上の位置。影などのはみ出しも含む。
+pub fn picture_of(tab: &Tab, ids: &[Id]) -> Option<(u32, u32, Vec<u8>, Point)> {
+    let ids = tab.doc.top_level(ids);
+    let mut d = Document::new("", 1, 1, None);
+    d.assets.clone_from(&tab.doc.assets);
+    for id in ids {
+        let mut l = tab.doc.layer(id)?.clone();
+        l.translate(tab.doc.screen(tab.doc.place(id)?.screen)?.origin());
+        (l.visible, l.clip) = (true, false);
+        d.screens[0].layers.push(l);
+    }
+    let mut r = Renderer::new(tab.renderer.fonts.clone());
+    r.scenes(&d);
+    let mut area: Option<Rect> = None;
+    d.screens[0].layers.iter().for_each(|l| {
+        l.visit(&mut |l| {
+            if let Some((px, [x, y])) = r.raster(&d, l).filter(|(px, _)| px.width() > 0) {
+                let b = Rect::new(x as f64, y as f64, (x + px.width() as i32) as f64, (y + px.height() as i32) as f64);
+                area = Some(area.map_or(b, |a| a.union(b)));
+            }
+        });
+    });
+    let a = area?;
+    let s = &mut d.screens[0];
+    (s.width, s.height) = (a.width().clamp(1.0, 16384.0) as u32, a.height().clamp(1.0, 16384.0) as u32);
+    s.layers.iter_mut().for_each(|l| l.translate(-a.origin().to_vec2()));
+    let (w, h) = (s.width, s.height);
+    Some((w, h, r.scenes(&d).remove(0).flatten(), a.origin()))
+}
+
+impl App {
+    /// 今その命令を使えるか。使えない物はメニューで薄くする。
+    pub fn enabled(&self, c: Cmd) -> bool {
+        let Some(t) = self.tab() else { return matches!(c, Cmd::New | Cmd::Open | Cmd::Home | Cmd::Settings | Cmd::Look | Cmd::Find | Cmd::Keys | Cmd::Inspect | Cmd::Practice) };
+        let one = t.one();
+        let is_text = one.is_some_and(|l| matches!(l.content, Content::Text(_)));
+        let source = one.and_then(|l| self.source_of(l));
+        match c {
+            Cmd::Undo => t.history.can_undo() || t.typing.is_some(),
+            Cmd::Redo => t.history.can_redo(),
+            Cmd::Cut | Cmd::Copy | Cmd::Duplicate | Cmd::Delete | Cmd::Forward | Cmd::Backward | Cmd::Front | Cmd::Back | Cmd::Group | Cmd::Clip | Cmd::Lock | Cmd::Visible | Cmd::ExportSelected | Cmd::Align(_) => !t.sel.is_empty(),
+            Cmd::AddStroke | Cmd::Shadow | Cmd::Glow | Cmd::Style(_) | Cmd::FlipH | Cmd::FlipV => t.sel.iter().any(|&i| t.doc.layer(i).is_some_and(|l| !l.is_folder())),
+            Cmd::Gradient => t.sel.iter().any(|&i| t.doc.layer(i).is_some_and(|l| l.fill_ref().is_some())),
+            Cmd::ResetAdjust => one.is_some_and(|l| l.effects.adjust != Adjust::default()),
+            Cmd::Ungroup => one.is_some_and(Layer::is_folder),
+            Cmd::EditText | Cmd::Vertical => is_text,
+            Cmd::Sai | Cmd::Reload => source.is_some(),
+            Cmd::Split => one.is_some_and(|l| !l.is_folder()) && source.is_some_and(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("psd") || e.eq_ignore_ascii_case("psb"))),
+            Cmd::Spread(_) => t.sel.len() > 2,
+            Cmd::DeleteScreen => t.doc.screens.len() > 1,
+            _ => true,
+        }
+    }
+
+    /// 元のファイル。PSDを分けて置いたフォルダの中なら、そのPSD。
+    pub fn source_of(&self, l: &Layer) -> Option<std::path::PathBuf> {
+        let t = self.tab()?;
+        match &l.content {
+            Content::Image { asset } => t.doc.assets.get(asset)?.source.as_ref().map(|s| s.path.clone()),
+            Content::Folder(f) => f.psd.clone(),
+            _ => None,
+        }
+    }
+
+    pub fn run(&mut self, c: Cmd, ctx: &Context) {
+        if !self.enabled(c) {
+            if let Some(i) = info(c).filter(|_| self.tab().is_some_and(|t| t.sel.is_empty()) && !matches!(c, Cmd::Undo | Cmd::Redo)) {
+                self.say(format!("先にレイヤーを選んでから「{}」を使ってください", i.name.trim_end_matches('…')));
+            }
+            return;
+        }
+        // 文字を打ちながら変えられる見た目の命令だけは、打つのを続けられる
+        let keeps_typing = matches!(
+            c,
+            Cmd::AddStroke | Cmd::RemoveStroke(_) | Cmd::Shadow | Cmd::Glow | Cmd::Gradient | Cmd::Vertical | Cmd::Style(_) | Cmd::ZoomIn | Cmd::ZoomOut | Cmd::Fit | Cmd::FitScreen | Cmd::Actual | Cmd::FlipView | Cmd::ResetRotation | Cmd::Look | Cmd::Labels | Cmd::Pro
+        );
+        if !keeps_typing {
+            self.finish_typing();
+        }
+        // どの作品にも属さない命令
+        match c {
+            Cmd::New => return self.dialog = Some(Dialog::New(crate::dialogs::NewDoc::default())),
+            Cmd::Open => return self.ask = Some(Ask::Open),
+            Cmd::Home => return self.home = true,
+            Cmd::Settings => return self.dialog = Some(Dialog::Settings),
+            Cmd::Find => return self.dialog = Some(Dialog::Find { query: String::new(), at: 0 }),
+            Cmd::Keys => return self.dialog = Some(Dialog::Keys),
+            Cmd::Inspect => return self.dialog = Some(Dialog::Inspect(Default::default())),
+            Cmd::Practice => return self.open_practice(),
+            Cmd::Look => return self.set.dark = !self.set.dark,
+            Cmd::Labels => return self.set.labels = !self.set.labels,
+            Cmd::Pro => return self.set.pro = !self.set.pro,
+            Cmd::LayersSide => return self.set.layers_left = !self.set.layers_left,
+            Cmd::HidePanels => return self.hidden = !self.hidden,
+            Cmd::SwapColors => {
+                std::mem::swap(&mut self.color, &mut self.color2);
+                return self.hsv.update(self.color);
+            }
+            Cmd::Tool(t) => return self.set_tool(t),
+            Cmd::Save => return self.save(self.cur, None),
+            Cmd::SaveAs => return self.ask = Some(Ask::SaveAs { uid: self.tabs[self.cur].uid }),
+            Cmd::CloseTab => return self.close_tab(self.cur),
+            Cmd::Place => return self.ask = Some(Ask::Place),
+            Cmd::Export => {
+                self.practiced(3);
+                return self.dialog = Some(Dialog::Export(Default::default()));
+            }
+            Cmd::ExportSelected => return self.ask = Some(Ask::ExportSelected),
+            Cmd::Sai => return self.open_in_sai(),
+            Cmd::Reload => return self.reload_selected(),
+            Cmd::Split => return self.split_selected(),
+            Cmd::Copy => return self.copy(ctx, false),
+            Cmd::Cut => return self.copy(ctx, true),
+            // 他のソフトでコピーした物も貼れるよう、OSに頼む。届いたらキャンバスが受け取る
+            Cmd::Paste => return ctx.send_viewport_cmd(eframe::egui::ViewportCommand::RequestPaste),
+            _ => {}
+        }
+        let cur = self.cur;
+        let t = &mut self.tabs[cur];
+        let sel = t.doc.top_level(&t.sel);
+        let center = t.view.center();
+        let mut message = None;
+        let mut undoable = false;
+        match c {
+            Cmd::Undo | Cmd::Redo => {
+                let (done, word) = if c == Cmd::Undo { (t.history.undo(&mut t.doc), "元に戻しました") } else { (t.history.redo(&mut t.doc), "やり直しました") };
+                message = done.map(|l| format!("{word}：{l}"));
+                t.tidy();
+            }
+            Cmd::Delete => {
+                let names: Vec<String> = sel.iter().filter_map(|&i| t.doc.layer(i)).map(|l| t.doc.layer_name(l)).collect();
+                t.edit("削除", None, |d| sel.iter().for_each(|&i| drop(d.remove(i))));
+                message = Some(if names.len() == 1 { format!("「{}」を削除しました", names[0]) } else { format!("{}個を削除しました", names.len()) });
+                undoable = true;
+            }
+            Cmd::Duplicate => {
+                let mut ids = vec![];
+                t.edit("複製", None, |d| {
+                    for &i in &sel {
+                        let (Some(l), Some(p)) = (d.layer(i).cloned(), d.place(i)) else { continue };
+                        let mut n = d.duplicate(&l);
+                        n.translate(Vec2::new(20.0, 20.0));
+                        ids.push(n.id);
+                        d.insert(Place { index: p.index + 1, ..p }, n);
+                    }
+                });
+                t.select(ids);
+            }
+            Cmd::Transform => {
+                self.tool = Tool::Select;
+                message = Some(if t.sel.is_empty() { "変形したいものをクリックしてください" } else { "角の四角で大きさ、上の丸で向きを変えられます" }.into());
+            }
+            Cmd::SelectAll => {
+                let screen = t.screen;
+                let ids = t.doc.screen(screen).map(|s| s.layers.iter().filter(|l| l.visible && !l.locked).map(|l| l.id).collect()).unwrap_or_default();
+                t.select(ids);
+            }
+            Cmd::Deselect => t.select(vec![]),
+            Cmd::Forward | Cmd::Backward | Cmd::Front | Cmd::Back => {
+                let label = if matches!(c, Cmd::Forward | Cmd::Front) { "前へ移動" } else { "後ろへ移動" };
+                t.edit(label, None, |d| order(d, &sel, c));
+                t.reveal = true;
+            }
+            Cmd::Group => {
+                let mut id = None;
+                t.edit("フォルダにまとめる", None, |d| id = d.group(&sel));
+                t.select(id.into_iter().collect());
+            }
+            Cmd::Ungroup => {
+                let mut ids = None;
+                t.edit("まとまりを解除", None, |d| ids = d.ungroup(sel[0]));
+                t.select(ids.unwrap_or_default());
+            }
+            Cmd::Clip => {
+                let on = sel.first().and_then(|&i| t.doc.layer(i)).is_some_and(|l| !l.clip);
+                t.edit_sel("クリッピングを切り替え", None, |l| l.clip = on);
+            }
+            Cmd::Lock => {
+                let on = sel.first().and_then(|&i| t.doc.layer(i)).is_some_and(|l| !l.locked);
+                t.edit_sel(if on { "固定する" } else { "固定を外す" }, None, |l| l.locked = on);
+            }
+            Cmd::Visible => {
+                let on = sel.first().and_then(|&i| t.doc.layer(i)).is_some_and(|l| !l.visible);
+                t.edit_sel(if on { "表示する" } else { "隠す" }, None, |l| l.visible = on);
+            }
+            Cmd::AddScreen => {
+                let (right, s) = (t.doc.screens.iter().map(|s| s.rect().x1).fold(0.0, f64::max), t.doc.screen(t.screen).cloned());
+                let Some(s) = s else { return };
+                let mut id = 0;
+                t.edit("画面を追加", None, |d| {
+                    id = d.new_id();
+                    let name = format!("画面 {}", d.screens.len() + 1);
+                    d.screens.push(Screen { id, name, pos: [right as i32 + 80, s.pos[1]], layers: vec![], ..s });
+                });
+                t.select(vec![]);
+                t.screen = id;
+                t.view.fit = Some(None);
+            }
+            Cmd::DeleteScreen => {
+                let id = t.screen;
+                t.edit("画面を削除", None, |d| d.screens.retain(|s| s.id != id));
+                message = Some("画面を削除しました".into());
+                undoable = true;
+            }
+            Cmd::EditText => return self.start_typing(),
+            Cmd::AddStroke => {
+                let k = t.one().map_or(1.0, look_scale);
+                t.edit_sel("縁取りを追加", None, |l| {
+                    let colors = [0xffffff, 0x1b2057];
+                    let n = l.effects.strokes.len();
+                    l.effects.strokes.push(Stroke { color: Color::hex(colors[n % 2]), width: (6.0 * k).round().max(1.0), corner: Corner::Round });
+                });
+                t.target = Target::Stroke(t.one().map_or(0, |l| l.effects.strokes.len().saturating_sub(1)));
+                self.practiced(1);
+            }
+            Cmd::RemoveStroke(n) => {
+                t.edit_sel("縁取りを削除", None, |l| {
+                    if n < l.effects.strokes.len() {
+                        l.effects.strokes.remove(n);
+                    }
+                });
+                t.target = Target::Fill;
+            }
+            Cmd::Shadow => {
+                let (on, k) = (t.one().is_none_or(|l| l.effects.shadow.is_none()), t.one().map_or(1.0, look_scale));
+                t.edit_sel("影を切り替え", None, |l| {
+                    l.effects.shadow = on.then(|| {
+                        let s = gd_core::Shadow::default();
+                        gd_core::Shadow { dy: (s.dy * k).round(), blur: (s.blur * k).round(), ..s }
+                    })
+                });
+            }
+            Cmd::Glow => {
+                let (on, k) = (t.one().is_none_or(|l| l.effects.glow.is_none()), t.one().map_or(1.0, look_scale));
+                t.edit_sel("光彩を切り替え", None, |l| l.effects.glow = on.then(|| gd_core::Glow { blur: (14.0 * k).round(), ..Default::default() }));
+            }
+            Cmd::Gradient => t.edit_sel("グラデーションを切り替え", None, |l| {
+                if let Some(f) = l.fill_mut() {
+                    *f = match *f {
+                        Fill::Gradient { a, .. } => Fill::Solid(a),
+                        Fill::Solid(a) => Fill::Gradient { a, b: Color::hex(0x3a3185), angle: 0.0 },
+                        Fill::None => Fill::Gradient { a: Color::WHITE, b: Color::hex(0x3a3185), angle: 0.0 },
+                    }
+                }
+            }),
+            Cmd::Style(n) => {
+                let style = &STYLES[n];
+                t.edit_sel(&format!("スタイル「{}」", style.name), None, |l| {
+                    let adjust = l.effects.adjust;
+                    l.effects = Effects { adjust, ..(style.effects)(look_scale(l)) };
+                    if let (Some(to), Some(f)) = (style.fill, l.fill_mut()) {
+                        *f = to;
+                    }
+                });
+                t.target = Target::Fill;
+                self.practiced(1);
+            }
+            Cmd::Vertical => t.edit_sel("縦書き・横書きを切り替え", None, |l| {
+                if let Content::Text(t) = &mut l.content {
+                    t.vertical = !t.vertical;
+                }
+            }),
+            Cmd::ResetAdjust => t.edit_sel("色合いを元に戻す", None, |l| l.effects.adjust = Adjust::default()),
+            Cmd::FlipH | Cmd::FlipV => {
+                let horizontal = c == Cmd::FlipH;
+                let mut leaves = vec![];
+                sel.iter().filter_map(|&i| t.doc.layer(i)).for_each(|l| l.visit(&mut |l| if !l.is_folder() { leaves.push(l.id) }));
+                let Some(all) = t.bounds_of(&sel) else { return };
+                let centers: Vec<(Id, Point, Vec2)> = leaves
+                    .iter()
+                    .filter_map(|&i| Some((i, t.renderer.local_box(&t.doc, t.doc.layer(i)?)?.center(), t.doc.screen(t.doc.place(i)?.screen)?.origin())))
+                    .collect();
+                t.edit("反転", None, |d| {
+                    for (i, c, o) in centers {
+                        let Some(l) = d.layer_mut(i) else { continue };
+                        let mut at = l.xf.affine() * c;
+                        l.xf.rot = -l.xf.rot;
+                        if horizontal {
+                            at.x = 2.0 * (all.center().x - o.x) - at.x;
+                            l.xf.sx = -l.xf.sx;
+                        } else {
+                            at.y = 2.0 * (all.center().y - o.y) - at.y;
+                            l.xf.sy = -l.xf.sy;
+                        }
+                        l.xf.pin(c, at);
+                    }
+                });
+            }
+            Cmd::Align(e) => {
+                let bounds: Vec<(Id, Rect)> = sel.iter().filter_map(|&i| Some((i, t.bounds(i)?))).collect();
+                let to = if let [(id, _)] = bounds[..] {
+                    t.doc.place(id).and_then(|p| t.doc.screen(p.screen)).map(Screen::rect)
+                } else {
+                    bounds.iter().map(|b| b.1).reduce(|a, b| a.union(b))
+                };
+                let Some(r) = to else { return };
+                t.edit(if bounds.len() == 1 { "画面に合わせて整列" } else { "整列" }, None, |d| {
+                    for (i, b) in &bounds {
+                        let v = match e {
+                            Edge::Left => (r.x0 - b.x0, 0.0),
+                            Edge::Center => (r.center().x - b.center().x, 0.0),
+                            Edge::Right => (r.x1 - b.x1, 0.0),
+                            Edge::Top => (0.0, r.y0 - b.y0),
+                            Edge::Middle => (0.0, r.center().y - b.center().y),
+                            Edge::Bottom => (0.0, r.y1 - b.y1),
+                        };
+                        d.layer_mut(*i).into_iter().for_each(|l| l.translate(Vec2::new(v.0.round(), v.1.round())));
+                    }
+                });
+            }
+            Cmd::Spread(x) => {
+                let mut b: Vec<(Id, Rect)> = sel.iter().filter_map(|&i| Some((i, t.bounds(i)?))).collect();
+                let span = |r: &Rect| if x { (r.x0, r.width()) } else { (r.y0, r.height()) };
+                b.sort_by(|p, q| span(&p.1).0.total_cmp(&span(&q.1).0));
+                let (first, last) = (span(&b[0].1).0, b.iter().map(|b| span(&b.1).0 + span(&b.1).1).fold(f64::MIN, f64::max));
+                let gap = (last - first - b.iter().map(|b| span(&b.1).1).sum::<f64>()) / (b.len() - 1) as f64;
+                t.edit("等間隔に並べる", None, |d| {
+                    let mut at = first;
+                    for (i, r) in &b {
+                        let v = (at - span(r).0).round();
+                        d.layer_mut(*i).into_iter().for_each(|l| l.translate(if x { Vec2::new(v, 0.0) } else { Vec2::new(0.0, v) }));
+                        at += span(r).1 + gap;
+                    }
+                });
+            }
+            Cmd::ZoomIn => t.view.change(center, |v| v.zoom *= 1.25),
+            Cmd::ZoomOut => t.view.change(center, |v| v.zoom /= 1.25),
+            Cmd::Fit => t.view.fit = Some(None),
+            Cmd::FitScreen => t.view.fit = Some(Some(t.screen)),
+            Cmd::Actual => t.view.change(center, |v| v.zoom = 1.0),
+            Cmd::FlipView => {
+                t.view.change(center, |v| v.flip = !v.flip);
+                message = Some(if t.view.flip { "表示だけを左右反転しています。Hキーで戻ります" } else { "表示の反転を戻しました" }.into());
+            }
+            Cmd::ResetRotation => t.view.change(center, |v| v.rot = 0.0),
+            _ => {}
+        }
+        if let Some(m) = message {
+            self.say(m);
+            if undoable && let Some(t) = &mut self.toast {
+                t.action = Some(("元に戻す".into(), Cmd::Undo));
+            }
+        }
+    }
+
+    fn copy(&mut self, ctx: &Context, cut: bool) {
+        let t = &self.tabs[self.cur];
+        let ids = t.doc.top_level(&t.sel);
+        let layers: Vec<Layer> = ids
+            .iter()
+            .filter_map(|&i| {
+                let mut l = t.doc.layer(i)?.clone();
+                l.translate(t.doc.screen(t.doc.place(i)?.screen)?.origin());
+                Some(l)
+            })
+            .collect();
+        let image = picture_of(t, &ids).map(|(w, h, px, _)| (w, h, px)).unwrap_or_default();
+        if image.0 > 0 {
+            // sai2など、他のソフトにもそのまま貼れるようにする
+            let img = eframe::egui::ColorImage::from_rgba_unmultiplied([image.0 as usize, image.1 as usize], &image.2);
+            ctx.send_cmd(OutputCommand::CopyImage(img));
+        }
+        self.clipboard = Some(Clipboard { layers, assets: t.doc.assets.clone(), image });
+        if cut {
+            self.run(Cmd::Delete, ctx);
+        } else {
+            self.say("コピーしました".into());
+        }
+    }
+
+    pub fn paste(&mut self) {
+        let Some(c) = &self.clipboard else { return self.say("コピーしたものがありません".into()) };
+        let t = &mut self.tabs[self.cur];
+        let at = t.anchor();
+        let mut ids = vec![];
+        let origin = t.doc.screen(at.screen).map_or(Vec2::ZERO, Screen::origin);
+        t.edit("貼り付け", None, |d| {
+            for (n, l) in c.layers.iter().enumerate() {
+                let mut l = d.duplicate(l);
+                l.translate(Vec2::new(20.0, 20.0) - origin);
+                l.visit_mut(&mut |l| {
+                    if let Content::Image { asset } = &mut l.content
+                        && let Some(a) = c.assets.get(asset)
+                        && d.assets.get(asset) != Some(a)
+                    {
+                        *asset = match d.assets.iter().find(|(_, b)| *b == a) {
+                            Some((id, _)) => *id,
+                            None => {
+                                let id = d.new_id();
+                                d.assets.insert(id, a.clone());
+                                id
+                            }
+                        };
+                    }
+                });
+                ids.push(l.id);
+                d.insert(Place { index: at.index.saturating_add(n), ..at }, l);
+            }
+        });
+        t.select(ids);
+    }
+
+    /// 他のソフトでコピーした絵を貼る。
+    pub fn paste_image(&mut self, w: u32, h: u32, px: Vec<u8>) {
+        if let Some(c) = &self.clipboard
+            && (c.image.0, c.image.1) == (w, h)
+        {
+            // 自分でコピーした物なら、文字などのまま貼る。受け渡しで色が1だけ変わることがある
+            let (mut sum, mut n) = (0u64, 0u64);
+            for (a, b) in c.image.2.chunks_exact(4).zip(px.chunks_exact(4)).step_by(7) {
+                if a[3] == 255 {
+                    sum += (0..3).map(|i| a[i].abs_diff(b[i]) as u64).sum::<u64>();
+                    n += 3;
+                }
+            }
+            if sum <= n * 2 {
+                return self.paste();
+            }
+        }
+        self.place_picture("貼り付けた絵", None, w, h, Arc::new(px));
+    }
+}
+
+/// 縁や影の太さを決める倍率。小さい物に太い縁が付くのを防ぐ。
+pub fn look_scale(l: &Layer) -> f64 {
+    match &l.content {
+        Content::Text(t) => (t.size / 80.0).max(0.2),
+        Content::Shape(s) => (s.w.min(s.h) / 120.0).clamp(0.3, 6.0),
+        Content::Image { .. } => 1.0,
+        Content::Folder(_) => 1.0,
+    }
+}
+
+fn order(d: &mut Document, ids: &[Id], c: Cmd) {
+    // 上へ動かす時は上の物から動かすと、選んだ物どうしが追い越し合わない
+    let mut ids = ids.to_vec();
+    if matches!(c, Cmd::Forward | Cmd::Back) {
+        ids.reverse();
+    }
+    let mut limit: Option<(Place, usize)> = None;
+    for id in ids {
+        let Some(p) = d.place(id) else { continue };
+        let Some(l) = d.remove(id) else { continue };
+        let len = d.list_mut(p.screen, p.parent).map_or(0, |v| v.len());
+        let mut to = match c {
+            Cmd::Forward => (p.index + 1).min(len),
+            Cmd::Backward => p.index.saturating_sub(1),
+            Cmd::Front => len,
+            _ => 0,
+        };
+        if let Some((q, at)) = limit
+            && (q.screen, q.parent) == (p.screen, p.parent)
+        {
+            to = match c {
+                Cmd::Forward if to >= at => p.index,
+                Cmd::Backward if to <= at => p.index,
+                _ => to,
+            };
+        }
+        limit = Some((p, to));
+        d.insert(Place { index: to, ..p }, l);
+    }
+}

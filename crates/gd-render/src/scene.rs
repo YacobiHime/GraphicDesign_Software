@@ -13,11 +13,13 @@ use crate::{
 /// 画面表示で一度に合成する四角の大きさ
 pub const TILE: u32 = 256;
 
+#[derive(Clone)]
 pub(crate) enum Body {
     Leaf { raster: Arc<Raster>, x: i32, y: i32 },
     Group(Vec<Node>),
 }
 
+#[derive(Clone)]
 pub(crate) struct Node {
     id: Id,
     visible: bool,
@@ -30,7 +32,8 @@ pub(crate) struct Node {
     bounds: Option<[i32; 4]>,
 }
 
-/// 1枚の画面を、いつでも重ねられる状態にしたもの。
+/// 1枚の画面を、いつでも重ねられる状態にしたもの。画素は共有しているので、写しは軽い。
+#[derive(Clone)]
 pub struct Scene {
     pub width: u32,
     pub height: u32,
@@ -202,6 +205,13 @@ impl Scene {
         let (x, y) = (tx * TILE, ty * TILE);
         let a = Area { level, x: x as i32, y: y as i32, w: (w - x).min(TILE) as usize, h: (h - y).min(TILE) as usize };
         (self.area(a).iter().flat_map(|p| p.map(to_u8)).collect(), a.w, a.h)
+    }
+
+    /// 1点の色（アルファを掛けていないRGBA8）。スポイトに使う。
+    pub fn pixel(&self, x: i32, y: i32) -> [u8; 4] {
+        let mut p = self.area(Area { level: 0, x, y, w: 1, h: 1 });
+        unmultiply(&mut p);
+        p[0].map(to_u8)
     }
 
     /// 書き出し用。画面全体を、アルファを掛けていないRGBA8にする。

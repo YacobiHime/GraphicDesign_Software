@@ -153,6 +153,12 @@ impl Fonts {
         self.fallback.first().map_or("", |&i| &self.families[i].name)
     }
 
+    /// 書体のファイルの中身と、その中での番号。画面の文字にも同じ書体を使うため。
+    pub fn file(&self, name: &str, weight: u16) -> Option<(Arc<Vec<u8>>, u32)> {
+        let l = self.load(*self.by_name.get(&name.to_lowercase())?, weight)?;
+        Some((l.data, l.index))
+    }
+
     fn load(&self, family: usize, weight: u16) -> Option<Loaded> {
         let f = &self.families[family];
         let info = f.faces.iter().min_by_key(|i| (i.weight.abs_diff(weight), i.weight < weight && weight >= 600))?;

@@ -11,7 +11,7 @@ use gd_core::{Asset, Content, Document};
 use serde::{Deserialize, Serialize};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
-use crate::{Error, Result, file_error, picture, psd};
+use crate::{Error, Picture, Result, file_error, picture, psd};
 
 /// 仮の拡張子。名前が決まったら変える
 pub const EXTENSION: &str = "gda";
@@ -150,6 +150,15 @@ pub fn load(path: &Path) -> Result<Loaded> {
         }
     }
     Ok(Loaded { document: doc, missing })
+}
+
+/// 一覧に出す小さい絵だけを取り出す。
+pub fn preview(path: &Path) -> Option<Picture> {
+    let mut zip = ZipArchive::new(std::fs::File::open(path).ok()?).ok()?;
+    let mut bytes = vec![];
+    zip.by_name("preview.png").ok()?.read_to_end(&mut bytes).ok()?;
+    let img = image::load_from_memory(&bytes).ok()?.into_rgba8();
+    Some(Picture { width: img.width(), height: img.height(), pixels: Arc::new(img.into_raw()) })
 }
 
 /// `dir`から見た道筋。ドライブが違う時など、作れなければNone。

@@ -1,1 +1,382 @@
+//! 画面と操作。
 
+mod canvas;
+pub mod commands;
+pub mod dialogs;
+mod icons;
+pub mod jobs;
+mod panels;
+mod sample;
+pub mod state;
+pub mod textedit;
+pub mod theme;
+mod tiles;
+pub mod widgets;
+
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use eframe::egui::{self, Popup, Ui, ViewportCommand};
+use gd_core::{
+    Color, Document, Id,
+    kurbo::Point,
+};
+use gd_io::{EXTENSION, Picture};
+use gd_text::Fonts;
+
+use commands::{Clipboard, Cmd};
+pub use dialogs::Dialog;
+use jobs::{How, Jobs, Lost};
+use state::{Hsv, Settings, Tab, Thumbs, Tool};
+
+pub const NAME: &str = "グラフィックソフト（仮）";
+
+/// OSの「ファイルを選ぶ」画面で聞くこと。
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ask {
+    Open,
+    Place,
+    SaveAs { uid: u64 },
+    ExportDir,
+    ExportSelected,
+    Sai { then: Option<PathBuf> },
+    Inspect,
+}
+
+pub struct Toast {
+    pub text: String,
+    pub until: f64,
+    pub action: Option<(String, Cmd)>,
+    /// 「レイヤーを分けて置く」の相手
+    pub split: Option<Id>,
+    pub folder: Option<PathBuf>,
+}
+
+pub enum Preview {
+    Loading,
+    Ready(Option<Picture>),
+}
+
+pub struct App {
+    pub tabs: Vec<Tab>,
+    pub cur: usize,
+    next_uid: u64,
+    pub home: bool,
+    pub tool: Tool,
+    /// 次に描く図形
+    pub shape: usize,
+    pub color: Color,
+    pub color2: Color,
+    hsv: Hsv,
+    fonts: Arc<Fonts>,
+    pub set: Settings,
+    saved_set: Settings,
+    dir: Option<PathBuf>,
+    pub dialog: Option<Dialog>,
+    pub ask: Option<Ask>,
+    pub toast: Option<Toast>,
+    time: f64,
+    /// パネルを隠しているか
+    pub hidden: bool,
+    fold: [bool; 3],
+    clipboard: Option<Clipboard>,
+    drag: Option<canvas::Drag>,
+    /// 複製しながら動かす時の、写しを作った直後の作品
+    drag_base: Option<Document>,
+    typing_before: Option<Document>,
+    hover: Option<Id>,
+    guides: Vec<[Point; 2]>,
+    row_drag: Option<Id>,
+    rename: Option<(Id, String, bool)>,
+    /// 前の描画の終わりに、キャンバスがキー操作を受け取る状態だったか
+    keys_ready: bool,
+    pub practice: Option<(u64, [bool; 4])>,
+    thumbs: Thumbs,
+    previews: HashMap<PathBuf, Preview>,
+    pub jobs: Jobs,
+    pub lost: Vec<Lost>,
+    /// 保存が終わったら閉じる作品
+    closing: Option<u64>,
+    /// 保存が終わったらソフトを終える
+    quitting: bool,
+    discard: bool,
+    title: String,
+}
+
+impl App {
+    /// `dir`は設定と控えを置く場所。Noneなら何も残さない（検査用）。
+    pub fn new(cc: &eframe::CreationContext<'_>, fonts: Arc<Fonts>, dir: Option<PathBuf>, files: Vec<PathBuf>) -> Self {
+        let ctx = &cc.egui_ctx;
+        ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        theme::install_fonts(ctx, &fonts);
+        let set = dir.as_deref().map(Settings::load).unwrap_or_default();
+        theme::apply(ctx, set.dark);
+        let (jobs, lost) = Jobs::new(ctx, dir.as_deref());
+        let mut app = App {
+            tabs: vec![],
+            cur: 0,
+            next_uid: 0,
+            home: true,
+            tool: Tool::Select,
+            shape: 0,
+            color: Color::WHITE,
+            color2: Color::hex(0x1b2057),
+            hsv: Hsv { h: 0.0, s: 0.0, v: 1.0 },
+            fonts,
+            saved_set: set.clone(),
+            set,
+            dir,
+            dialog: None,
+            ask: None,
+            toast: None,
+            time: 0.0,
+            hidden: false,
+            fold: [false; 3],
+            clipboard: None,
+            drag: None,
+            drag_base: None,
+            typing_before: None,
+            hover: None,
+            guides: vec![],
+            row_drag: None,
+            rename: None,
+            keys_ready: false,
+            practice: None,
+            thumbs: Thumbs::default(),
+            previews: HashMap::new(),
+            jobs,
+            lost,
+            closing: None,
+            quitting: false,
+            discard: false,
+            title: String::new(),
+        };
+        app.read_files(files, How::Open);
+        app
+    }
+
+    pub fn tab(&self) -> Option<&Tab> {
+        self.tabs.get(self.cur).filter(|_| !self.home)
+    }
+
+    pub fn say(&mut self, text: String) {
+        // 読み終わる前に消えないよう、長い文は長く出す
+        let until = self.time + 4.0 + text.chars().count() as f64 * 0.07;
+        self.toast = Some(Toast { text, until, action: None, split: None, folder: None });
+    }
+    fn say_with(&mut self, text: String, name: &str, c: Cmd) {
+        self.say(text);
+        self.toast.iter_mut().for_each(|t| t.action = Some((name.into(), c)));
+    }
+
+    pub fn open_practice(&mut self) {
+        let doc = sample::practice(self.fonts.default_family());
+        let i = self.open_doc("練習", doc);
+        self.practice = Some((self.tabs[i].uid, [false; 4]));
+    }
+
+    pub fn close_tab(&mut self, i: usize) {
+        if i == self.cur {
+            self.finish_typing();
+        }
+        let Some(t) = self.tabs.get(i) else { return };
+        // 練習用の作品は、聞かずに閉じる
+        if t.is_modified() && self.practice.is_none_or(|p| p.0 != t.uid) {
+            self.dialog = Some(Dialog::CloseTab(t.uid));
+        } else {
+            self.drop_tab(i);
+        }
+    }
+
+    /// 終わる前に、保存していない作品がないか確かめる。
+    fn closing_time(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.discard {
+            self.finish_typing();
+            if self.tabs.iter().any(Tab::is_modified) {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                self.dialog = Some(Dialog::Quit);
+            } else if self.jobs.saving > 0 {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                self.quitting = true;
+            }
+        }
+        if self.quitting {
+            if self.discard {
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            } else if self.ask.is_none() && self.jobs.saving == 0 {
+                match self.tabs.iter().position(Tab::is_modified) {
+                    Some(i) => self.save(i, None),
+                    None => ctx.send_viewport_cmd(ViewportCommand::Close),
+                }
+            }
+        }
+        if let Some(uid) = self.closing
+            && self.jobs.saving == 0
+            && self.ask.is_none()
+        {
+            self.closing = None;
+            if let Some(i) = self.tabs.iter().position(|t| t.uid == uid && !t.is_modified()) {
+                self.drop_tab(i);
+            }
+        }
+    }
+
+    /// OSの「ファイルを選ぶ」画面を出し、答えを渡す。
+    fn ask_os(&mut self, frame: &eframe::Frame) {
+        let Some(a) = self.ask.take() else { return };
+        let d = rfd::FileDialog::new().set_parent(frame);
+        let pictures = ["psd", "psb", "png", "jpg", "jpeg", "webp", "bmp"];
+        match a {
+            Ask::Open => {
+                let all: Vec<&str> = pictures.into_iter().chain([EXTENSION]).collect();
+                let f = d.set_title("開く").add_filter("絵と作品", &all).add_filter("作品ファイル", &[EXTENSION]).pick_files();
+                self.read_files(f.unwrap_or_default(), How::Open);
+            }
+            Ask::Place => {
+                let f = d.set_title("絵を配置").add_filter("絵", &pictures).pick_files();
+                self.read_files(f.unwrap_or_default(), How::Place);
+            }
+            Ask::SaveAs { uid } => {
+                let Some(i) = self.tabs.iter().position(|t| t.uid == uid) else { return };
+                let t = &self.tabs[i];
+                let mut d = d.set_title("名前を付けて保存").add_filter("作品ファイル", &[EXTENSION]).set_file_name(format!("{}.{EXTENSION}", t.name));
+                let near = t.path.clone().or_else(|| gd_io::sources(&t.doc).into_iter().next());
+                if let Some(dir) = near.as_deref().and_then(Path::parent) {
+                    d = d.set_directory(dir);
+                }
+                match d.save_file() {
+                    Some(p) => self.save(i, Some(p)),
+                    // 保存先を決めなかったら、閉じるのもやめる
+                    None => (self.quitting, self.closing) = (false, None),
+                }
+            }
+            Ask::ExportDir => {
+                let mut d = d.set_title("書き出す場所");
+                if let Some(dir) = self.outputs(&[]).first().and_then(|o| o.1.parent().map(Path::to_owned)) {
+                    d = d.set_directory(dir);
+                }
+                if let Some(p) = d.pick_folder() {
+                    self.set.export.dir = Some(p);
+                }
+            }
+            Ask::ExportSelected => {
+                let name = self.tab().and_then(|t| Some(t.doc.layer_name(t.doc.layer(*t.sel.first()?)?))).unwrap_or_default();
+                let f = d.set_title("選んだものだけ書き出す").add_filter("PNG", &["png"]).add_filter("JPEG", &["jpg"]).set_file_name(format!("{name}.png")).save_file();
+                f.into_iter().for_each(|p| self.export_selected(p));
+            }
+            Ask::Sai { then } => {
+                if let Some(p) = d.set_title("sai2.exeを選んでください").add_filter("sai2", &["exe"]).pick_file() {
+                    self.set.sai = Some(p.clone());
+                    then.into_iter().for_each(|f| self.launch(&p, &f));
+                }
+            }
+            Ask::Inspect => {
+                let f = d.set_title("sai2のPSDを選んでください").add_filter("PSD", &["psd", "psb"]).pick_file();
+                f.into_iter().for_each(|p| self.inspect(p));
+            }
+        }
+    }
+
+    fn show(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let p = theme::pal(ui);
+        let frame = |c, m| egui::Frame::new().fill(c).inner_margin(m);
+        let edge = egui::Margin::symmetric(8, 5);
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_owned()).collect());
+        self.read_files(dropped, How::Place);
+
+        egui::Panel::top("menu").exact_size(38.0).frame(frame(p.bar, edge)).show(ui, |ui| self.menu_bar(ui));
+        if self.home || self.tabs.is_empty() {
+            self.home = true;
+            egui::CentralPanel::default().frame(frame(p.panel, egui::Margin::ZERO)).show(ui, |ui| self.home_page(ui));
+            if self.dialog.is_none() && !Popup::is_any_open(&ctx) {
+                self.home_keys(&ctx);
+            }
+        } else {
+            let editing = |a: &Self| !a.home && !a.tabs.is_empty();
+            egui::Panel::top("options").exact_size(44.0).frame(frame(p.panel, edge)).show(ui, |ui| self.option_bar(ui));
+            if !self.hidden && editing(self) {
+                egui::Panel::left("tools").exact_size(if self.set.labels { 78.0 } else { 48.0 }).resizable(false).frame(frame(p.panel, egui::Margin::same(6))).show(ui, |ui| self.tool_bar(ui));
+                let left = self.set.layers_left;
+                if left && editing(self) {
+                    egui::Panel::left("layers").exact_size(272.0).resizable(false).frame(frame(p.panel, egui::Margin::ZERO)).show(ui, |ui| self.column(ui, &[2]));
+                }
+                if editing(self) {
+                    egui::Panel::right("side").exact_size(panels::RIGHT).resizable(false).frame(frame(p.panel, egui::Margin::ZERO)).show(ui, |ui| self.column(ui, if left { &[0, 1] } else { &[0, 1, 2] }));
+                }
+            }
+            if editing(self) {
+                egui::Panel::top("tabs").exact_size(30.0).frame(frame(p.head, egui::Margin::ZERO)).show(ui, |ui| self.tab_bar(ui));
+            }
+            if editing(self) {
+                egui::Panel::bottom("status").exact_size(33.0).frame(frame(p.bar, egui::Margin::symmetric(10, 1))).show(ui, |ui| self.status_bar(ui));
+            }
+            if editing(self) {
+                egui::CentralPanel::no_frame().show(ui, |ui| self.canvas(ui));
+            }
+        }
+        self.dialogs(&ctx);
+        self.toast_area(&ctx, if self.home { 24.0 } else { 46.0 });
+        self.drop_hint(&ctx);
+        self.trim_thumbs();
+        // バーを引いている間の変更は、離した時に1回分として締める
+        if ctx.input(|i| i.pointer.any_released())
+            && let Some(t) = self.tabs.get_mut(self.cur)
+        {
+            t.history.seal();
+        }
+        self.keys_ready = self.dialog.is_none() && !Popup::is_any_open(&ctx) && ctx.memory(|m| m.has_focus(canvas::canvas_id()));
+    }
+
+    fn home_keys(&mut self, ctx: &egui::Context) {
+        let keys: Vec<_> = ctx.input(|i| i.events.iter().filter_map(|e| if let egui::Event::Key { key, pressed: true, modifiers, .. } = e { Some((*key, *modifiers)) } else { None }).collect());
+        for (k, m) in keys {
+            if let Some(c) = commands::by_key(k, m).filter(|c| self.enabled(*c)) {
+                self.run(c, ctx);
+            }
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.time = ctx.input(|i| i.time);
+        self.receive();
+        self.closing_time(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        self.show(ui);
+        let ctx = ui.ctx().clone();
+        if self.set != self.saved_set {
+            if self.set.dark != self.saved_set.dark {
+                theme::apply(&ctx, self.set.dark);
+                self.thumbs.named.clear();
+            }
+            // バーを引いている間など、続けて変わる物は最後に1回だけ書く
+            if !ctx.input(|i| i.pointer.any_down()) {
+                self.dir.iter().for_each(|d| self.set.save(d));
+                self.saved_set = self.set.clone();
+            }
+        }
+        let title = match self.tab() {
+            Some(t) => format!("{}{} - {NAME}", t.name, if t.is_modified() { " *" } else { "" }),
+            None => NAME.into(),
+        };
+        if title != self.title {
+            ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
+        if self.dir.is_some() {
+            self.ask_os(frame);
+        }
+    }
+
+    fn on_exit(&mut self) {
+        self.dir.iter().for_each(|d| self.set.save(d));
+        self.jobs.finish();
+    }
+}

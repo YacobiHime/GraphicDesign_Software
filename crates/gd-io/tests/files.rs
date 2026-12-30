@@ -280,3 +280,19 @@ fn saving_over_a_picture_is_noticed() {
     std::fs::write(&art, b"x").unwrap();
     assert!(rx.recv_timeout(Duration::from_millis(400)).is_err(), "見張りをやめたら知らせない");
 }
+
+#[test]
+fn exported_pictures_have_the_asked_size() {
+    let dir = tempfile::tempdir().unwrap();
+    // 左半分が赤、右半分が透明
+    let px: Vec<u8> = (0..40 * 20).flat_map(|i| if i % 40 < 20 { [255, 0, 0, 255] } else { [0, 255, 0, 0] }).collect();
+    let png = dir.path().join("a.png");
+    write_picture(&png, 40, 20, px.clone(), Some((20, 10)), Format::Png).unwrap();
+    let p = open_picture(&png).unwrap();
+    assert_eq!((p.width, p.height), (20, 10));
+    assert!(p.pixels.chunks_exact(4).all(|p| p[1] == 0), "透明な所の緑がにじまない");
+    let jpg = dir.path().join("a.jpg");
+    write_picture(&jpg, 40, 20, px, None, Format::Jpeg).unwrap();
+    let p = open_picture(&jpg).unwrap();
+    assert!(p.pixels[39 * 4 + 1] > 240, "透明な所は白になる");
+}
