@@ -190,6 +190,10 @@ pub struct Tab {
     pub sel: Vec<Id>,
     /// 何も選んでいない時の、作業中の画面
     pub screen: Id,
+    /// 中を編集している部品。選んだ物が入っている、一番内側の部品と同じになる
+    pub inside: Option<Id>,
+    /// 中を編集する間だけ、一覧で開いた部品
+    opened: Vec<Id>,
     pub target: Target,
     pub view: View,
     pub typing: Option<TextEditing>,
@@ -201,6 +205,8 @@ pub struct Tab {
     pub backed_up: Option<Document>,
     /// 前回の控えから戻した作品なら、その控え
     pub restored: Option<PathBuf>,
+    /// この作品の、素材の書き出し先
+    pub game_dir: Option<PathBuf>,
     /// レイヤーの一覧で、選んだ行が見えるように動かす
     pub reveal: bool,
 }
@@ -215,6 +221,8 @@ impl Tab {
             doc,
             history: History::new(),
             sel: vec![],
+            inside: None,
+            opened: vec![],
             target: Target::Fill,
             view: View::default(),
             typing: None,
@@ -224,6 +232,7 @@ impl Tab {
             tiles: Tiles::default(),
             backed_up: None,
             restored: None,
+            game_dir: None,
             reveal: false,
         }
     }
@@ -270,6 +279,22 @@ impl Tab {
         if doc.screen(self.screen).is_none() {
             self.screen = doc.screens[0].id;
         }
+        if self.inside.is_some_and(|i| !doc.is_part(i)) {
+            self.inside = None;
+        }
+        // 「部品にする」をやり直した時など、選んでいた物が部品に入ることがある。その時は部品の方を選ぶ
+        let mut sel = vec![];
+        for u in self.sel.iter().map(|&i| self.unit(i)) {
+            if !sel.contains(&u) {
+                sel.push(u);
+            }
+        }
+        if let Some(&last) = sel.last() {
+            let around = self.doc.part_around(last);
+            sel.retain(|&i| self.doc.part_around(i) == around);
+            self.go_inside(around);
+        }
+        self.sel = sel;
     }
 
     pub fn one(&self) -> Option<&Layer> {
@@ -278,6 +303,9 @@ impl Tab {
     pub fn select(&mut self, ids: Vec<Id>) {
         if let Some(p) = ids.last().and_then(|&i| self.doc.place(i)) {
             self.screen = p.screen;
+        }
+        if let Some(&id) = ids.last() {
+            self.go_inside(self.doc.part_around(id));
         }
         self.reveal = self.sel != ids;
         self.sel = ids;
@@ -291,6 +319,72 @@ impl Tab {
             }
             _ => self.target,
         };
+    }
+
+    /// 部品の中へ入る、または出る。選んでいる物は変えない。
+    fn go_inside(&mut self, to: Option<Id>) {
+        if self.inside == to {
+            return;
+        }
+        self.inside = to;
+        let mut path: Vec<Id> = to.into_iter().chain(to.into_iter().flat_map(|i| self.doc.ancestors(i))).collect();
+        let doc = &mut self.doc;
+        let mut open = |id: Id, v: bool| match doc.layer_mut(id).map(|l| &mut l.content) {
+            Some(Content::Folder(f)) if f.open != v => {
+                f.open = v;
+                true
+            }
+            _ => false,
+        };
+        self.opened.retain(|&i| path.contains(&i) || !open(i, false));
+        path.retain(|&i| open(i, true));
+        self.opened.extend(path);
+        // 状態の色が付いたままだと、中の色を直しにくい
+        if let Some(p) = to.and_then(|i| self.doc.layer_mut(i)).and_then(Layer::part_mut) {
+            p.state = State::Normal;
+        }
+    }
+    pub fn enter(&mut self, part: Id) {
+        if let Some(p) = self.doc.place(part).filter(|_| self.doc.is_part(part)) {
+            self.screen = p.screen;
+            self.sel.clear();
+            self.go_inside(Some(part));
+        }
+    }
+    /// 1つ外へ出て、今までいた部品を選ぶ。
+    pub fn leave(&mut self) {
+        if let Some(i) = self.inside {
+            self.select(vec![i]);
+        }
+    }
+    /// 押した葉のかわりに選ぶ物。部品の外から押せば部品、中にいれば中の物になる。
+    pub fn unit(&self, id: Id) -> Id {
+        let up = self.doc.ancestors(id);
+        let here: Vec<Id> = self.inside.into_iter().chain(self.inside.into_iter().flat_map(|i| self.doc.ancestors(i))).collect();
+        let from = up.iter().rposition(|a| here.contains(a)).map_or(0, |i| i + 1);
+        up[from..].iter().copied().find(|&a| self.doc.is_part(a)).unwrap_or(id)
+    }
+    /// 囲んだ時やすべて選ぶ時に、1つとして数える物。部品は中身に分けない。
+    pub fn units(&self) -> Vec<Id> {
+        fn go(list: &[Layer], out: &mut Vec<Id>) {
+            for l in list {
+                if l.is_folder() && l.part().is_none() { go(l.children(), out) } else { out.push(l.id) }
+            }
+        }
+        let mut out = vec![];
+        match self.inside.and_then(|i| self.doc.layer(i)) {
+            Some(l) => go(l.children(), &mut out),
+            None => self.doc.screens.iter().for_each(|s| go(&s.layers, &mut out)),
+        }
+        out
+    }
+    /// 9スライスの角を保って、部品を画面座標の範囲`to`に伸ばす。
+    pub fn stretch(&mut self, id: Id, to: Rect) {
+        let Some(mut l) = self.doc.layer(id).cloned() else { return };
+        let Some(from) = self.renderer.bounds(&self.doc, &l) else { return };
+        let (r, doc) = (&mut self.renderer, &self.doc);
+        l.stretch(from, to, &mut |l| r.bounds(doc, l));
+        self.doc.layer_mut(id).into_iter().for_each(|old| *old = l.clone());
     }
 
     /// 自分か、入っているフォルダが固定・非表示か。
@@ -331,7 +425,8 @@ impl Tab {
                     continue;
                 }
                 if l.is_folder() {
-                    if let Some(id) = go(r, d, l.children(), p) {
+                    let [dx, dy] = gd_render::shift(l).map(f64::from);
+                    if let Some(id) = go(r, d, l.children(), p - gd_core::kurbo::Vec2::new(dx, dy)) {
                         return Some(id);
                     }
                     continue;
@@ -379,7 +474,11 @@ impl Tab {
     pub fn anchor(&self) -> Place {
         match self.sel.last().and_then(|&i| self.doc.place(i)) {
             Some(p) if p.screen == self.screen => Place { index: p.index + 1, ..p },
-            _ => Place { screen: self.screen, parent: None, index: usize::MAX },
+            _ => {
+                // 部品の中を編集している間は、その中に入れる
+                let parent = self.inside.filter(|&i| self.sel.is_empty() && self.doc.place(i).is_some_and(|p| p.screen == self.screen));
+                Place { screen: self.screen, parent, index: usize::MAX }
+            }
         }
     }
     /// 新しいレイヤーを足して選ぶ。
@@ -453,6 +552,10 @@ pub struct Settings {
     pub recent: Vec<PathBuf>,
     pub font: Option<String>,
     pub export: ExportSettings,
+    /// ゲームの素材の書き出し方
+    pub game: gd_export::Options,
+    /// 作品ごとの、素材の書き出し先
+    pub game_dirs: Vec<(PathBuf, PathBuf)>,
     pub backup_minutes: u32,
     /// 窓を最大化して使っているか。次に開く時も同じにする
     pub maximized: bool,
@@ -468,6 +571,8 @@ impl Default for Settings {
             recent: vec![],
             font: None,
             export: ExportSettings::default(),
+            game: Default::default(),
+            game_dirs: vec![],
             backup_minutes: 3,
             maximized: true,
         }
@@ -509,4 +614,7 @@ impl Settings {
 pub struct Thumbs {
     pub layers: HashMap<(u64, Id), (Arc<Raster>, eframe::egui::TextureHandle)>,
     pub named: HashMap<String, eframe::egui::TextureHandle>,
+    pub parts: HashMap<(u64, Id), (Scene, eframe::egui::TextureHandle)>,
+    /// 9スライスで伸ばした見本
+    pub stretched: Option<(u64, Layer, eframe::egui::TextureHandle)>,
 }

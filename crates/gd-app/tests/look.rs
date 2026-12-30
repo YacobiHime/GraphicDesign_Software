@@ -123,3 +123,47 @@ fn pictures_of_details() {
     s.button(p, eframe::egui::PointerButton::Secondary, false);
     s.shot(&d, "22-context");
 }
+
+/// ボタン・枠・素材の書き出しの画面。
+#[test]
+#[ignore = "人が見るための絵を作る"]
+fn pictures_of_game_parts() {
+    let Some((mut s, d)) = begin() else { return };
+    s.steps(3);
+    s.run(Cmd::Practice);
+    s.app().practice = None;
+    s.steps(3);
+    let id = s.doc().screens[0].layers.iter().find(|l| l.export.as_deref() == Some("btn_start")).unwrap().id;
+    let c = s.tab().bounds(id).unwrap().center();
+    s.click(c.x - 130.0, c.y);
+    s.shot(&d, "g1-button");
+    s.press("押した時");
+    s.shot(&d, "g2-press");
+    s.run(Cmd::Slice);
+    s.app().toast = None;
+    s.shot(&d, "g3-slice");
+    s.run(Cmd::EnterPart);
+    s.click(c.x, c.y);
+    s.shot(&d, "g4-inside");
+    s.key(Modifiers::NONE, Key::Escape);
+    s.run(Cmd::ExportGame);
+    s.steps(10);
+    s.shot(&d, "g5-export");
+    s.app().set.dark = false;
+    s.shot(&d, "g6-export-light");
+    s.app().set.dark = true;
+    s.app().dialog = None;
+    s.key(Modifiers::NONE, Key::Escape);
+    s.run(Cmd::DuplicateScreen);
+    s.shot(&d, "g7-screens");
+    // 図形を選んだ時
+    s.open("ui", page(vec![shape(2, 250.0, 200.0, 300.0, 90.0, 0x3050d0)]));
+    s.click(300.0, 220.0);
+    s.shot(&d, "g8-shape");
+    // 右の欄を下まで
+    s.run(Cmd::MakeButton);
+    s.run(Cmd::Slice);
+    s.app().toast = None;
+    s.h.set_size(eframe::egui::vec2(1360.0, 1500.0));
+    s.shot(&d, "g9-props");
+}

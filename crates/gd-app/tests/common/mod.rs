@@ -138,6 +138,8 @@ impl Window {
         self.steps(2);
     }
     pub fn press(&mut self, label: &str) {
+        // 選んだ直後は、まだ出ていないボタンがある
+        self.steps(2);
         // 隠れていたら、見える所まで送る
         self.h.get_by_label(label).scroll_to_me();
         self.steps(3);

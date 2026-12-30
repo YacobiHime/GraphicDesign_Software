@@ -335,9 +335,35 @@ fn stretched_picture_is_drawn_at_its_new_size() {
     let part = b.doc.make_part(&[id]).unwrap();
     b.doc.layer_mut(part).unwrap().part_mut().unwrap().slice = Some(Slice::even(4.0));
     let (doc, from) = (b.doc.clone(), kurbo::Rect::new(0.0, 0.0, 12.0, 12.0));
-    let r = std::cell::RefCell::new(&mut b.r);
-    b.doc.layer_mut(part).unwrap().stretch(from, kurbo::Rect::new(0.0, 0.0, 50.0, 30.0), &|l| r.borrow_mut().bounds(&doc, l));
+    b.doc.layer_mut(part).unwrap().stretch(from, kurbo::Rect::new(0.0, 0.0, 50.0, 30.0), &mut |l| b.r.bounds(&doc, l));
     let l = b.doc.layer(id).unwrap().clone();
     assert_eq!(b.r.bounds(&b.doc, &l), Some(kurbo::Rect::new(0.0, 0.0, 50.0, 30.0)));
     assert_eq!((b.at(3, 15), b.at(4, 15), b.at(49, 29), b.at(50, 29)), ([255, 0, 0, 255], [0, 0, 255, 255], [0, 0, 255, 255], [0; 4]));
+}
+
+/// 縮小版を作りながらタイルを並べて描いても、互いに待ち合って固まらない。
+#[test]
+fn tiles_never_wait_for_each_other() {
+    use rayon::prelude::*;
+    let (done, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let px = Arc::new([90, 120, 200, 255].repeat(1024 * 1024));
+        for _ in 0..60 {
+            // タイルごとに、違う絵から描き始めるように並べる
+            let mut b = Bench::new(2048, 2048, None);
+            for i in 0..9 {
+                let l = b.image(1, 1, |_, _| [0; 4]);
+                l.xf = Xf::at((i % 3 * 512) as f64, (i / 3 * 512) as f64);
+                let Content::Image { asset, .. } = l.content else { panic!() };
+                let whole = Asset { name: "絵".into(), width: 1024, height: 1024, origin: [0, 0], source: None, pixels: px.clone() };
+                b.doc.assets.insert(asset, Arc::new(whole));
+            }
+            let s = b.scene();
+            let at: Vec<(u32, u32)> = (0..1024 / TILE).flat_map(|y| (0..1024 / TILE).map(move |x| (x, y))).collect();
+            let all: Vec<u8> = at.into_par_iter().map(|(x, y)| s.tile(1, x, y).0[0]).collect();
+            assert!(all.iter().all(|&p| p == 90));
+        }
+        done.send(()).unwrap();
+    });
+    wait.recv_timeout(std::time::Duration::from_secs(30)).expect("描画が固まった");
 }

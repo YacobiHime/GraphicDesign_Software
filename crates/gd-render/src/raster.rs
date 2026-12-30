@@ -43,7 +43,9 @@ impl Raster {
         if k == 0 {
             return &self.full;
         }
-        let small = self.small.get_or_init(|| {
+        // `get_or_init`は使わない。中で並列に計算すると、待っている間に引き受けた別の仕事が
+        // 同じ縮小版の完成を待ち、互いに待ち続けて固まる。
+        if self.small.get().is_none() {
             let mut v: Vec<Level> = vec![];
             loop {
                 let from = v.last().unwrap_or(&self.full);
@@ -52,9 +54,14 @@ impl Raster {
                 }
                 v.push(halve(from));
             }
-            v
-        });
-        small.get(k as usize - 1).or(small.last()).unwrap_or(&self.full)
+            // 先に作り終えた物があれば、そちらを使う
+            let _ = self.small.set(v);
+        }
+        self.small.get().and_then(|s| s.get(k as usize - 1).or(s.last())).unwrap_or(&self.full)
+    }
+    /// 縮小版を先に作っておく。並べて描く前に呼ぶと、同じ計算を何度もせずに済む。
+    pub(crate) fn ready(&self, k: u32) {
+        self.level(k);
     }
 
     /// 縮小版`k`で、横の位置`x`から並ぶ画素を読む。位置は縮小版の画素の単位で、端数があれば混ぜる。

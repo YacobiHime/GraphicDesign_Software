@@ -357,10 +357,10 @@ fn copied_things_paste_as_they_are_and_foreign_pictures_as_pictures() {
 }
 
 #[test]
-fn practice_walks_through_four_steps() {
+fn practice_walks_through_every_step() {
     let mut s = start(None);
     s.press("練習用の作品で試す");
-    assert_eq!(s.app().practice.map(|p| p.1), Some([false; 4]));
+    assert_eq!(s.app().practice.map(|p| p.1), Some([false; 5]));
     let logo = s.doc().screens[0].layers.iter().find(|l| matches!(&l.content, Content::Text(t) if t.text.starts_with("月夜"))).unwrap().id;
     let b = s.tab().bounds(logo).unwrap();
     s.double(b.center().x, b.center().y);
@@ -369,7 +369,13 @@ fn practice_walks_through_four_steps() {
     s.run(Cmd::Style(3));
     let c = s.tab().bounds(logo).unwrap().center();
     s.drag([c.x, c.y], [c.x + 30.0, c.y + 20.0]);
-    assert_eq!(s.app().practice.map(|p| p.1), Some([true, true, true, false]));
+    assert_eq!(s.app().practice.map(|p| p.1), Some([true, true, true, false, false]));
+    let start = s.doc().screens[0].layers.iter().find(|l| l.export.as_deref() == Some("btn_start")).unwrap().id;
+    let c = s.tab().bounds(start).unwrap().center();
+    s.click(c.x, c.y);
+    assert_eq!(s.tab().sel, [start]);
+    s.press("押した時");
+    assert_eq!(s.app().practice.map(|p| p.1), Some([true, true, true, true, false]));
     s.h.get_by_role_and_label(eframe::egui::Role::Button, "書き出し").click();
     s.steps(2);
     assert!(s.app().practice.is_none());

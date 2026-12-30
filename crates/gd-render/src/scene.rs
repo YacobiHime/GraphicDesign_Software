@@ -85,7 +85,9 @@ impl Node {
             (Body::Group(a), Body::Group(b)) => a.len() == b.len(),
             _ => false,
         };
-        body && self.id == o.id && self.tone == o.tone && (self.visible, self.opacity, self.fill, self.blend, self.ps_alpha, self.clip) == (o.visible, o.opacity, o.fill, o.blend, o.ps_alpha, o.clip)
+        body && self.id == o.id
+            && self.tone == o.tone
+            && (self.visible, self.opacity, self.fill, self.blend, self.ps_alpha, self.clip) == (o.visible, o.opacity, o.fill, o.blend, o.ps_alpha, o.clip)
     }
 }
 
@@ -210,6 +212,19 @@ impl Scene {
         (self.width.div_ceil(d).max(1), self.height.div_ceil(d).max(1))
     }
 
+    /// `level`で描く用意をする。`tile`を並べて呼ぶ前に、1度だけ呼ぶ。
+    pub fn ready(&self, level: u32) {
+        fn walk(nodes: &[Node], level: u32) {
+            for n in nodes.iter().filter(|n| n.visible) {
+                match &n.body {
+                    Body::Group(c) => walk(c, level),
+                    Body::Leaf { raster, .. } => raster.ready(level),
+                }
+            }
+        }
+        walk(&self.nodes, level);
+    }
+
     /// 画面表示用の1枚。アルファを掛けたRGBA8と、その大きさを返す。
     pub fn tile(&self, level: u32, tx: u32, ty: u32) -> (Vec<u8>, usize, usize) {
         let (w, h) = self.size_at(level);
@@ -243,12 +258,37 @@ impl Scene {
         self.nodes.iter().filter(|n| n.visible).fold(None, |b, n| union(b, n.bounds))
     }
 
+    /// 1つのレイヤーだけを取り出す。隠してあっても見えるようにする。
+    pub fn only(&self, id: Id) -> Option<Scene> {
+        fn find(list: &[Node], id: Id) -> Option<&Node> {
+            list.iter().find_map(|n| match &n.body {
+                _ if n.id == id => Some(n),
+                Body::Group(c) => find(c, id),
+                _ => None,
+            })
+        }
+        let node = Node { visible: true, clip: false, ..find(&self.nodes, id)?.clone() };
+        Some(Scene { background: None, nodes: vec![node], ..*self })
+    }
+    /// 見えている物だけを`w`×`h`に収めた見本。余白は透明。
+    pub fn thumbnail(&self, w: u32, h: u32) -> Option<Vec<u8>> {
+        let [x0, y0, x1, y1] = self.bounds()?;
+        let mut level = 0;
+        while (x1 - x0) >> (level + 1) >= w as i32 && (y1 - y0) >> (level + 1) >= h as i32 {
+            level += 1;
+        }
+        let (x, y) = (x0 >> level, y0 >> level);
+        let (tw, th) = (((x1 >> level) - x + 1).max(1) as usize, ((y1 >> level) - y + 1).max(1) as usize);
+        Some(Raster::new(tw as u32, th as u32, self.flat(level, x, y, tw, th)).thumbnail(w, h))
+    }
+
     fn flat(&self, level: u32, x: i32, y: i32, w: usize, h: usize) -> Vec<u8> {
         const BAND: usize = 64;
         let mut out = vec![0u8; w * h * 4];
         if w == 0 {
             return out;
         }
+        self.ready(level);
         out.par_chunks_mut(w * 4 * BAND).enumerate().for_each(|(i, rows)| {
             let mut buf = self.area(Area { level, x, y: y + (i * BAND) as i32, w, h: rows.len() / (w * 4) });
             unmultiply(&mut buf);

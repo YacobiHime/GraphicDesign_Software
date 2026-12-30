@@ -175,11 +175,11 @@ fn game_can_stretch_a_button() {
 
     // ソフトの中で、横と縦に伸ばしたボタン
     let (from, to) = (Rect::new(60.0, 40.0, 280.0, 100.0), Rect::new(60.0, 40.0, 420.0, 180.0));
-    let r = std::cell::RefCell::new(Renderer::new(fonts()));
+    let mut r = Renderer::new(fonts());
     let before = doc.clone();
     doc.screens[0].layers.retain(|l| l.id == id);
     let b = doc.layer_mut(id).unwrap();
-    b.stretch(from, to, &|l| r.borrow_mut().bounds(&before, l));
+    b.stretch(from, to, &mut |l| r.bounds(&before, l));
     b.children_mut().unwrap().retain(|l| !matches!(l.content, Content::Text(_)));
 
     for (state, key) in [(State::Normal, "normal"), (State::Press, "press")] {
@@ -269,7 +269,10 @@ fn names_never_collide() {
     // 元の絵は上書きしない
     let opt = Options { states: false, scales: vec![1], ..Options::default() };
     assert_eq!(names(&opt, &[dir.join("A_B.png")]), ["a_b_2", "A_b_3", "a_b_normal"]);
-    assert_eq!((safe_name("CON", "x"), safe_name(" ..", "x"), safe_name("com1.png", "x"), safe_name("comic", "x")), ("_CON".into(), "x".into(), "_com1.png".into(), "comic".into()));
+    assert_eq!(
+        (safe_name("CON", "x"), safe_name(" ..", "x"), safe_name("com1.png", "x"), safe_name("comic", "x")),
+        ("_CON".into(), "x".into(), "_com1.png".into(), "comic".into())
+    );
 }
 
 #[test]

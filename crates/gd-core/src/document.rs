@@ -533,7 +533,23 @@ impl Document {
                 ShapeKind::Star => "星",
             }
             .into(),
-            Content::Folder(f) => if f.part.is_some() { "部品" } else { "フォルダ" }.into(),
+            Content::Folder(f) => match &f.part {
+                None => "フォルダ".into(),
+                Some(p) => {
+                    let kind = if p.states.is_some() { "ボタン" } else { "部品" };
+                    // 中の文字で呼び分ける
+                    let mut label = None;
+                    l.visit(&mut |l| {
+                        if let Content::Text(t) = &l.content {
+                            label.get_or_insert_with(|| t.text.split_whitespace().collect::<String>());
+                        }
+                    });
+                    match label.filter(|s| !s.is_empty()) {
+                        Some(s) => format!("{kind}「{}」", s.chars().take(10).collect::<String>()),
+                        None => kind.into(),
+                    }
+                }
+            },
         }
     }
 }

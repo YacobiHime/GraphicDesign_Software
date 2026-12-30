@@ -91,6 +91,17 @@ pub enum Cmd {
     Settings,
     Inspect,
     Practice,
+    MakePart,
+    MakeButton,
+    /// ボタンの状態をなくす
+    DropStates,
+    SetState(State),
+    EnterPart,
+    LeavePart,
+    Slice,
+    MarkExport,
+    ExportGame,
+    DuplicateScreen,
 }
 
 pub struct Info {
@@ -121,6 +132,19 @@ pub const COMMANDS: &[Info] = &[
     i(Cmd::Split, "PSDのレイヤーを分ける", "", "ばらす 分解 展開 レイヤー"),
     i(Cmd::Export, "書き出し…", "Ctrl+Shift+E", "PNG JPEG 画像 出力 エクスポート 保存"),
     i(Cmd::ExportSelected, "選んだものだけ書き出す…", "", "PNG 素材 切り出し アセット 透過"),
+    i(Cmd::MakePart, "部品にする", "", "スマートオブジェクト シンボル コンポーネント まとめる"),
+    i(Cmd::MakeButton, "ボタンにする（4つの状態を作る）", "", "ホバー 重ねた時 押した時 使えない時 ゲーム UI hover press disabled"),
+    i(Cmd::EnterPart, "部品の中を編集", "Enter", "開く スマートオブジェクト"),
+    i(Cmd::LeavePart, "部品の編集を終わる", "Esc", "出る 戻る"),
+    i(Cmd::SetState(State::Normal), "ボタン：通常の見た目を表示", "", "状態"),
+    i(Cmd::SetState(State::Hover), "ボタン：重ねた時の見た目を表示", "", "状態 ホバー hover"),
+    i(Cmd::SetState(State::Press), "ボタン：押した時の見た目を表示", "", "状態 press クリック"),
+    i(Cmd::SetState(State::Off), "ボタン：使えない時の見た目を表示", "", "状態 無効 disabled off"),
+    i(Cmd::DropStates, "ボタンの状態をなくす", "", "削除"),
+    i(Cmd::Slice, "角の形を保って伸ばせるようにする・やめる", "", "9スライス 9-slice ナインスライス 9パッチ 拡大 枠 ウィンドウ"),
+    i(Cmd::MarkExport, "ゲームの素材にする・外す", "", "書き出し 画像 アセット"),
+    i(Cmd::ExportGame, "ゲームの素材をまとめて書き出す…", "", "アセット PNG 倍率 @2x アトラス スプライト layout.json"),
+    i(Cmd::DuplicateScreen, "この画面を複製", "", "アートボード コピー"),
     i(Cmd::Tool(Tool::Select), "選択", "V", "移動 動かす 矢印"),
     i(Cmd::Tool(Tool::Fill), "塗り", "G", "バケツ 塗りつぶし 色"),
     i(Cmd::Tool(Tool::Drop), "スポイト", "I", "色を取る カラー"),
@@ -227,9 +251,10 @@ pub fn by_key(key: Key, m: Modifiers) -> Option<Cmd> {
 
 #[rustfmt::skip]
 pub const MENUS: &[(&str, &[Option<Cmd>])] = &[
-    ("ファイル", &[Some(Cmd::New), Some(Cmd::Open), Some(Cmd::Home), None, Some(Cmd::Place), None, Some(Cmd::Save), Some(Cmd::SaveAs), Some(Cmd::CloseTab), None, Some(Cmd::Export), Some(Cmd::ExportSelected), None, Some(Cmd::Settings)]),
+    ("ファイル", &[Some(Cmd::New), Some(Cmd::Open), Some(Cmd::Home), None, Some(Cmd::Place), None, Some(Cmd::Save), Some(Cmd::SaveAs), Some(Cmd::CloseTab), None, Some(Cmd::Export), Some(Cmd::ExportSelected), Some(Cmd::ExportGame), None, Some(Cmd::Settings)]),
     ("編集", &[Some(Cmd::Undo), Some(Cmd::Redo), None, Some(Cmd::Cut), Some(Cmd::Copy), Some(Cmd::Paste), Some(Cmd::Duplicate), Some(Cmd::Delete), None, Some(Cmd::Transform), Some(Cmd::FlipH), Some(Cmd::FlipV)]),
-    ("レイヤー", &[Some(Cmd::Forward), Some(Cmd::Backward), Some(Cmd::Front), Some(Cmd::Back), None, Some(Cmd::Group), Some(Cmd::Ungroup), Some(Cmd::Clip), Some(Cmd::Lock), Some(Cmd::Visible), None, Some(Cmd::Sai), Some(Cmd::Reload), Some(Cmd::Split), None, Some(Cmd::AddScreen), Some(Cmd::DeleteScreen)]),
+    ("レイヤー", &[Some(Cmd::Forward), Some(Cmd::Backward), Some(Cmd::Front), Some(Cmd::Back), None, Some(Cmd::Group), Some(Cmd::Ungroup), Some(Cmd::Clip), Some(Cmd::Lock), Some(Cmd::Visible), None, Some(Cmd::Sai), Some(Cmd::Reload), Some(Cmd::Split), None, Some(Cmd::AddScreen), Some(Cmd::DuplicateScreen), Some(Cmd::DeleteScreen)]),
+    ("部品", &[Some(Cmd::MakePart), Some(Cmd::MakeButton), None, Some(Cmd::EnterPart), Some(Cmd::LeavePart), None, Some(Cmd::Slice), Some(Cmd::DropStates), None, Some(Cmd::MarkExport), Some(Cmd::ExportGame)]),
     ("選択", &[Some(Cmd::SelectAll), Some(Cmd::Deselect)]),
     ("効果", &[Some(Cmd::AddStroke), Some(Cmd::Shadow), Some(Cmd::Glow), Some(Cmd::Gradient), None, Some(Cmd::Vertical), None, Some(Cmd::ResetAdjust)]),
     ("表示", &[Some(Cmd::ZoomIn), Some(Cmd::ZoomOut), Some(Cmd::Fit), Some(Cmd::FitScreen), Some(Cmd::Actual), None, Some(Cmd::FlipView), Some(Cmd::ResetRotation), Some(Cmd::HidePanels), None, Some(Cmd::LayersSide), Some(Cmd::Look), Some(Cmd::Labels), Some(Cmd::Pro)]),
@@ -297,7 +322,14 @@ impl App {
             | Cmd::Lock
             | Cmd::Visible
             | Cmd::ExportSelected
-            | Cmd::Align(_) => !t.sel.is_empty(),
+            | Cmd::MarkExport
+            | Cmd::MakePart
+            | Cmd::Align(_) => !t.sel.is_empty() && (c != Cmd::MakePart || one.is_none_or(|l| l.part().is_none())),
+            Cmd::MakeButton => !t.sel.is_empty() && one.and_then(Layer::part).is_none_or(|p| p.states.is_none()),
+            Cmd::DropStates | Cmd::SetState(_) => one.and_then(Layer::part).is_some_and(|p| p.states.is_some()),
+            Cmd::EnterPart => one.is_some_and(|l| l.part().is_some()),
+            Cmd::LeavePart => t.inside.is_some(),
+            Cmd::Slice => one.is_some() && !is_text,
             Cmd::AddStroke | Cmd::Shadow | Cmd::Glow | Cmd::Style(_) | Cmd::FlipH | Cmd::FlipV => t.sel.iter().any(|&i| t.doc.layer(i).is_some_and(|l| !l.is_folder())),
             Cmd::Gradient => t.sel.iter().any(|&i| t.doc.layer(i).is_some_and(|l| l.fill_ref().is_some())),
             Cmd::ResetAdjust => one.is_some_and(|l| l.effects.adjust != Adjust::default()),
@@ -379,9 +411,11 @@ impl App {
             Cmd::CloseTab => return self.close_tab(self.cur),
             Cmd::Place => return self.ask = Some(Ask::Place),
             Cmd::Export => {
-                self.practiced(3);
-                return self.dialog = Some(Dialog::Export(Default::default()));
+                self.practiced(4);
+                return self.dialog = Some(Dialog::Export(crate::dialogs::ExportState::new(self)));
             }
+            Cmd::ExportGame => return self.dialog = Some(Dialog::Export(crate::dialogs::ExportState::game())),
+            Cmd::MakePart | Cmd::MakeButton | Cmd::DropStates | Cmd::SetState(_) | Cmd::EnterPart | Cmd::LeavePart | Cmd::Slice | Cmd::MarkExport => return self.run_part(c),
             Cmd::ExportSelected => return self.ask = Some(Ask::ExportSelected),
             Cmd::Sai => return self.open_in_sai(),
             Cmd::Reload => return self.reload_selected(),
@@ -429,7 +463,11 @@ impl App {
             }
             Cmd::SelectAll => {
                 let screen = t.screen;
-                let ids = t.doc.screen(screen).map(|s| s.layers.iter().filter(|l| l.visible && !l.locked).map(|l| l.id).collect()).unwrap_or_default();
+                let list = match t.inside.and_then(|i| t.doc.layer(i)) {
+                    Some(l) => l.children(),
+                    None => t.doc.screen(screen).map_or(&[][..], |s| &s.layers),
+                };
+                let ids = list.iter().filter(|l| l.visible && !l.locked).map(|l| l.id).collect();
                 t.select(ids);
             }
             Cmd::Deselect => t.select(vec![]),
@@ -469,6 +507,24 @@ impl App {
                     let name = format!("画面 {}", d.screens.len() + 1);
                     d.screens.push(Screen { id, name, pos: [right as i32 + 80, s.pos[1]], layers: vec![], ..s });
                 });
+                t.select(vec![]);
+                t.screen = id;
+                t.view.fit = Some(None);
+            }
+            Cmd::DuplicateScreen => {
+                let (right, s) = (t.doc.screens.iter().map(|s| s.rect().x1).fold(0.0, f64::max), t.doc.screen(t.screen).cloned());
+                let Some(s) = s else { return };
+                let mut id = 0;
+                t.edit("画面を複製", None, |d| {
+                    id = d.new_id();
+                    d.screens.push(Screen { id, name: format!("{} の写し", s.name), pos: [right as i32 + 80, s.pos[1]], layers: vec![], ..s });
+                    // 1つずつ入れて、素材の名前が重ならないようにする
+                    for l in &s.layers {
+                        let l = d.duplicate(l);
+                        d.insert(Place { screen: id, parent: None, index: usize::MAX }, l);
+                    }
+                });
+                t.inside = None;
                 t.select(vec![]);
                 t.screen = id;
                 t.view.fit = Some(None);

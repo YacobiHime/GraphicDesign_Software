@@ -48,6 +48,8 @@ pub enum Msg {
     Exported {
         dir: PathBuf,
         result: Done<usize>,
+        /// 中身が空で、書き出さなかった素材
+        empty: Vec<String>,
     },
     Changed(PathBuf),
     Reread {
@@ -304,9 +306,10 @@ impl App {
                     self.dialog = Some(Dialog::Message { title: "保存できませんでした".into(), text: e.0 });
                 }
             },
-            Msg::Exported { dir, result } => match result {
+            Msg::Exported { dir, result, empty } => match result {
                 Ok(n) => {
-                    self.say(format!("{}枚を書き出しました：{}", n, dir.display()));
+                    let rest = if empty.is_empty() { String::new() } else { format!("（中身が空の「{}」は除きました）", empty.join("」「")) };
+                    self.say(format!("{}枚を書き出しました{rest}：{}", n, dir.display()));
                     self.toast.iter_mut().for_each(|t| t.folder = Some(dir.clone()));
                 }
                 Err(e) => self.dialog = Some(Dialog::Message { title: "書き出せませんでした".into(), text: e.0 }),
@@ -670,7 +673,7 @@ impl App {
                 Ok(list.len())
             };
             let result = go();
-            Msg::Exported { dir, result }
+            Msg::Exported { dir, result, empty: vec![] }
         });
     }
     pub fn export_selected(&mut self, path: PathBuf) {
@@ -679,7 +682,11 @@ impl App {
         let path = if path.extension().is_some() { path } else { path.with_extension("png") };
         let jpeg = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg"));
         let dir = path.parent().unwrap_or(Path::new("")).to_owned();
-        self.jobs.spawn(move || Msg::Exported { dir, result: gd_io::write_picture(&path, w, h, px, None, if jpeg { Format::Jpeg } else { Format::Png }).map(|()| 1) });
+        self.jobs.spawn(move || Msg::Exported {
+            dir,
+            result: gd_io::write_picture(&path, w, h, px, None, if jpeg { Format::Jpeg } else { Format::Png }).map(|()| 1),
+            empty: vec![],
+        });
     }
 
     // ---- 見本と確認

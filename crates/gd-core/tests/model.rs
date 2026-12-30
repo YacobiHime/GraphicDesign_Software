@@ -133,7 +133,7 @@ fn part_keeps_corners_when_stretched() {
     let l = d.layer_mut(id).unwrap();
     l.part_mut().unwrap().slice = Some(Slice::even(16.0));
     let from = boxed(l).unwrap();
-    l.stretch(from, kurbo::Rect::new(10.0, 10.0, 210.0, 90.0), &boxed);
+    l.stretch(from, kurbo::Rect::new(10.0, 10.0, 210.0, 90.0), &mut boxed);
     let r = |id| boxed(d.layer(id).unwrap()).unwrap();
     assert_eq!(r(back), kurbo::Rect::new(10.0, 10.0, 210.0, 90.0));
     // 角の飾りは、大きさも角からの距離も変わらない

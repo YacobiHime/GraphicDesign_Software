@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 eframe.workspace = true
 gd-core.workspace = true
+gd-export.workspace = true
 gd-io.workspace = true
 gd-render.workspace = true
 gd-text.workspace = true

@@ -217,6 +217,7 @@ fn resample(a: &Asset, src: &Raster, xf: &Xf, m: Affine) -> (Arc<Raster>, [i32; 
     let taps: &[(f64, f64)] = if shrink > 1.0 || xf.rot != 0.0 { &[(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] } else { &[(0.5, 0.5)] };
     let origin = a.origin.map(f64::from);
     let mut px = vec![0u8; w as usize * h as usize * 4];
+    src.ready(k);
     px.par_chunks_mut(w as usize * 4).enumerate().for_each(|(y, row)| {
         for (x, o) in row.chunks_exact_mut(4).enumerate() {
             let mut c = [0.0f32; 4];

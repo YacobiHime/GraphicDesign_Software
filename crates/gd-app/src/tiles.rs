@@ -75,6 +75,9 @@ impl Tiles {
             .filter(|(_, q)| seen(q))
             .collect();
         let todo: Vec<Key> = keys.iter().map(|k| k.0).filter(|k| self.map.get(k).is_none_or(|t| t.stale)).collect();
+        if !todo.is_empty() {
+            scene.ready(level);
+        }
         let made: Vec<(Key, ColorImage)> = todo
             .into_par_iter()
             .map(|k| {

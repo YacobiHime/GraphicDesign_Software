@@ -32,6 +32,7 @@ pub fn kind_name(l: &Layer) -> (&'static str, &'static str) {
         Content::Image { .. } => ("image", "絵"),
         Content::Text(_) => ("text", "文字"),
         Content::Shape(_) => ("shape", "図形"),
+        Content::Folder(f) if f.part.is_some() => ("part", if f.part.as_ref().is_some_and(|p| p.states.is_some()) { "ボタン" } else { "部品" }),
         Content::Folder(_) => ("folder", "フォルダ"),
     }
 }
@@ -217,7 +218,11 @@ impl App {
                         run = Some(Cmd::Sai);
                     }
                 }
-                Content::Folder(_) => {}
+                Content::Folder(f) => {
+                    if f.part.is_some() && button(ui, "中を編集").clicked() {
+                        run = Some(Cmd::EnterPart);
+                    }
+                }
             }
             if let Some(s) = l.effects.strokes.first() {
                 ui.label(RichText::new("縁取り").color(pal(ui).sub));
@@ -461,10 +466,17 @@ impl App {
         } else {
             match self.tool {
                 Tool::Select => match t.one().map(|l| &l.content) {
+                    None if t.inside.is_some() => &[("クリック", "部品の中のものを選ぶ"), ("Esc", "部品の編集を終わる")],
                     None if t.sel.is_empty() => &[("クリック", "選ぶ"), ("ダブルクリック", "文字を書き換える"), ("スペース＋ドラッグ", "表示を動かす"), ("ホイール", "拡大・縮小")],
                     None => &[("ドラッグ", "まとめて動かす"), ("Shift＋クリック", "足す・外す"), ("Ctrl+G", "フォルダにまとめる")],
                     Some(Content::Text(_)) => {
                         &[("ダブルクリック", "文字を書き換える"), ("ドラッグ", "動かす"), ("角をドラッグ", "大きさを変える"), ("Shift＋クリック", "一緒に選ぶ")]
+                    }
+                    Some(Content::Folder(Folder { part: Some(p), .. })) if p.slice.is_some() => {
+                        &[("ダブルクリック", "中を編集"), ("辺をドラッグ", "角を保って伸ばす"), ("角をドラッグ", "全体の大きさ"), ("緑の線", "伸ばさない範囲")]
+                    }
+                    Some(Content::Folder(Folder { part: Some(_), .. })) => {
+                        &[("ダブルクリック", "中を編集"), ("ドラッグ", "動かす"), ("Ctrl＋Shift＋クリック", "中のものを直接選ぶ")]
                     }
                     Some(Content::Folder(_)) => &[("ドラッグ", "フォルダごと動かす"), ("クリック", "中のものを選ぶ"), ("Ctrl+Shift+G", "まとまりを解除")],
                     Some(_) => &[("ドラッグ", "動かす"), ("角をドラッグ", "大きさを変える"), ("Alt＋ドラッグ", "複製"), ("Shift＋クリック", "一緒に選ぶ")],
@@ -473,7 +485,7 @@ impl App {
                 Tool::Shape => &[("ドラッグ", "描く"), ("Shift", "正方形・正円"), ("右クリック", "色を取る")],
                 Tool::Fill => &[("クリック", "今の色で塗る"), ("右クリック", "色を取る")],
                 Tool::Drop => &[("クリック", "色を取る")],
-                Tool::Screen => &[("ドラッグ", "画面を作る"), ("クリック", "画面を選ぶ")],
+                Tool::Screen => &[("何もない所をドラッグ", "画面を作る"), ("画面をドラッグ", "画面を動かす")],
                 Tool::Hand => &[("ドラッグ", "表示を動かす"), ("Alt＋スペース＋ドラッグ", "回転")],
             }
         };
@@ -772,9 +784,23 @@ impl App {
                 if wide(ui, "フォルダにまとめる").clicked() {
                     run = Some(Cmd::Group);
                 }
+                if wide(ui, "部品にする").clicked() {
+                    run = Some(Cmd::MakePart);
+                }
+                if wide(ui, "ボタンにする").clicked() {
+                    run = Some(Cmd::MakeButton);
+                }
             });
         } else if let Some(l) = t.one().cloned() {
             self.props_of(ui, &l, &mut run);
+        } else if let Some(l) = t.inside.and_then(|i| t.doc.layer(i)) {
+            let name = t.doc.layer_name(l);
+            section(ui, &format!("{name}の中"), None, |ui| {
+                if wide(ui, "編集を終わる").clicked() {
+                    run = Some(Cmd::LeavePart);
+                }
+                note(ui, "クリックすると、部品の中の文字や図形を1つずつ選べます。新しく描いた物も、この部品の中に入ります。");
+            });
         } else {
             self.screen_props(ui, &mut run);
         }
@@ -831,13 +857,17 @@ impl App {
             }
             note(ui, "PSDやPNGのファイルを、ここへドラッグしても置けます。sai2でコピーした絵は Ctrl+V で貼れます。");
         });
-        if self.tabs[self.cur].doc.screens.len() > 1 {
-            section(ui, "この画面", None, |ui| {
-                if wide(ui, "この画面を削除").clicked() {
-                    *run = Some(Cmd::DeleteScreen);
+        let many = self.tabs[self.cur].doc.screens.len() > 1;
+        section(ui, "この画面", None, |ui| {
+            for (c, name) in [(Cmd::AddScreen, "画面を追加"), (Cmd::DuplicateScreen, "この画面を複製"), (Cmd::DeleteScreen, "この画面を削除")] {
+                if (many || c != Cmd::DeleteScreen) && wide(ui, name).clicked() {
+                    *run = Some(c);
                 }
-            });
-        }
+            }
+            if many {
+                note(ui, "左の「画面」の道具で、画面をドラッグして並べ替えられます。");
+            }
+        });
     }
 
     fn props_of(&mut self, ui: &mut Ui, l: &Layer, run: &mut Option<Cmd>) {
@@ -878,6 +908,7 @@ impl App {
                 *run = Some(Cmd::EditText);
             }
         }
+        self.part_props(ui, l, run);
         if let Some(path) = self.source_of(l) {
             section(ui, "sai2とのつながり", None, |ui| {
                 ui.add(egui::Label::new(RichText::new(crate::jobs::file_name(&path)).font(bold(12.5))).truncate()).on_hover_text(path.display().to_string());
@@ -1032,11 +1063,7 @@ impl App {
         if pro {
             section(ui, "位置と大きさ", None, |ui| self.place_props(ui, l));
         }
-        section(ui, "書き出し", None, |ui| {
-            if wide(ui, "これだけを画像にする…").clicked() {
-                *run = Some(Cmd::ExportSelected);
-            }
-        });
+        self.export_props(ui, l, run);
     }
 
     fn place_props(&mut self, ui: &mut Ui, l: &Layer) {
@@ -1059,11 +1086,18 @@ impl App {
             if w.or(h).is_none() {
                 return;
             }
+            if l.part().is_some_and(|p| p.slice.is_some()) {
+                let to = kurbo::Rect::from_origin_size(b.origin(), (w.unwrap_or(b.width()), h.unwrap_or(b.height())));
+                let before = t.doc.clone();
+                t.stretch(id, to);
+                t.history.record(&before, "大きさ", None);
+                return;
+            }
             let k = w.map_or(1.0, |v| v / b.width().max(1e-6)) * h.map_or(1.0, |v| v / b.height().max(1e-6));
             t.edit("大きさ", None, |doc| {
                 let Some(l) = doc.layer_mut(id) else { return };
                 match &mut l.content {
-                    // 図形だけは、縦横の比を保たずに変えられる
+                    // 図形と伸ばせる部品は、縦横の比を保たずに変えられる
                     Content::Shape(s) if l.xf.rot == 0.0 => {
                         s.w = w.unwrap_or(s.w);
                         s.h = h.unwrap_or(s.h);
@@ -1148,7 +1182,7 @@ impl App {
             ui.add_enabled_ui(any, |ui| {
                 ui.horizontal(|ui| {
                     let now = one.as_ref().map_or(BlendMode::Normal, |l| l.blend);
-                    let folder = one.as_ref().is_some_and(Layer::is_folder);
+                    let folder = one.as_ref().is_some_and(|l| l.is_folder() && l.part().is_none());
                     let r = ComboBox::from_id_salt("blend").width(112.0).height(480.0).selected_text(now.name()).show_ui(ui, |ui| {
                         for &m in BlendMode::ALL {
                             if m == BlendMode::PassThrough && !folder || (!self.set.pro && !COMMON.contains(&m) && m != now) {
@@ -1366,8 +1400,18 @@ impl App {
             {
                 f.open = !f.open;
             }
-            icon(ui.painter(), "folder", pos2(x + 32.0, r.center().y), 20.0, ink);
-            x += 48.0;
+            if f.part.is_some() {
+                let th = Rect::from_min_size(pos2(x + 20.0, r.top() + 4.0), vec2(44.0, r.height() - 8.0));
+                checker(ui.painter(), th, 6.0);
+                if let Some(tex) = self.part_thumb(ui, id, th.size()) {
+                    ui.painter().image(tex, th, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                }
+                ui.painter().rect_stroke(th, 0.0, Pen::new(1.0, p.line), StrokeKind::Outside);
+                x = th.right() + 7.0;
+            } else {
+                icon(ui.painter(), "folder", pos2(x + 32.0, r.center().y), 20.0, ink);
+                x += 48.0;
+            }
         } else {
             let th = Rect::from_min_size(pos2(x, r.top() + 4.0), vec2(44.0, r.height() - 8.0));
             checker(ui.painter(), th, 6.0);
@@ -1377,7 +1421,12 @@ impl App {
             ui.painter().rect_stroke(th, 0.0, Pen::new(1.0, p.line), StrokeKind::Outside);
             x = th.right() + 7.0;
         }
-        let right = r.right() - if l.locked { 26.0 } else { 6.0 };
+        let mut right = r.right() - if l.locked { 26.0 } else { 6.0 };
+        if l.export.is_some() {
+            // 素材として書き出す印
+            right -= 17.0;
+            icon(ui.painter(), "exp", pos2(right + 10.0, r.center().y), 14.0, ink.gamma_multiply(0.8));
+        }
         if l.locked {
             icon(ui.painter(), "lock", r.right_center() - vec2(14.0, 0.0), 15.0, ink);
         }
@@ -1398,7 +1447,10 @@ impl App {
             let q = ui.painter().with_clip_rect(Rect::from_min_max(pos2(x, r.top()), pos2(right, r.bottom())).intersect(ui.clip_rect()));
             let g = q.layout_no_wrap(name.clone(), font(13.0), ink);
             q.galley(pos2(x, r.center().y - 1.0 - g.size().y), g, ink);
-            let info = format!("{}　{:.0}%", l.blend.name(), l.opacity * 100.0);
+            let info = match l.part() {
+                Some(_) => format!("部品　{:.0}%", l.opacity * 100.0),
+                None => format!("{}　{:.0}%", l.blend.name(), l.opacity * 100.0),
+            };
             q.text(pos2(x, r.center().y + 2.0), Align2::LEFT_TOP, info, font(11.5), ink.gamma_multiply(0.8));
         }
 
@@ -1449,11 +1501,15 @@ impl App {
                 Some(Clip),
                 Some(Lock),
                 None,
+                Some(MakePart),
+                Some(MakeButton),
+                Some(Slice),
+                Some(MarkExport),
+                Some(ExportSelected),
+                None,
                 Some(Sai),
                 Some(Reload),
                 Some(Split),
-                None,
-                Some(ExportSelected),
                 None,
                 Some(Delete),
             ];
@@ -1521,6 +1577,11 @@ impl App {
         if self.thumbs.layers.len() > 400 {
             let tabs = &self.tabs;
             self.thumbs.layers.retain(|(uid, id), _| tabs.iter().any(|t| t.uid == *uid && t.doc.layer(*id).is_some()));
+        }
+        let tabs = &self.tabs;
+        self.thumbs.parts.retain(|(uid, id), _| tabs.iter().any(|t| t.uid == *uid && t.doc.is_part(*id)));
+        if self.thumbs.stretched.as_ref().is_some_and(|(uid, ..)| !tabs.iter().any(|t| t.uid == *uid)) {
+            self.thumbs.stretched = None;
         }
     }
 

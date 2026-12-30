@@ -55,7 +55,7 @@ pub fn practice(font: &str) -> Document {
     }
 
     let mut buttons = vec![];
-    for (i, s) in ["はじめる", "つづきから", "設定"].into_iter().enumerate() {
+    for (i, (s, file)) in [("はじめる", "btn_start"), ("つづきから", "btn_continue"), ("設定", "btn_settings")].into_iter().enumerate() {
         let y = 424.0 + i as f64 * 88.0;
         let mut b = shape(d, "ボタン", Rect, [100.0, y, 330.0, 70.0], grad(0x4f68e0, 0x232a86));
         if let Content::Shape(s) = &mut b.content {
@@ -68,7 +68,12 @@ pub fn practice(font: &str) -> Document {
             t.align = Align::Center;
         }
         t.effects.strokes = vec![Stroke { color: Color::hex(0x1b2057), width: 3.0, corner: Corner::Round }];
-        buttons.push(folder(d, s, vec![b, t], false));
+        let mut b = folder(d, "", vec![b, t], false);
+        if let Content::Folder(f) = &mut b.content {
+            f.part = Some(Part { states: Some(States::default()), ..Default::default() });
+        }
+        (b.blend, b.export) = (BlendMode::Normal, Some(file.into()));
+        buttons.push(b);
     }
     let mut star = shape(d, "星の飾り", Star, [1010.0, 400.0, 130.0, 130.0], grad(0xfff3a8, 0xffc53d));
     star.effects.glow = Some(Glow { color: Color::hex(0xffe27a), blur: 26.0 });

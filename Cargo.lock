@@ -1235,6 +1235,7 @@ dependencies = [
  "eframe",
  "egui_kittest",
  "gd-core",
+ "gd-export",
  "gd-io",
  "gd-render",
  "gd-text",

@@ -1,6 +1,6 @@
 //! ホームと、上に重ねて出す窓。
 
-use std::path::PathBuf;
+use std::{collections::HashMap, path::PathBuf};
 
 use eframe::egui::{self, Align2, Color32, ColorImage, Key, Rect, RichText, ScrollArea, Sense, Stroke as Pen, StrokeKind, TextureOptions, Ui, pos2, vec2};
 use gd_core::*;
@@ -85,6 +85,26 @@ pub struct ExportState {
     /// 書き出さない画面
     pub skip: Vec<Id>,
     pub custom: bool,
+    /// ゲームの素材を書き出すか、画面をまるごと書き出すか
+    pub game: bool,
+    /// 書き出さない素材
+    pub off: Vec<Id>,
+    /// 素材の見本。中身が空ならNone
+    pub pics: HashMap<Id, Option<Pic>>,
+}
+pub struct Pic {
+    pub tex: egui::TextureHandle,
+    pub size: [u32; 2],
+    pub nine: bool,
+}
+impl ExportState {
+    /// 素材の印が付いた物があれば、素材の方を開く。
+    pub fn new(a: &App) -> Self {
+        ExportState { game: a.tab().is_some_and(|t| !t.doc.marked().is_empty()), ..Default::default() }
+    }
+    pub fn game() -> Self {
+        ExportState { game: true, ..Default::default() }
+    }
 }
 
 #[derive(Default)]
@@ -420,9 +440,7 @@ impl App {
             .or_else(pictures_dir)
             .unwrap_or_default();
         let ext = if x.format == Format::Jpeg { "jpg" } else { "png" };
-        let clean = |s: &str| -> String {
-            s.chars().map(|c| if "\\/:*?\"<>|".contains(c) || c.is_control() { '_' } else { c }).collect::<String>().trim().trim_end_matches('.').to_owned()
-        };
+        let clean = |s: &str| gd_export::safe_name(s, "画像");
         let sources = gd_io::sources(&t.doc);
         let mut used: Vec<PathBuf> = vec![];
         // Windowsでは、大文字と小文字だけが違う名前は同じファイルになる
@@ -433,7 +451,6 @@ impl App {
             .filter(|s| !skip.contains(&s.id))
             .map(|s| {
                 let base = if t.doc.screens.len() == 1 { clean(&t.name) } else { clean(&format!("{}_{}", t.name, s.name)) };
-                let base = if base.is_empty() { "画像".into() } else { base };
                 let mut path = dir.join(format!("{base}.{ext}"));
                 let mut n = 1;
                 // 元の絵そのものを上書きしないよう、名前を変える
@@ -463,9 +480,13 @@ impl App {
         if self.tabs.is_empty() {
             return false;
         }
+        if e.game {
+            return self.game_dialog(ctx, e);
+        }
         let mut go = false;
         let close = dialog(ctx, "書き出し", vec2(620.0, 600.0), |ui| {
             foot(ui, |ui| {
+                App::export_kind(ui, e);
                 let list = self.outputs(&[]);
                 if list.len() > 1 {
                     ui.label(RichText::new("書き出す画面").font(bold(13.0)));
@@ -786,7 +807,7 @@ fn keys(ui: &mut Ui) {
     });
 }
 
-fn pictures_dir() -> Option<PathBuf> {
+pub fn pictures_dir() -> Option<PathBuf> {
     let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from)?;
     let p = home.join("Pictures");
     Some(if p.is_dir() { p } else { home })

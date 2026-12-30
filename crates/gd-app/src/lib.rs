@@ -5,7 +5,9 @@ pub mod commands;
 pub mod dialogs;
 mod icons;
 pub mod jobs;
+mod materials;
 mod panels;
+mod parts;
 mod sample;
 pub mod state;
 pub mod textedit;
@@ -36,12 +38,21 @@ pub const NAME: &str = "グラフィックソフト（仮）";
 pub enum Ask {
     Open,
     Place,
-    SaveAs { uid: u64 },
+    SaveAs {
+        uid: u64,
+    },
     ExportDir,
+    /// ゲームの素材を書き出す場所
+    GameDir,
     ExportSelected,
-    Sai { then: Option<PathBuf> },
+    Sai {
+        then: Option<PathBuf>,
+    },
     Inspect,
 }
+
+/// 練習の手順の数
+pub const STEPS: usize = 5;
 
 pub struct Toast {
     pub text: String,
@@ -90,7 +101,7 @@ pub struct App {
     rename: Option<(Id, String, bool)>,
     /// 前の描画の終わりに、キャンバスがキー操作を受け取る状態だったか
     keys_ready: bool,
-    pub practice: Option<(u64, [bool; 4])>,
+    pub practice: Option<(u64, [bool; STEPS])>,
     thumbs: Thumbs,
     previews: HashMap<PathBuf, Preview>,
     pub jobs: Jobs,
@@ -175,7 +186,7 @@ impl App {
     pub fn open_practice(&mut self) {
         let doc = sample::practice(self.fonts.default_family());
         let i = self.open_doc("練習", doc);
-        self.practice = Some((self.tabs[i].uid, [false; 4]));
+        self.practice = Some((self.tabs[i].uid, [false; STEPS]));
     }
 
     /// 閉じる前に、保存するかを聞く作品か。練習用の作品は聞かない。
@@ -264,6 +275,15 @@ impl App {
                 }
                 if let Some(p) = d.pick_folder() {
                     self.set.export.dir = Some(p);
+                }
+            }
+            Ask::GameDir => {
+                let d = d.set_title("素材を書き出す場所");
+                let now = self.game_dir();
+                // まだないフォルダは開けないので、1つ上から始める
+                let near = if now.is_dir() { Some(now) } else { now.parent().map(Path::to_owned) };
+                if let Some(p) = near.into_iter().fold(d, |d, n| d.set_directory(n)).pick_folder() {
+                    self.set_game_dir(p);
                 }
             }
             Ask::ExportSelected => {

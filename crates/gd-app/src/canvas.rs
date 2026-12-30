@@ -69,6 +69,16 @@ enum Kind {
     Screen {
         id: Option<Id>,
     },
+    MoveScreen {
+        id: Id,
+        box0: Rect,
+        others: Vec<Rect>,
+    },
+    /// 9スライスの線。左・上・右・下の順
+    Slice {
+        id: Id,
+        side: usize,
+    },
     Caret,
 }
 
@@ -77,7 +87,7 @@ const HANDLES: [(f64, f64); 8] = [(0.0, 0.0), (0.5, 0.0), (1.0, 0.0), (1.0, 0.5)
 /// 「画面いっぱい」とみなす割合
 const FULL: f64 = 0.98;
 
-fn lerp(q: &[Point; 4], u: f64, v: f64) -> Point {
+pub fn lerp(q: &[Point; 4], u: f64, v: f64) -> Point {
     let top = q[0].lerp(q[1], u);
     top.lerp(q[3].lerp(q[2], u), v)
 }
@@ -153,10 +163,12 @@ impl App {
             }
             t.tiles.end();
         }
+        self.dim_outside(ui, &q);
         self.overlay(ui, &q);
         self.typing_overlay(ui, &q, focused);
         self.context_menu(&res);
         self.task_bar(ui, rect);
+        self.trail(ui, rect);
         self.coach(ui, rect);
     }
 
@@ -244,11 +256,14 @@ impl App {
                     self.cancel_drag();
                 } else if self.tool != Tool::Select {
                     self.set_tool(Tool::Select);
+                } else if self.tabs[self.cur].inside.is_some() {
+                    self.tabs[self.cur].leave();
                 } else {
                     self.tabs[self.cur].select(vec![]);
                 }
                 return;
             }
+            Key::Enter if self.enabled(Cmd::EnterPart) => return self.run(Cmd::EnterPart, ctx),
             Key::Enter => return self.run(Cmd::EditText, ctx),
             _ => {}
         }
@@ -301,7 +316,7 @@ impl App {
                 if self.tool == Tool::Select {
                     self.finish_typing();
                     let t = &mut self.tabs[self.cur];
-                    match t.hit(d) {
+                    match t.hit(d).map(|i| t.unit(i)) {
                         Some(id) if !t.sel.contains(&id) && !t.doc.ancestors(id).iter().any(|a| t.sel.contains(a)) => t.select(vec![id]),
                         _ => {}
                     }
@@ -320,6 +335,10 @@ impl App {
             self.open_at(pos, d);
         }
         self.hover = (over && self.drag.is_none() && !space && matches!(self.tool, Tool::Select | Tool::Fill | Tool::Text)).then(|| self.tabs[self.cur].hit(d)).flatten();
+        // 押すと部品ごと選ばれることを、枠で先に見せる
+        if self.tool == Tool::Select && !(m.command && m.shift) {
+            self.hover = self.hover.map(|i| self.tabs[self.cur].unit(i));
+        }
         if over || self.drag.is_some() {
             ctx.set_cursor_icon(self.cursor(pos, d, space));
         }
@@ -387,9 +406,14 @@ impl App {
             Tool::Drop => self.pick_color(d),
             Tool::Screen => {
                 let t = &mut self.tabs[self.cur];
-                if let Some(s) = t.doc.screens.iter().rev().find(|s| s.rect().contains(d)).map(|s| s.id) {
+                let hit = t.doc.screens.iter().rev().find(|s| s.rect().contains(d)).map(|s| s.id);
+                if let Some(id) = label_at(t, pos).or(hit) {
+                    t.inside = None;
                     t.select(vec![]);
-                    t.screen = s;
+                    t.screen = id;
+                    let Some(box0) = t.doc.screen(id).map(Screen::rect) else { return };
+                    let others = t.doc.screens.iter().filter(|s| s.id != id).map(Screen::rect).collect();
+                    self.begin(pos, d, Kind::MoveScreen { id, box0, others });
                 } else {
                     self.begin(pos, d, Kind::Screen { id: None });
                 }
@@ -413,15 +437,26 @@ impl App {
             };
             return self.begin(pos, d, kind);
         }
+        if let Some((id, side)) = self.slice_at(pos) {
+            return self.begin(pos, d, Kind::Slice { id, side });
+        }
         let t = &mut self.tabs[self.cur];
         if let Some(s) = label_at(t, pos) {
+            t.inside = None;
             t.select(vec![]);
             t.screen = s;
             return;
         }
-        let Some(id) = t.hit(d) else {
+        let Some(id) = t.hit(d).map(|i| t.unit(i)) else {
             if !m.shift {
                 t.select(vec![]);
+                // 部品から離れた所を押したら、中の編集を終わる
+                if let Some(i) = t.inside
+                    && !t.bounds(i).is_some_and(|b| b.contains(d))
+                {
+                    t.leave();
+                    t.select(vec![]);
+                }
             }
             if let Some(s) = t.doc.screens.iter().rev().find(|s| s.rect().contains(d)) {
                 t.screen = s.id;
@@ -473,7 +508,7 @@ impl App {
             let mut leaves = vec![];
             fn collect(list: &[Layer], skip: &[Id], out: &mut Vec<Id>) {
                 for l in list.iter().filter(|l| l.visible && !skip.contains(&l.id)) {
-                    if l.is_folder() { collect(l.children(), skip, out) } else { out.push(l.id) }
+                    if l.is_folder() && l.part().is_none() { collect(l.children(), skip, out) } else { out.push(l.id) }
                 }
             }
             collect(&s.layers, &ids, &mut leaves);
@@ -527,6 +562,36 @@ impl App {
                 let v = Vec2::new(v.x.round(), v.y.round());
                 t.doc = self.drag_base.as_ref().unwrap_or(&g.before).clone();
                 ids.iter().for_each(|&i| t.doc.layer_mut(i).into_iter().for_each(|l| l.translate(v)));
+                if t.inside.is_none() {
+                    let base = self.drag_base.as_ref().unwrap_or(&g.before);
+                    cross_screens(&mut t.doc, base, ids, (*box0 + v).center());
+                }
+            }
+            Kind::MoveScreen { id, box0, others } => {
+                let mut v = d - g.start;
+                if m.shift {
+                    if v.x.abs() > v.y.abs() { v.y = 0.0 } else { v.x = 0.0 }
+                }
+                self.guides.clear();
+                if !ctrl {
+                    v = snap(v, box0, others, 7.0 * t.view.ppp / t.view.zoom, &mut self.guides);
+                }
+                if let Some(s) = t.doc.screen_mut(*id) {
+                    s.pos = [(box0.x0 + v.x).round() as i32, (box0.y0 + v.y).round() as i32];
+                }
+            }
+            Kind::Slice { id, side } => {
+                let (id, side) = (*id, *side);
+                let Some(b) = t.bounds(id) else { return };
+                let v = [d.x - b.x0, d.y - b.y0, b.x1 - d.x, b.y1 - d.y][side].round();
+                let Some(s) = t.doc.layer_mut(id).and_then(Layer::part_mut).and_then(|p| p.slice.as_mut()) else { return };
+                let (this, other, len) = match side {
+                    0 => (&mut s.left, s.right, b.width()),
+                    1 => (&mut s.top, s.bottom, b.height()),
+                    2 => (&mut s.right, s.left, b.width()),
+                    _ => (&mut s.bottom, s.top, b.height()),
+                };
+                *this = v.clamp(0.0, (len - other - 1.0).max(0.0));
             }
             Kind::Resize { ids, at, grab } => {
                 let (ids, at, to) = (ids.clone(), *at, d + *grab);
@@ -613,22 +678,20 @@ impl App {
             Kind::Turn { .. } => "回転",
             Kind::Shape { .. } => "図形を追加",
             Kind::Screen { .. } => "画面を追加",
+            Kind::MoveScreen { .. } => "画面を移動",
+            Kind::Slice { .. } => "伸ばす範囲を変更",
             _ => "",
         };
         match g.kind {
             Kind::Move { click: Some(id), .. } if !g.moved => t.select(vec![id]),
+            Kind::Move { .. } => {
+                if let Some(p) = t.sel.last().and_then(|&i| t.doc.place(i)) {
+                    t.screen = p.screen;
+                }
+            }
             Kind::Band { keep, else_select, area } => {
                 let Some(a) = area else { return };
-                let mut ids = vec![];
-                t.doc.screens.iter().for_each(|s| {
-                    s.layers.iter().for_each(|l| {
-                        l.visit(&mut |l| {
-                            if !l.is_folder() {
-                                ids.push(l.id)
-                            }
-                        })
-                    })
-                });
+                let mut ids = t.units();
                 ids.retain(|&i| {
                     let full = t.doc.place(i).and_then(|p| t.doc.screen(p.screen)).map_or(0.0, |s| s.width as f64 * FULL);
                     !t.is_locked(i) && !t.is_hidden(i) && t.bounds(i).is_some_and(|b| b.width() < full && b.x0 < a.x1 && b.x1 > a.x0 && b.y0 < a.y1 && b.y1 > a.y0)
@@ -706,7 +769,8 @@ impl App {
         }
         let Some(q) = t.quad(&ids) else { return vec![] };
         // 文字とまとまりは縦横の比を保つので、角だけを出す
-        let sides = t.one().is_some_and(|l| matches!(l.content, Content::Image { .. } | Content::Shape(_)));
+        // 伸ばせる部品は、辺を引くと角を保って伸びる
+        let sides = t.one().is_some_and(|l| matches!(l.content, Content::Image { .. } | Content::Shape(_)) || l.part().is_some_and(|p| p.slice.is_some()));
         let v = t.view;
         let at = |u, w| v.to_screen(lerp(&q, u, w));
         let mut out: Vec<_> = vec![];
@@ -720,7 +784,7 @@ impl App {
     fn cursor(&mut self, pos: Pos2, d: Point, space: bool) -> CursorIcon {
         match self.drag.as_ref().map(|g| &g.kind) {
             Some(Kind::Pan { .. } | Kind::Spin { .. } | Kind::Turn { .. }) => return CursorIcon::Grabbing,
-            Some(Kind::Move { .. }) => return CursorIcon::Move,
+            Some(Kind::Move { .. } | Kind::MoveScreen { .. }) => return CursorIcon::Move,
             Some(Kind::Caret) => return CursorIcon::Text,
             Some(_) => return CursorIcon::Crosshair,
             None => {}
@@ -744,8 +808,12 @@ impl App {
                     let a = angle(c.to_pos2(), *p).rem_euclid(180.0);
                     return [CursorIcon::ResizeHorizontal, CursorIcon::ResizeNwSe, CursorIcon::ResizeVertical, CursorIcon::ResizeNeSw][((a + 22.5) / 45.0) as usize % 4];
                 }
+                if let Some((_, side)) = self.slice_at(pos) {
+                    return if side % 2 == 0 { CursorIcon::ResizeColumn } else { CursorIcon::ResizeRow };
+                }
                 if self.hover.is_some() { CursorIcon::Move } else { CursorIcon::Default }
             }
+            Tool::Screen if self.tabs[self.cur].doc.screens.iter().any(|s| s.rect().contains(d)) => CursorIcon::Move,
             _ => CursorIcon::Crosshair,
         }
     }
@@ -757,7 +825,12 @@ impl App {
             return;
         }
         let t = &mut self.tabs[self.cur];
-        let Some(id) = t.hit(d) else { return };
+        let Some(leaf) = t.hit(d) else { return };
+        let mut id = t.unit(leaf);
+        if t.doc.is_part(id) {
+            t.enter(id);
+            id = t.unit(leaf);
+        }
         t.select(vec![id]);
         self.drag = None;
         // 絵の上では何もしない。うっかり2回押しただけで、sai2が開くと驚くため
@@ -776,6 +849,7 @@ impl App {
                         *f = Fill::Solid(color);
                     }
                 });
+                let id = t.unit(id);
                 t.select(vec![id]);
             }
             Some(_) => self.say("絵は塗りつぶせません。文字か図形、または画面の背景をクリックしてください".into()),
@@ -797,10 +871,15 @@ impl App {
 
     // ---- 文字を打つ
 
-    /// 今の色と書体で、新しい文字を置く。
-    fn new_text(&mut self, at: Point, text: String) {
+    /// 新しい文字の書体と太さ。
+    pub fn new_font(&self) -> (String, u16) {
         let family = self.set.font.clone().filter(|f| self.fonts.family(f).is_some()).unwrap_or_else(|| self.fonts.default_family().to_owned());
         let weight = self.fonts.family(&family).and_then(|f| f.weights.iter().copied().min_by_key(|w| w.abs_diff(700))).unwrap_or(400);
+        (family, weight)
+    }
+    /// 今の色と書体で、新しい文字を置く。
+    fn new_text(&mut self, at: Point, text: String) {
+        let (family, weight) = self.new_font();
         let color = self.color;
         let t = &mut self.tabs[self.cur];
         self.typing_before = Some(t.doc.clone());
@@ -998,6 +1077,10 @@ impl App {
                 }
             }
         }
+        if self.drag.as_ref().is_none_or(|g| matches!(g.kind, Kind::Slice { .. } | Kind::Resize { .. })) {
+            self.slice_overlay(q);
+        }
+        let v = self.tabs[self.cur].view;
         for [a, b] in &self.guides {
             q.line_segment([v.to_screen(*a), v.to_screen(*b)], Pen::new(1.3, Color32::from_rgb(255, 79, 163)));
         }
@@ -1037,6 +1120,26 @@ impl App {
                     None,
                     Some(Delete),
                 ]
+            } else if one.as_ref().is_some_and(|l| l.part().is_some()) {
+                &[
+                    Some(EnterPart),
+                    Some(MakeButton),
+                    Some(Slice),
+                    Some(MarkExport),
+                    Some(ExportSelected),
+                    None,
+                    Some(Duplicate),
+                    Some(Copy),
+                    Some(Paste),
+                    None,
+                    Some(Forward),
+                    Some(Backward),
+                    None,
+                    Some(Lock),
+                    Some(Ungroup),
+                    None,
+                    Some(Delete),
+                ]
             } else if one.as_ref().is_some_and(|l| self.source_of(l).is_some()) {
                 &[
                     Some(Sai),
@@ -1054,6 +1157,9 @@ impl App {
                     Some(Clip),
                     Some(Lock),
                     None,
+                    Some(MakePart),
+                    Some(MakeButton),
+                    Some(MarkExport),
                     Some(ExportSelected),
                     None,
                     Some(Delete),
@@ -1072,6 +1178,9 @@ impl App {
                     Some(Clip),
                     Some(Lock),
                     None,
+                    Some(MakePart),
+                    Some(MakeButton),
+                    Some(MarkExport),
                     Some(ExportSelected),
                     None,
                     Some(Delete),
@@ -1133,6 +1242,7 @@ impl App {
 
         let t = &self.tabs[self.cur];
         let one = t.one().cloned();
+        let full = t.doc.screen(t.screen).is_some_and(|s| own.width() as f64 >= s.width as f64 * FULL * t.view.zoom / t.view.ppp);
         let mut run = None;
         egui::Area::new(id).order(Order::Middle).fixed_pos(best).constrain(false).show(ui.ctx(), |ui| {
             egui::Frame::popup(ui.style()).inner_margin(4).corner_radius(8).show(ui, |ui| {
@@ -1146,6 +1256,7 @@ impl App {
                     };
                     match one.as_ref().map(|l| &l.content) {
                         None => {
+                            b(ui, Cmd::MakePart, "part", "部品にする", false);
                             b(ui, Cmd::Align(commands::Edge::Center), "ac", "左右の中央を揃える", false);
                             if t.sel.len() > 2 {
                                 b(ui, Cmd::Spread(own.width() > own.height()), "am", "等間隔に並べる", false);
@@ -1161,18 +1272,36 @@ impl App {
                         Some(Content::Shape(s)) => {
                             b(ui, Cmd::AddStroke, "shape", "縁取りを追加", true);
                             b(ui, Cmd::Gradient, "fill", if matches!(s.fill, Fill::Gradient { .. }) { "1色にする" } else { "グラデーション" }, false);
+                            b(ui, Cmd::MakeButton, "part", "文字を入れてボタンにする", false);
                         }
                         Some(Content::Image { .. }) => {
                             if self.enabled(Cmd::Sai) {
                                 b(ui, Cmd::Sai, "image", "sai2で開く", true);
                             }
                             b(ui, Cmd::AddStroke, "shape", "縁取りを追加", false);
-                            b(ui, Cmd::Tool(Tool::Text), "text", "文字を置く", false);
+                            if full {
+                                b(ui, Cmd::Tool(Tool::Text), "text", "文字を置く", false);
+                            } else {
+                                b(ui, Cmd::MakeButton, "part", "ボタンにする", false);
+                            }
+                        }
+                        Some(Content::Folder(Folder { part: Some(p), .. })) => {
+                            b(ui, Cmd::EnterPart, "edit", "中を編集", true);
+                            if p.states.is_none() {
+                                b(ui, Cmd::MakeButton, "states", "ボタンの状態を作る", false);
+                            }
+                            if p.slice.is_none() {
+                                b(ui, Cmd::Slice, "stretch", "伸ばせるようにする", false);
+                            }
+                            if one.as_ref().is_some_and(|l| l.export.is_none()) {
+                                b(ui, Cmd::MarkExport, "exp", "素材にする", false);
+                            }
                         }
                         Some(Content::Folder(f)) => {
                             if f.psd.is_some() {
                                 b(ui, Cmd::Sai, "image", "sai2で開く", true);
                             }
+                            b(ui, Cmd::MakePart, "part", "部品にする", false);
                             b(ui, Cmd::Ungroup, "folder", "まとまりを解除", false);
                         }
                     }
@@ -1192,14 +1321,15 @@ impl App {
 
     /// 練習の案内。
     fn coach(&mut self, ui: &Ui, area: SRect) {
-        const STEPS: [&str; 4] = [
+        const STEPS: [&str; crate::STEPS] = [
             "ロゴの文字をダブルクリックして、書き換えてみる（終わりはEsc）",
             "右の「スタイル」か、近くの「縁取りを追加」で飾ってみる",
             "選んだものをドラッグして、動かしてみる",
+            "下のボタンをクリックして、右の「押した時」を押してみる",
             "右上の「書き出し」を押してみる",
         ];
         let Some((uid, done)) = self.practice else { return };
-        if self.tabs[self.cur].uid != uid || self.dialog.is_some() {
+        if self.tabs[self.cur].uid != uid || self.dialog.is_some() || self.tabs[self.cur].inside.is_some() {
             return;
         }
         let Some(n) = done.iter().position(|d| !d) else { return };
@@ -1207,7 +1337,7 @@ impl App {
         egui::Area::new(WId::unique("coach")).order(Order::Middle).pivot(Align2::CENTER_TOP).fixed_pos(area.center_top() + vec2(0.0, 9.0)).show(ui.ctx(), |ui| {
             egui::Frame::popup(ui.style()).inner_margin(egui::Margin { left: 12, right: 4, top: 3, bottom: 3 }).corner_radius(8).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(format!("練習 {}/4", n + 1)).font(bold(13.0)).color(pal(ui).acc));
+                    ui.label(egui::RichText::new(format!("練習 {}/{}", n + 1, STEPS.len())).font(bold(13.0)).color(pal(ui).acc));
                     ui.label(STEPS[n]);
                     close = tip(sized_icon(ui, "close", false, Tip::new("練習を閉じる"), 26.0, 16.0), Tip::default()).clicked();
                 });
@@ -1269,6 +1399,22 @@ fn snap(v: Vec2, b: &Rect, others: &[Rect], limit: f64, guides: &mut Vec<[Point;
     v
 }
 
+/// 動かした物の真ん中がほかの画面に入ったら、その画面の物にする。重なる画面では、元の画面を優先する。
+fn cross_screens(doc: &mut Document, before: &Document, ids: &[Id], at: Point) {
+    let Some(from) = ids.first().and_then(|&i| before.place(i)).map(|p| p.screen) else { return };
+    if doc.screen(from).is_none_or(|s| s.rect().contains(at)) {
+        return;
+    }
+    let Some(to) = doc.screens.iter().rev().find(|s| s.rect().contains(at)).map(|s| (s.id, s.origin())) else { return };
+    for &i in ids {
+        let Some(o) = doc.place(i).and_then(|p| doc.screen(p.screen)).map(Screen::origin) else { continue };
+        if let Some(mut l) = doc.remove(i) {
+            l.translate(o - to.1);
+            doc.insert(Place { screen: to.0, parent: None, index: usize::MAX }, l);
+        }
+    }
+}
+
 /// つまみを`to`まで引いた時の大きさにする。向かい側の角は動かない。
 fn resize(t: &mut crate::state::Tab, ids: &[Id], at: (f64, f64), to: Point, shift: bool) {
     let anchor = (1.0 - at.0, 1.0 - at.1);
@@ -1314,8 +1460,24 @@ fn resize(t: &mut crate::state::Tab, ids: &[Id], at: (f64, f64), to: Point, shif
         t.doc.layer_mut(id).into_iter().for_each(|l| l.xf.pin(spot(&nb, anchor), fixed));
         return;
     }
-    // まとまりは、比を保って中身ごと変える
     let Some(b) = t.bounds_of(ids) else { return };
+    if let [id] = *ids
+        && (at.0 == 0.5 || at.1 == 0.5)
+        && let Some(s) = t.doc.layer(id).and_then(Layer::part).and_then(|p| p.slice)
+    {
+        // 角がつぶれない大きさで止める
+        let o = t.doc.place(id).and_then(|p| t.doc.screen(p.screen)).map_or(Vec2::ZERO, Screen::origin);
+        let (w, h) = ((s.left + s.right).max(4.0), (s.top + s.bottom).max(4.0));
+        let mut n = b;
+        match at {
+            (0.0, _) => n.x0 = to.x.round().min(b.x1 - w),
+            (1.0, _) => n.x1 = to.x.round().max(b.x0 + w),
+            (_, 0.0) => n.y0 = to.y.round().min(b.y1 - h),
+            _ => n.y1 = to.y.round().max(b.y0 + h),
+        }
+        return t.stretch(id, n - o);
+    }
+    // まとまりは、比を保って中身ごと変える
     let fixed = Point::new(b.x0 + b.width() * anchor.0, b.y0 + b.height() * anchor.1);
     let k = ((to.x - fixed.x) * (at.0 - anchor.0) / b.width().max(1e-6)).max((to.y - fixed.y) * (at.1 - anchor.1) / b.height().max(1e-6)).max(0.01);
     for &i in ids {

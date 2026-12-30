@@ -3,7 +3,7 @@
 use kurbo::{Point, Rect};
 use serde::{Deserialize, Serialize};
 
-use crate::{Adjust, Content, Document, Folder, Id, Layer};
+use crate::{Adjust, BlendMode, Content, Document, Folder, Id, Layer};
 
 /// ボタンの状態。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -191,7 +191,7 @@ impl Layer {
     /// 9スライスの角を保ったまま、外枠`from`を`to`の大きさにする。どちらも画面座標。
     /// 図形は輪郭から作り直すので、伸ばしてもぼやけない。文字は大きさを変えずに動かす。
     /// `bounds`は、レイヤーの画面座標での外枠を求める。
-    pub fn stretch(&mut self, from: Rect, to: Rect, bounds: &dyn Fn(&Layer) -> Option<Rect>) {
+    pub fn stretch(&mut self, from: Rect, to: Rect, bounds: &mut dyn FnMut(&Layer) -> Option<Rect>) {
         let Some(s) = self.part().and_then(|p| p.slice) else { return };
         let x = |v: f64| to.x0 + stretched(v - from.x0, s.left, s.right, from.width(), to.width());
         let y = |v: f64| to.y0 + stretched(v - from.y0, s.top, s.bottom, from.height(), to.height());
@@ -263,6 +263,14 @@ pub fn suggest_slice(l: &Layer, outer: Rect) -> Slice {
 }
 
 impl Document {
+    pub fn is_part(&self, id: Id) -> bool {
+        self.layer(id).is_some_and(|l| l.part().is_some())
+    }
+    /// この物が入っている、一番内側の部品。
+    pub fn part_around(&self, id: Id) -> Option<Id> {
+        self.ancestors(id).into_iter().rev().find(|&a| self.is_part(a))
+    }
+
     /// 選んだものを部品にする。フォルダを1つだけ選んでいれば、それがそのまま部品になる。
     pub fn make_part(&mut self, ids: &[Id]) -> Option<Id> {
         let ids = self.top_level(ids);
@@ -270,7 +278,12 @@ impl Document {
             [id] if self.layer(id)?.is_folder() => id,
             _ => self.group(&ids)?,
         };
-        if let Content::Folder(Folder { part, open, .. }) = &mut self.layer_mut(id)?.content {
+        let l = self.layer_mut(id)?;
+        // 部品は中だけで重ねてから置くので、「通過」にはならない
+        if l.blend == BlendMode::PassThrough {
+            l.blend = BlendMode::Normal;
+        }
+        if let Content::Folder(Folder { part, open, .. }) = &mut l.content {
             part.get_or_insert_default();
             *open = false;
         }
@@ -320,6 +333,12 @@ impl Document {
     }
     /// 印を付ける時の、最初のファイル名。
     pub fn suggest_export_name(&self, l: &Layer) -> String {
+        // 英数字の名前が付いていれば、それを使う。ゲームの側では、日本語のファイル名を扱えないことがある
+        let asset = if let Content::Image { asset, .. } = &l.content { self.assets.get(asset).map(|a| a.name.as_str()) } else { None };
+        let plain = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "_- ".contains(c));
+        if let Some(n) = [Some(l.name.as_str()), asset].into_iter().flatten().map(|n| n.rsplit_once('.').map_or(n, |n| n.0).trim()).find(|n| plain(n)) {
+            return self.keep_or_free_name(&n.replace(' ', "_"), &[]);
+        }
         let like = match (&l.content, l.part()) {
             (_, Some(p)) if p.states.is_some() => "btn",
             (_, Some(_)) => "part",

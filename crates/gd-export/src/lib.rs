@@ -75,7 +75,8 @@ pub fn safe_name(s: &str, or: &str) -> String {
     }
     // Windowsでは、機器の名前をファイル名にできない
     let head = s.split('.').next().unwrap_or(s).trim_end().to_ascii_uppercase();
-    let device = ["CON", "PRN", "AUX", "NUL"].contains(&&*head) || (head.len() == 4 && (head.starts_with("COM") || head.starts_with("LPT")) && head.ends_with(|c: char| ('1'..='9').contains(&c)));
+    let device = ["CON", "PRN", "AUX", "NUL"].contains(&&*head)
+        || (head.len() == 4 && (head.starts_with("COM") || head.starts_with("LPT")) && head.ends_with(|c: char| ('1'..='9').contains(&c)));
     if device { format!("_{s}") } else { s.to_owned() }
 }
 
