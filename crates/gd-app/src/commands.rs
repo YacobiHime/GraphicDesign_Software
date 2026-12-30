@@ -148,7 +148,7 @@ pub const COMMANDS: &[Info] = &[
     i(Cmd::Reload, "元の絵を読み直す", "", "更新 リロード PSD 反映"),
     i(Cmd::Split, "PSDのレイヤーを分ける", "", "ばらす 分解 展開 レイヤー"),
     i(Cmd::Export, "書き出し…", "Ctrl+Shift+E", "PNG JPEG 画像 出力 エクスポート 保存"),
-    i(Cmd::ExportSelected, "選んだものだけ書き出す…", "", "PNG 素材 切り出し アセット 透過"),
+    i(Cmd::ExportSelected, "選んだものだけ書き出す…", "", "PNG SVG PSD 素材 切り出し アセット 透過"),
     i(Cmd::MakePart, "部品にする", "", "スマートオブジェクト シンボル コンポーネント まとめる"),
     i(Cmd::MakeButton, "ボタンにする（4つの状態を作る）", "", "ホバー 重ねた時 押した時 使えない時 ゲーム UI hover press disabled"),
     i(Cmd::EnterPart, "部品の中を編集", "Enter", "開く スマートオブジェクト"),
@@ -304,6 +304,12 @@ pub struct Clipboard {
 
 /// 選んだ物だけの絵と、作業台での左上の位置。影などのはみ出しも含む。
 pub fn picture_of(tab: &Tab, ids: &[Id]) -> Option<(u32, u32, Vec<u8>, Point)> {
+    let (d, mut r, at) = only(tab, ids)?;
+    let s = r.scenes(&d).remove(0);
+    Some((s.width, s.height, s.flatten(), at))
+}
+/// `ids`だけが、ちょうど収まる大きさの作品。左上にあった点も返す。
+pub fn only(tab: &Tab, ids: &[Id]) -> Option<(Document, Renderer, Point)> {
     let ids = tab.doc.top_level(ids);
     let mut d = Document::new("", 1, 1, None);
     d.assets.clone_from(&tab.doc.assets);
@@ -328,8 +334,7 @@ pub fn picture_of(tab: &Tab, ids: &[Id]) -> Option<(u32, u32, Vec<u8>, Point)> {
     let s = &mut d.screens[0];
     (s.width, s.height) = (a.width().clamp(1.0, 16384.0) as u32, a.height().clamp(1.0, 16384.0) as u32);
     s.layers.iter_mut().for_each(|l| l.translate(-a.origin().to_vec2()));
-    let (w, h) = (s.width, s.height);
-    Some((w, h, r.scenes(&d).remove(0).flatten(), a.origin()))
+    Some((d, r, a.origin()))
 }
 
 impl App {

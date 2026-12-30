@@ -5,8 +5,11 @@
 //! - 素材の中にある別の素材は、抜いてから書き出す。`layout.json`の順に重ねると、元の画面に戻る
 
 mod atlas;
+mod bake;
 mod cut;
 mod layout;
+mod psd;
+mod svg;
 
 use std::{
     collections::BTreeMap,
@@ -16,11 +19,14 @@ use std::{
 
 use gd_core::{Document, Id, State};
 use gd_io::{Error, Result, write_png, write_whole};
+use gd_render::Scene;
 use gd_text::Fonts;
 use rayon::prelude::*;
 
 pub use cut::{Cut, Pixels, cut, render};
 pub use layout::{AtlasSpot, Image, LayoutFile, NineSlice, RubyInfo, ScreenInfo, TextInfo};
+pub use psd::psd;
+pub use svg::{Svg, svg};
 
 /// 書き出し方の設定。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -32,10 +38,56 @@ pub struct Options {
     /// 全部を1枚の画像に詰める
     pub atlas: bool,
     pub json: bool,
+    /// 拡大してもぼやけないSVGも付ける
+    pub svg: bool,
 }
 impl Default for Options {
     fn default() -> Self {
-        Options { scales: vec![1, 2], states: true, atlas: false, json: true }
+        Options { scales: vec![1, 2], states: true, atlas: false, json: true, svg: false }
+    }
+}
+
+/// 画面を1枚ずつ書き出す時の形式。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Format {
+    Png,
+    /// 透明な所は白になる
+    Jpeg,
+    /// レイヤーを分けたまま、sai2やPhotoshopへ渡す
+    Psd,
+    Svg,
+}
+impl Format {
+    pub const ALL: [Format; 4] = [Format::Png, Format::Jpeg, Format::Psd, Format::Svg];
+    pub fn extension(self) -> &'static str {
+        ["png", "jpg", "psd", "svg"][self as usize]
+    }
+    /// 拡張子で決める。知らない物はPNG。
+    pub fn of(path: &Path) -> Format {
+        match path.extension().unwrap_or_default().to_string_lossy().to_lowercase().as_str() {
+            "jpg" | "jpeg" => Format::Jpeg,
+            "psd" => Format::Psd,
+            "svg" => Format::Svg,
+            _ => Format::Png,
+        }
+    }
+    /// 大きさを変えて書き出せるか。
+    pub fn resizes(self) -> bool {
+        matches!(self, Format::Png | Format::Jpeg)
+    }
+}
+
+/// 画面1つを書き出す。`scene`は、その画面を重ねられる状態にした物。返すのは、使う人に伝えること。
+pub fn write_screen(doc: &Document, screen: usize, scene: &Scene, path: &Path, size: Option<(u32, u32)>, format: Format, fonts: &Arc<Fonts>) -> Result<Vec<String>> {
+    let picture = |f| gd_io::write_picture(path, scene.width, scene.height, scene.flatten(), size, f).map(|()| vec![]);
+    match format {
+        Format::Png => picture(gd_io::Format::Png),
+        Format::Jpeg => picture(gd_io::Format::Jpeg),
+        Format::Psd => write_whole(path, &psd(doc, screen, fonts)?).map(|()| vec![]),
+        Format::Svg => {
+            let s = svg(doc, screen, fonts)?;
+            write_whole(path, s.text.as_bytes()).map(|()| s.notes)
+        }
     }
 }
 
@@ -56,6 +108,14 @@ impl Item {
     }
     fn file(&self, s: State, scale: u32) -> String {
         format!("{}{}.png", self.stem(s), suffix(scale))
+    }
+    fn svg(&self, s: State) -> String {
+        format!("{}.svg", self.stem(s))
+    }
+    /// 書き出す全部のファイル。まとめた画像は除く
+    fn files(&self, opt: &Options) -> Vec<String> {
+        let png = |s| opt.scales.iter().filter(|_| !opt.atlas).map(move |&k| self.file(s, k));
+        self.states.iter().flat_map(|&s| png(s).chain(opt.svg.then(|| self.svg(s)))).collect()
     }
 }
 
@@ -92,7 +152,8 @@ pub fn items(doc: &Document, dir: &Path, opt: &Options, sources: &[PathBuf]) -> 
             let states = if opt.states && l.part().is_some_and(|p| p.states.is_some()) { State::ALL.to_vec() } else { vec![State::Normal] };
             let mut it = Item { id: l.id, screen, name: base.clone(), states };
             for n in 2.. {
-                let files: Vec<String> = it.states.iter().flat_map(|&s| opt.scales.iter().map(move |&k| (s, k))).map(|(s, k)| low(&dir.join(it.file(s, k)))).collect();
+                // まとめ方を切り替えても名前が変わらないよう、いつも画像を分けた時の名前で比べる
+                let files: Vec<String> = it.files(&Options { atlas: false, ..opt.clone() }).iter().map(|f| low(&dir.join(f))).collect();
                 if files.iter().all(|f| !used.contains(f)) {
                     used.extend(files);
                     break;
@@ -112,13 +173,10 @@ fn atlas_file(doc_name: &str, page: usize, scale: u32) -> String {
 
 /// 書き出すファイルの名前。まとめる時は、2枚目以降が増えることがある。
 pub fn files(items: &[Item], doc_name: &str, opt: &Options) -> Vec<String> {
-    let mut v: Vec<String> = if items.is_empty() {
-        vec![]
-    } else if opt.atlas {
-        opt.scales.iter().map(|&k| atlas_file(doc_name, 0, k)).collect()
-    } else {
-        items.iter().flat_map(|i| i.states.iter().flat_map(move |&s| opt.scales.iter().map(move |&k| i.file(s, k)))).collect()
-    };
+    let mut v: Vec<String> = items.iter().flat_map(|i| i.files(opt)).collect();
+    if opt.atlas && !items.is_empty() {
+        v.splice(0..0, opt.scales.iter().map(|&k| atlas_file(doc_name, 0, k)));
+    }
     if opt.json && !items.is_empty() {
         v.push("layout.json".into());
     }
@@ -132,6 +190,8 @@ pub struct Done {
     pub images: usize,
     /// 中身が空で、書き出さなかった素材
     pub empty: Vec<String>,
+    /// SVGでは表せなかったこと
+    pub notes: Vec<String>,
 }
 
 /// 素材を描いて、`dir`に書き出す。
@@ -173,9 +233,29 @@ pub fn write(doc: &Document, doc_name: &str, items: &[Item], dir: &Path, opt: &O
         names.par_iter().try_for_each(|(f, p)| write_png(&dir.join(f), p.width, p.height, &p.pixels))?;
         images = names.len();
     }
+    let mut notes: Vec<String> = vec![];
+    if opt.svg {
+        let list: Vec<(&Item, &Cut, State)> = ready.iter().flat_map(|(i, c)| i.states.iter().map(move |&s| (*i, c, s))).collect();
+        let done: Vec<Vec<String>> = list
+            .par_iter()
+            .map(|(i, c, s)| {
+                let v = svg::draw(doc, &[c.shown(*s)], c.rect, None, fonts)?;
+                write_whole(&dir.join(i.svg(*s)), v.text.as_bytes()).map(|()| v.notes)
+            })
+            .collect::<Result<_>>()?;
+        images += done.len();
+        for n in done.into_iter().flatten() {
+            if !notes.contains(&n) {
+                notes.push(n);
+            }
+        }
+        for (o, (i, _, s)) in out.images.iter_mut().zip(&list) {
+            o.files.insert("svg".into(), i.svg(*s));
+        }
+    }
     // 画像が全部そろってから、最後に書く
     if opt.json {
         write_whole(&dir.join("layout.json"), out.to_json().as_bytes())?;
     }
-    Ok(Done { images, empty })
+    Ok(Done { images, empty, notes })
 }

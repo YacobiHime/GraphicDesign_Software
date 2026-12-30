@@ -18,7 +18,8 @@ use gd_core::{
     kurbo::{Point, Vec2},
     *,
 };
-use gd_io::{EXTENSION, Error, Format, Loaded, Picture, PsdFile, Refresh, Saver, Watcher};
+use gd_export::Format;
+use gd_io::{EXTENSION, Error, Loaded, Picture, PsdFile, Refresh, Saver, Watcher};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -50,6 +51,8 @@ pub enum Msg {
         result: Done<usize>,
         /// 中身が空で、書き出さなかった素材
         empty: Vec<String>,
+        /// ほかに伝えること
+        notes: Vec<String>,
     },
     Changed(PathBuf),
     Reread {
@@ -233,6 +236,8 @@ fn small(scene: &gd_render::Scene) -> (u32, u32, Vec<u8>) {
 /// 書き出す1枚。
 pub struct Output {
     pub path: PathBuf,
+    /// 何番目の画面か
+    pub screen: usize,
     pub scene: gd_render::Scene,
     pub size: (u32, u32),
 }
@@ -306,10 +311,11 @@ impl App {
                     self.dialog = Some(Dialog::Message { title: "保存できませんでした".into(), text: e.0 });
                 }
             },
-            Msg::Exported { dir, result, empty } => match result {
+            Msg::Exported { dir, result, empty, notes } => match result {
                 Ok(n) => {
                     let rest = if empty.is_empty() { String::new() } else { format!("（中身が空の「{}」は除きました）", empty.join("」「")) };
-                    self.say(format!("{}枚を書き出しました{rest}：{}", n, dir.display()));
+                    let notes: String = notes.iter().map(|n| format!("。{n}")).collect();
+                    self.say(format!("{}枚を書き出しました{rest}：{}{notes}", n, dir.display()));
                     self.toast.iter_mut().for_each(|t| t.folder = Some(dir.clone()));
                 }
                 Err(e) => self.dialog = Some(Dialog::Message { title: "書き出せませんでした".into(), text: e.0 }),
@@ -667,29 +673,37 @@ impl App {
 
     pub fn export(&mut self, list: Vec<Output>, format: Format) {
         let Some(dir) = list.first().and_then(|o| o.path.parent()).map(Path::to_owned) else { return };
+        let Some(doc) = self.tab().map(|t| t.doc.clone()) else { return };
+        let fonts = self.fonts.clone();
         self.say("書き出しています…".into());
         self.jobs.spawn(move || {
-            let go = || {
+            let mut notes = vec![];
+            let mut go = || {
                 fs::create_dir_all(&dir).map_err(|e| Error(format!("フォルダ「{}」を使えませんでした。{e}", dir.display())))?;
                 for o in &list {
-                    gd_io::write_picture(&o.path, o.scene.width, o.scene.height, o.scene.flatten(), Some(o.size), format)?;
+                    for n in gd_export::write_screen(&doc, o.screen, &o.scene, &o.path, Some(o.size), format, &fonts)? {
+                        if !notes.contains(&n) {
+                            notes.push(n);
+                        }
+                    }
                 }
                 Ok(list.len())
             };
             let result = go();
-            Msg::Exported { dir, result, empty: vec![] }
+            Msg::Exported { dir, result, empty: vec![], notes }
         });
     }
     pub fn export_selected(&mut self, path: PathBuf) {
         let Some(t) = self.tab() else { return };
-        let Some((w, h, px, _)) = crate::commands::picture_of(t, &t.sel) else { return };
+        let Some((doc, mut r, _)) = crate::commands::only(t, &t.sel) else { return };
         let path = if path.extension().is_some() { path } else { path.with_extension("png") };
-        let jpeg = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg"));
         let dir = path.parent().unwrap_or(Path::new("")).to_owned();
-        self.jobs.spawn(move || Msg::Exported {
-            dir,
-            result: gd_io::write_picture(&path, w, h, px, None, if jpeg { Format::Jpeg } else { Format::Png }).map(|()| 1),
-            empty: vec![],
+        let fonts = self.fonts.clone();
+        self.jobs.spawn(move || {
+            let scene = r.scenes(&doc).remove(0);
+            let done = gd_export::write_screen(&doc, 0, &scene, &path, None, Format::of(&path), &fonts);
+            let notes = done.as_ref().cloned().unwrap_or_default();
+            Msg::Exported { dir, result: done.map(|_| 1), empty: vec![], notes }
         });
     }
 

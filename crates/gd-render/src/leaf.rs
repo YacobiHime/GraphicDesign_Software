@@ -461,6 +461,16 @@ impl Tone {
         ];
         Tone { hue, brightness: a.brightness as f32, contrast: a.contrast as f32, saturation: a.saturation as f32, steps: None }
     }
+    /// `apply`のうち、掛け算と足し算で表せる部分。`色 = 行列 * 元の色 + 足す値`
+    pub fn matrix(&self) -> ([[f32; 3]; 3], f32) {
+        let k = self.brightness * self.contrast;
+        let m = self.hue.map(|h| std::array::from_fn(|j| ((1.0 - self.saturation) * LUMA[j] + self.saturation * h[j]) * k));
+        (m, 0.5 - 0.5 * self.contrast)
+    }
+    /// 行列の後に通す、赤・緑・青の明るさの変え方。0〜1を等分した高さ。
+    pub fn steps(&self) -> Option<&[Vec<f32>; 3]> {
+        self.steps.as_deref()
+    }
     pub fn apply(&self, v: [f32; 3]) -> [f32; 3] {
         let g = LUMA[0] * v[0] + LUMA[1] * v[1] + LUMA[2] * v[2];
         std::array::from_fn(|i| {

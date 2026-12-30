@@ -33,6 +33,20 @@ pub struct Cut {
     pub texts: Vec<(Id, Rect)>,
     /// `images[倍率の順][状態の順]`
     pub images: Vec<Vec<Pixels>>,
+    /// 書き出す時の姿にした素材
+    layer: Layer,
+}
+
+impl Cut {
+    /// 状態`s`の時の姿。
+    pub(crate) fn shown(&self, s: State) -> Layer {
+        with_state(&self.layer, s)
+    }
+}
+fn with_state(l: &Layer, s: State) -> Layer {
+    let mut l = l.clone();
+    l.part_mut().into_iter().for_each(|p| p.state = s);
+    l
 }
 
 /// 書き出す時の姿にする。中にある別の素材は抜き、中の部品は通常の状態に戻す。
@@ -78,7 +92,7 @@ fn union(a: [i32; 4], b: [i32; 4]) -> [i32; 4] {
 }
 
 /// 透明でない画素が収まる範囲
-fn trim(px: &[u8], [x0, y0, x1, y1]: [i32; 4]) -> Option<[i32; 4]> {
+pub(crate) fn trim(px: &[u8], [x0, y0, x1, y1]: [i32; 4]) -> Option<[i32; 4]> {
     let w = (x1 - x0) as usize;
     let mut out: Option<[i32; 4]> = None;
     for (y, row) in px.chunks_exact(w * 4).enumerate().take((y1 - y0) as usize) {
@@ -120,9 +134,7 @@ pub fn cut(doc: &Document, item: &Item, scales: &[u32], fonts: &Arc<Fonts>) -> O
         item.states
             .iter()
             .map(|&s| {
-                let mut l = l.clone();
-                l.part_mut().into_iter().for_each(|p| p.state = s);
-                work.screens[0].layers = vec![l];
+                work.screens[0].layers = vec![with_state(l, s)];
                 r.scenes(&work).remove(0)
             })
             .collect()
@@ -179,7 +191,7 @@ pub fn cut(doc: &Document, item: &Item, scales: &[u32], fonts: &Arc<Fonts>) -> O
             (w as i64 <= LIMIT && h as i64 <= LIMIT).then(|| list.iter().map(|s| Pixels { width: w, height: h, pixels: s.cut(q) }).collect())
         })
         .collect::<Option<Vec<_>>>()?;
-    Some(Cut { rect, nine, texts, images })
+    Some(Cut { rect, nine, texts, images, layer: l })
 }
 
 /// 画面に出す1倍の見本。`states`の最初の状態を描く。大きさは、全部の状態を書き出した時と同じになる。

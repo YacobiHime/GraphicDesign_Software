@@ -58,7 +58,8 @@ impl App {
         self.jobs.spawn(move || {
             let done = gd_export::write(&doc, &name, &items, &dir, &opt, &fonts);
             let empty = done.as_ref().map(|d| d.empty.clone()).unwrap_or_default();
-            Msg::Exported { dir, result: done.map(|d| d.images), empty }
+            let notes = done.as_ref().map(|d| d.notes.clone()).unwrap_or_default();
+            Msg::Exported { dir, result: done.map(|d| d.images), empty, notes }
         });
     }
 
@@ -221,12 +222,15 @@ impl App {
             // 詰めた画像は、位置が書いてないと使えない
             g.json |= g.atlas;
         }
+        if check(ui, "SVGも付ける", g.svg) {
+            g.svg = !g.svg;
+        }
         ui.add_enabled_ui(!g.atlas, |ui| {
             if check(ui, "layout.jsonを付ける", g.json) {
                 g.json = !g.json;
             }
         });
-        note(ui, "素材の位置・大きさ・伸ばせる範囲を、ゲームで読めるように書いたファイルです。");
+        note(ui, "SVGは、拡大してもぼやけない形式です。layout.jsonは、素材の位置・大きさ・伸ばせる範囲を、ゲームで読めるように書いたファイルです。");
         ui.add_space(6.0);
         ui.label(RichText::new("保存先").font(bold(13.0)));
         let dir = self.game_dir();
@@ -239,14 +243,14 @@ impl App {
         ui.add_space(12.0);
         let list = self.game_items(&e.off);
         let files = gd_export::files(&list, &self.tabs[self.cur].name, &self.set.game);
-        let n = files.iter().filter(|f| f.ends_with(".png")).count();
+        let n = files.iter().filter(|f| f.ends_with(".png") || f.ends_with(".svg")).count();
         let over = files.iter().any(|f| dir.join(f).exists());
         if over {
             ui.label(RichText::new("前に書き出したファイルを上書きします").small().color(WARN));
         }
         let mut go = false;
         ui.add_enabled_ui(n > 0, |ui| {
-            let text = if self.set.game.atlas { "1枚にまとめて書き出す".to_owned() } else { format!("{n}枚を書き出す") };
+            let text = if self.set.game.atlas && !self.set.game.svg { "1枚にまとめて書き出す".to_owned() } else { format!("{n}枚を書き出す") };
             go = primary(ui, &text).clicked();
         });
         go

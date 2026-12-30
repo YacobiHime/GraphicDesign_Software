@@ -18,6 +18,7 @@ gd-pen = { path = "crates/gd-pen" }
 ag-psd = "0.3"
 eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "wayland", "wgpu", "x11"] }
 egui_kittest = { version = "0.38.1", features = ["eframe", "wgpu"] }
+base64 = "0.23"
 etagere = "0.3"
 fontdb = "0.24"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp"] }
@@ -26,6 +27,7 @@ kurbo = { version = "0.13", features = ["serde"] }
 notify = "9"
 raw-window-handle = "0.6"
 rayon = "1.12"
+resvg = { version = "0.51", default-features = false, features = ["raster-images"] }
 rfd = "0.18"
 rustybuzz = "0.20"
 serde = { version = "1", features = ["derive", "rc"] }

@@ -11,7 +11,7 @@ use gd_core::{
     kurbo::{Affine, BezPath, Point, Rect},
     *,
 };
-use gd_io::Format;
+use gd_export::Format;
 use gd_render::{Raster, Renderer, Scene};
 use gd_text::Fonts;
 use serde::{Deserialize, Serialize};

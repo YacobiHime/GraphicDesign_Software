@@ -4,7 +4,7 @@ use std::{collections::HashMap, path::PathBuf};
 
 use eframe::egui::{self, Align2, Color32, ColorImage, Key, Rect, RichText, ScrollArea, Sense, Stroke as Pen, StrokeKind, TextureOptions, Ui, pos2, vec2};
 use gd_core::*;
-use gd_io::Format;
+use gd_export::Format;
 
 use crate::{
     App, Ask, Preview,
@@ -441,7 +441,7 @@ impl App {
             .or_else(|| gd_io::sources(&t.doc).first().and_then(|p| p.parent()).map(PathBuf::from))
             .or_else(pictures_dir)
             .unwrap_or_default();
-        let ext = if x.format == Format::Jpeg { "jpg" } else { "png" };
+        let ext = x.format.extension();
         let clean = |s: &str| gd_export::safe_name(s, "画像");
         let sources = gd_io::sources(&t.doc);
         let mut used: Vec<PathBuf> = vec![];
@@ -462,7 +462,7 @@ impl App {
                     n += 1;
                 }
                 used.push(path.clone());
-                let k = x.long_side.map_or(1.0, |v| v as f64 / s.width.max(s.height) as f64);
+                let k = x.long_side.filter(|_| x.format.resizes()).map_or(1.0, |v| v as f64 / s.width.max(s.height) as f64);
                 let size = |v: u32| ((v as f64 * k).round() as u32).clamp(1, 16384);
                 (s.id, path, (size(s.width), size(s.height)))
             })
@@ -474,7 +474,8 @@ impl App {
         let format = self.set.export.format;
         let t = &mut self.tabs[self.cur];
         t.refresh();
-        let list = list.into_iter().filter_map(|(id, path, size)| Some(Output { path, scene: t.scene(id)?.clone(), size })).collect();
+        let at = |id: Id| t.doc.screens.iter().position(|s| s.id == id);
+        let list = list.into_iter().filter_map(|(id, path, size)| Some(Output { path, screen: at(id)?, scene: t.scene(id)?.clone(), size })).collect();
         self.export(list, format);
     }
 
@@ -517,21 +518,26 @@ impl App {
                 egui::Grid::new("export").num_columns(2).spacing([14.0, 9.0]).show(ui, |ui| {
                     ui.label("形式");
                     ui.vertical(|ui| {
-                        if seg(ui, &[("PNG", ""), ("JPEG", "")], (x.format == Format::Jpeg) as usize, None).is_some() {
-                            x.format = if x.format == Format::Png { Format::Jpeg } else { Format::Png };
+                        if let Some(n) = seg(ui, &[("PNG", ""), ("JPEG", ""), ("PSD", ""), ("SVG", "")], x.format as usize, None) {
+                            x.format = Format::ALL[n];
                         }
                         note(
                             ui,
-                            if x.format == Format::Png {
-                                "きれいなまま残ります。透明も使えます。ゲームの素材はこちら。"
-                            } else {
-                                "ファイルが小さくなります。透明な所は白になります。"
+                            match x.format {
+                                Format::Png => "きれいなまま残ります。透明も使えます。ゲームの素材はこちら。",
+                                Format::Jpeg => "ファイルが小さくなります。透明な所は白になります。",
+                                Format::Psd => "レイヤーを分けたまま、sai2やPhotoshopで開けます。文字と図形は、絵に変わります。",
+                                Format::Svg => "拡大してもぼやけません。Illustratorやホームページで使えます。文字と図形は線のまま、絵は画像のまま入ります。",
                             },
                         );
                     });
                     ui.end_row();
                     ui.label("大きさ");
-                    ui.horizontal(|ui| {
+                    ui.add_enabled_ui(x.format.resizes(), |ui| ui.horizontal(|ui| {
+                        if !x.format.resizes() {
+                            ui.label("元のまま");
+                            return;
+                        }
                         let sizes = [None, Some(2048), Some(1200)];
                         let now = if e.custom { 3 } else { sizes.iter().position(|s| *s == x.long_side).unwrap_or(3) };
                         if let Some(n) = seg(ui, &[("元のまま", ""), ("長い辺 2048", ""), ("長い辺 1200", ""), ("自由", "")], now, None) {
@@ -547,7 +553,7 @@ impl App {
                         {
                             x.long_side = Some(v.clamp(1.0, 16384.0) as u32);
                         }
-                    });
+                    }));
                     ui.end_row();
                     ui.label("保存先");
                     ui.horizontal(|ui| {

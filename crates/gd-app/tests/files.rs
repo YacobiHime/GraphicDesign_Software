@@ -155,7 +155,7 @@ fn export_writes_pictures_and_never_over_the_source() {
     assert_eq!(fs::read(&src).unwrap(), before);
     assert_eq!(gd_io::open_picture(&out).unwrap().width, 200);
     s.app().set.export.long_side = Some(100);
-    s.app().set.export.format = gd_io::Format::Jpeg;
+    s.app().set.export.format = gd_export::Format::Jpeg;
     s.app().export_now(&[]);
     let out = dir.path().join("絵.jpg");
     s.wait("書き出し", |_| out.exists());
@@ -173,6 +173,50 @@ fn export_writes_pictures_and_never_over_the_source() {
     let p = gd_io::open_picture(&out).unwrap();
     assert!(p.width > 30 && p.width < 60, "{}", p.width);
     assert_eq!(p.pixels[3], 0);
+    // 拡張子で形式を選べる
+    for n in ["部品.svg", "部品.psd"] {
+        let out = dir.path().join(n);
+        s.app().export_selected(out.clone());
+        s.wait("書き出し", |_| out.exists());
+    }
+    assert!(fs::read_to_string(dir.path().join("部品.svg")).unwrap().contains("<path"));
+    assert_eq!(gd_io::open_psd(&dir.path().join("部品.psd")).unwrap().layers.len(), 1);
+}
+
+/// PSDとSVGは大きさを変えず、レイヤーを分けたまま書き出す。元のPSDは上書きしない。
+#[test]
+fn export_hands_layers_to_other_software() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("絵.png");
+    gd_io::write_png(&src, 200, 100, &[10, 20, 30, 255].repeat(20000)).unwrap();
+    let mut s = start(None);
+    s.app().read_files(vec![src], How::Open);
+    s.wait("読み込み", |a| !a.tabs.is_empty());
+    s.tab().edit("x", None, |d| d.screens[0].layers.push(shape(900, 20.0, 20.0, 30.0, 30.0, 0xff0000)));
+    s.app().set.export.long_side = Some(50);
+    s.run(Cmd::Export);
+    s.press("PSD");
+    assert_eq!(s.app().set.export.format, gd_export::Format::Psd);
+    s.press("1枚を書き出す");
+    let out = dir.path().join("絵.psd");
+    s.wait("書き出し", |_| out.exists());
+    let before = fs::read(&out).unwrap();
+    let p = gd_io::open_psd(&out).unwrap();
+    assert_eq!((p.width, p.height, p.layers.len()), (200, 100, 2));
+
+    // そのPSDを開いて作った作品からは、別の名前になる
+    s.app().read_files(vec![out.clone()], How::Open);
+    s.wait("読み込み", |a| a.tabs.len() == 2);
+    s.app().export_now(&[]);
+    let next = dir.path().join("絵_書き出し.psd");
+    s.wait("書き出し", |_| next.exists());
+    assert_eq!(fs::read(&out).unwrap(), before);
+
+    s.app().set.export.format = gd_export::Format::Svg;
+    s.app().export_now(&[]);
+    let out = dir.path().join("絵.svg");
+    s.wait("書き出し", |_| out.exists());
+    assert!(fs::read_to_string(out).unwrap().contains(r#"width="200" height="100""#));
 }
 
 #[test]

@@ -372,3 +372,47 @@ fn ruby_is_told_to_the_game() {
     assert_eq!(t.ruby, [gd_export::RubyInfo { start: 1, length: 2, text: "はじ".into() }]);
     assert!(l.images.iter().filter(|i| i.name != "btn_settings").all(|i| i.texts.is_empty()));
 }
+
+/// 素材に付けるSVGは、同じ素材のPNGと同じ大きさ・同じ見た目になる。
+#[test]
+fn vector_materials_match_the_pictures() {
+    let (d, _) = title();
+    let dir = tempfile::tempdir().unwrap();
+    for atlas in [false, true] {
+        let dir = dir.path().join(if atlas { "atlas" } else { "each" });
+        let opt = Options { scales: vec![1], svg: true, atlas, ..Default::default() };
+        let list = items(&d, &dir, &opt, &[]);
+        let done = write(&d, "タイトル", &list, &dir, &opt, &fonts()).unwrap();
+        assert_eq!((done.images, done.notes.len()), (if atlas { 13 } else { 24 }, 0));
+        for f in files(&list, "タイトル", &opt) {
+            assert!(dir.join(&f).exists(), "{f}がない");
+        }
+        let l = read(&dir);
+        let shown: Vec<&Image> = l.images.iter().filter(|i| i.files.contains_key("svg")).collect();
+        assert_eq!(shown.len(), 12);
+        if atlas {
+            continue;
+        }
+        for i in shown {
+            let text = std::fs::read_to_string(dir.join(&i.files["svg"])).unwrap();
+            let t = resvg::usvg::Tree::from_str(&text, &Default::default(), &Default::default()).unwrap();
+            let p = open(&dir.join(&i.files["1x"]));
+            assert_eq!((t.size().width() as usize, t.size().height() as usize), (p.w, p.h), "{}", i.files["svg"]);
+            let mut m = resvg::tiny_skia::Pixmap::new(p.w as u32, p.h as u32).unwrap();
+            resvg::render(&t, Default::default(), &mut m.as_mut());
+            let on = |c: u8, a: u8| (c as i32 * a as i32 + 255 * (255 - a as i32)) / 255;
+            let sum: i64 = m
+                .pixels()
+                .iter()
+                .zip(p.px.chunks_exact(4))
+                .map(|(a, b)| {
+                    let a = a.demultiply();
+                    [(a.red(), b[0]), (a.green(), b[1]), (a.blue(), b[2])].map(|(x, y)| (on(x, a.alpha()) - on(y, b[3])).abs()).into_iter().max().unwrap() as i64
+                })
+                .sum();
+            let mean = sum as f64 / (p.w * p.h) as f64;
+            // 描く部品が違うので、輪郭のにじみ方だけは少し違う
+            assert!(mean < 1.5, "{} 平均{mean:.3}", i.files["svg"]);
+        }
+    }
+}
