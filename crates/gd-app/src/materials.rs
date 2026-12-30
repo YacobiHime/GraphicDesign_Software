@@ -126,7 +126,7 @@ impl App {
             if !e.pics.contains_key(&id) {
                 if budget > 0 {
                     budget -= 1;
-                    let pic = gd_export::render(&t.doc, id, State::Normal, &self.fonts).map(|(p, n)| {
+                    let pic = gd_export::render(&t.doc, id, &it.states, &self.fonts).map(|(p, n)| {
                         let r = gd_render::Raster::new(p.width, p.height, p.pixels);
                         let k = ui.ctx().pixels_per_point();
                         let (w, h) = ((78.0 * k) as u32, (46.0 * k) as u32);
@@ -186,7 +186,7 @@ impl App {
         }
     }
 
-    fn game_options(&mut self, ui: &mut Ui, e: &ExportState) -> bool {
+    fn game_options(&mut self, ui: &mut Ui, e: &mut ExportState) -> bool {
         ui.label(RichText::new("倍率").font(bold(13.0)));
         let g = &mut self.set.game;
         for (k, name) in [(1, "1倍"), (2, "2倍（@2x）"), (3, "3倍（@3x）")] {
@@ -206,6 +206,8 @@ impl App {
         ui.label(RichText::new("まとめ方").font(bold(13.0)));
         if check(ui, "ボタンの状態ごとに分ける", g.states) {
             g.states = !g.states;
+            // 押した時に沈む分だけ、大きさが変わる
+            e.pics.clear();
         }
         if check(ui, "1枚の画像に詰める（アトラス）", g.atlas) {
             g.atlas = !g.atlas;

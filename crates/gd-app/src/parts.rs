@@ -390,8 +390,12 @@ impl App {
         // 動かしている間は、前の見本のままにする
         let busy = self.drag.is_some() && self.thumbs.stretched.as_ref().is_some_and(|(uid, old, _)| *uid == t.uid && old.id == l.id && old.part() == l.part());
         if !fresh && !busy {
-            let state = l.part().map_or(State::Normal, |p| p.state);
-            let made = gd_export::render(&t.doc, l.id, state, &self.fonts).and_then(|(p, n)| Some((p, n?)));
+            let mut states = vec![State::Normal];
+            if let Some(p) = l.part().filter(|p| p.states.is_some()) {
+                states = State::ALL.to_vec();
+                states.sort_by_key(|s| *s != p.state);
+            }
+            let made = gd_export::render(&t.doc, l.id, &states, &self.fonts).and_then(|(p, n)| Some((p, n?)));
             let Some((p, n)) = made else {
                 self.thumbs.stretched = None;
                 return note(ui, "（見本を作れません。大きすぎるか、中身が空です）");

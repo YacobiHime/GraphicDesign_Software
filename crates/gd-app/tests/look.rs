@@ -149,6 +149,10 @@ fn pictures_of_game_parts() {
     s.run(Cmd::ExportGame);
     s.steps(10);
     s.shot(&d, "g5-export");
+    // 実際に書き出した物も、一緒に見られるように置く
+    s.app().set_game_dir(d.join("ui"));
+    s.app().export_game(&[]);
+    s.wait("書き出し", |_| d.join("ui/layout.json").exists());
     s.app().set.dark = false;
     s.shot(&d, "g6-export-light");
     s.app().set.dark = true;

@@ -33,7 +33,10 @@
 ```mermaid
 flowchart TD
   app[gd-app<br>画面・道具・キー] --> render[gd-render<br>合成と描画]
-  app --> io[gd-io<br>保存・PSD・監視・書き出し]
+  app --> export[gd-export<br>ゲームの素材の書き出し]
+  export --> render
+  export --> io
+  app --> io[gd-io<br>保存・PSD・監視・画像]
   app --> text
   render --> text[gd-text<br>文字の配置と輪郭]
   render --> core[gd-core<br>作品のデータ・操作・元に戻す]
@@ -41,7 +44,7 @@ flowchart TD
   io --> core
 ```
 
-ゲーム向けの書き出し（`gd-export`）はP2、筆圧（`gd-pen`）はP3で足します。
+筆圧（`gd-pen`）はP3で足します。
 
 - `gd-core`は、画面にもWindowsにも依存しません。UIを替えても使え、自動テストもしやすくなります。
 - 画面表示と書き出しは、どちらも`gd-render`を通します。見た目と書き出し結果がずれるのを防ぐためです。
@@ -68,9 +71,19 @@ enum Content {
     Shape(Shape),
     Folder(Folder),               // 整理用。PSDを分けて置いた時も使う
 }
+
+struct Folder { children: Vec<Layer>, part: Option<Part> }
+
+/// 1つの物として扱うフォルダ。中だけで重ねてから、下の絵に置く
+struct Part {
+    state: State,                 // 今見ている状態
+    states: Option<States>,       // 重ねた時・押した時・使えない時の、色合い・不透明度・ずれ
+    slice: Option<Slice>,         // 伸ばさない範囲
+    no_text: bool,                // 素材に文字を入れない
+}
 ```
 
-P2で部品（ボタンの4つの状態と9スライス）、P3で加筆とマスクを足します。
+`Layer`には、素材として書き出す時のファイル名（`export`）もあります。状態は見た目の差だけを持つので、ボタンの文字や形を直すと4つの状態がまとめて変わります。P3で加筆とマスクを足します。
 
 **色**: 8bitのsRGBで持ち、値はそのまま合成します。光の量に直してから混ぜる方式は使いません。sai2やPhotoshopの標準の見え方に合わせるためです。
 
@@ -140,29 +153,49 @@ P2で部品（ボタンの4つの状態と9スライス）、P3で加筆とマ�
 
 ## 3.5 書き出し
 
-`layout.json`の例です。試作の書き出し画面にも、同じ形で表示されます。
+素材ごとの画像と、並べ方を書いた`layout.json`を作ります。練習用の作品の「はじめる」を書き出した例です。
 
 ```json
 {
   "version": 1,
-  "document": "月夜の魔法使い_UI",
+  "document": "練習",
+  "screens": [{ "name": "タイトル画面", "size": [1280, 720] }],
   "images": [
     {
-      "name": "btn_settings",
+      "name": "btn_start",
       "state": "normal",
-      "files": { "1x": "btn_settings_normal.png", "2x": "btn_settings_normal@2x.png" },
-      "size": [374, 110],
+      "files": { "1x": "btn_start_normal.png", "2x": "btn_start_normal@2x.png" },
+      "size": [354, 97],
       "screen": "タイトル画面",
-      "position": [79, 601],
-      "nineSlice": { "left": 69, "top": 51, "right": 69, "bottom": 63 }
+      "position": [88, 418],
+      "visible": true,
+      "nineSlice": { "left": 61, "top": 42, "right": 61, "bottom": 53 },
+      "texts": [
+        {
+          "text": "はじめる", "font": "BIZ UDPGothic", "weight": 700, "size": 36.0, "color": "#ffffff",
+          "align": "center", "vertical": false, "rect": [193.9, 437.0, 142.2, 43.2]
+        }
+      ]
     }
   ]
 }
 ```
 
-- 座標は1倍の画素数で、原点は画面の左上です。`size`には縁取りと影を含みます。
-- `state`は`normal`、`hover`、`press`、`off`の4つです。
-- SVGでは、文字を輪郭に変えます。絵や影など、SVGで同じ見た目にできないものは画像として埋め込みます。
+| 項目 | 意味 |
+|---|---|
+| `position`、`size` | 画面の左上を原点にした場所と大きさ。1倍の画素数。縁取りと影を含む |
+| `state` | `normal`、`hover`、`press`、`off`。同じ素材なら、どの状態も大きさと場所が同じ |
+| `nineSlice` | 伸ばさない端の幅。1倍の画素数なので、2倍の画像では2倍する |
+| `texts` | 画像に入れなかった文字。`rect`は画面での[左, 上, 幅, 高さ] |
+| `visible` | 作品で隠してあれば`false`。後から出す窓などに使う |
+| `parent` | ほかの素材の中にあれば、その名前。親の画像からは抜いてある |
+| `atlas` | 1枚にまとめた時に、`files`の代わりに入る。`{ "1x": { "file": …, "rect": [左, 上, 幅, 高さ] } }` |
+
+- `images`は奥から順に並びます。順に重ねると、元の画面に戻ります。
+- 合成モード（乗算など）は画像に入りません。書き出しの一覧で知らせます。
+- 2倍と3倍は、できた絵を引き伸ばさず、文字と図形を大きく描き直します。置いた絵は、元の画素より細かくはなりません。
+- 書き出したファイルだけを読んで画面を組み立て直し、作品と同じ見た目になることを、自動の検査で確かめています。
+- SVGはP4です。
 
 ## 3.6 難しい所と対策
 
@@ -173,4 +206,5 @@ P2で部品（ボタンの4つの状態と9スライス）、P3で加筆とマ�
 | 縦書き・ルビ | 出来合いの部品には、縦組みもルビも見当たらない | 縦書きは自前で並べて実装した（縦用の字形、2桁の数字の横並び、英字の横倒し）。ルビはP3 |
 | 合成の見た目 | sai2・Photoshopと計算が少し違うと色がずれる | 標準はPSD内の完成画像を使う。分けて置く時は差を調べて知らせる |
 | 縁取りの角 | とがった字で角が突き出る | 丸い角を標準にし、選べるようにする |
+| 並列の計算 | 計算を待つ間に引き受けた別の仕事が、同じ計算の完成を待つと、全体が固まる | 共有する物を作る間は鍵を持たない。でたらめな順番の操作を続ける検査でも確かめる |
 | 画面が出ない | グラフィックドライバーが古いと、起動に失敗することがある | Direct3D 12、Vulkan、OpenGLの順に試して起動し直す。全部駄目なら理由を表示する |

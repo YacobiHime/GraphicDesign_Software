@@ -182,12 +182,8 @@ pub fn cut(doc: &Document, item: &Item, scales: &[u32], fonts: &Arc<Fonts>) -> O
     Some(Cut { rect, nine, texts, images })
 }
 
-/// 画面に出す見本。1倍・今の状態だけ。
-pub fn render(doc: &Document, id: Id, state: State, fonts: &Arc<Fonts>) -> Option<(Pixels, Option<NineSlice>)> {
-    let mut states = vec![State::Normal];
-    if state != State::Normal && doc.layer(id)?.part().is_some_and(|p| p.states.is_some()) {
-        states.push(state);
-    }
-    let mut c = cut(doc, &Item { id, screen: 0, name: String::new(), states }, &[1], fonts)?;
-    Some((c.images.remove(0).pop()?, c.nine))
+/// 画面に出す1倍の見本。`states`の最初の状態を描く。大きさは、全部の状態を書き出した時と同じになる。
+pub fn render(doc: &Document, id: Id, states: &[State], fonts: &Arc<Fonts>) -> Option<(Pixels, Option<NineSlice>)> {
+    let c = cut(doc, &Item { id, screen: 0, name: String::new(), states: states.to_vec() }, &[1], fonts)?;
+    Some((c.images.into_iter().next()?.into_iter().next()?, c.nine))
 }

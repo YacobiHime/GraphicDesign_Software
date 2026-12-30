@@ -189,6 +189,16 @@ fn materials_are_written_for_the_game() {
     s.app().set_game_dir(dir.path().join("ui"));
     s.run(Cmd::Export);
     s.wait("見本", |a| matches!(&a.dialog, Some(gd_app::Dialog::Export(e)) if e.game && e.pics.len() == 2));
+    // 一覧の大きさは、書き出される画像と同じ
+    let shown = |s: &mut Window| match &s.app().dialog {
+        Some(gd_app::Dialog::Export(e)) => e.pics[&id].as_ref().unwrap().size,
+        _ => panic!("書き出しの窓がない"),
+    };
+    assert_eq!(shown(&mut s), [200, 64]);
+    s.press("ボタンの状態ごとに分ける");
+    s.wait("見本", |a| matches!(&a.dialog, Some(gd_app::Dialog::Export(e)) if e.pics.len() == 2));
+    assert_eq!(shown(&mut s), [200, 60]);
+    s.press("ボタンの状態ごとに分ける");
     s.press("10枚を書き出す");
     let json = dir.path().join("ui/layout.json");
     s.wait("書き出し", |_| json.exists());
