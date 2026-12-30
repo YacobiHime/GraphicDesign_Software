@@ -1,0 +1,282 @@
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, mpsc},
+    time::{Duration, Instant},
+};
+
+use ag_psd::psd as raw;
+use gd_core::*;
+use gd_io::*;
+use gd_render::Renderer;
+use gd_text::Fonts;
+
+fn fonts() -> Arc<Fonts> {
+    Arc::new(Fonts::from_files(&[concat!(env!("CARGO_MANIFEST_DIR"), "/../gd-text/tests/fonts/BIZUDPGothic-subset.ttf")]))
+}
+fn fill(w: u32, h: u32, c: [u8; 4]) -> Vec<u8> {
+    c.repeat((w * h) as usize)
+}
+fn pixels(w: u32, h: u32, c: [u8; 4]) -> raw::PixelData {
+    raw::PixelData { width: w, height: h, data: fill(w, h, c), ..Default::default() }
+}
+
+fn layer(name: &str, x: i32, y: i32, w: u32, h: u32, c: [u8; 4]) -> raw::Layer {
+    let mut l = raw::Layer { left: Some(x as f64), top: Some(y as f64), ..Default::default() };
+    (l.right, l.bottom) = (Some((x + w as i32) as f64), Some((y + h as i32) as f64));
+    l.additional_info.name = Some(name.into());
+    l.image_data = Some(pixels(w, h, c));
+    l
+}
+fn folder(name: &str, children: Vec<raw::Layer>) -> raw::Layer {
+    let mut l = raw::Layer { children: Some(children), opened: Some(true), blend_mode: Some(raw::BlendMode::PassThrough), ..Default::default() };
+    l.additional_info.name = Some(name.into());
+    l
+}
+fn write(path: &Path, children: Vec<raw::Layer>, merged: raw::PixelData) {
+    let p = raw::Psd { width: merged.width as f64, height: merged.height as f64, children: Some(children), image_data: Some(merged), ..Default::default() };
+    std::fs::write(path, ag_psd::write_psd(&p, &raw::WriteOptions::default())).unwrap();
+}
+
+fn names(l: &[Layer]) -> Vec<String> {
+    l.iter().flat_map(|l| std::iter::once(l.name.clone()).chain(names(l.children()).into_iter().map(|n| format!("  {n}")))).collect()
+}
+
+#[test]
+fn psd_layers_come_in_with_their_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("絵.psd");
+    let mut glow = layer("発光", 10, 0, 10, 20, [100, 100, 100, 255]);
+    glow.blend_mode = Some(raw::BlendMode::LinearDodge);
+    glow.additional_info.fill_opacity = Some(0.5);
+    glow.additional_info.transparency_shapes_layer = Some(false);
+    let mut masked = layer("半分", 0, 10, 20, 10, [255, 0, 0, 255]);
+    masked.additional_info.mask = Some(raw::LayerMaskData {
+        left: Some(0.0),
+        top: Some(10.0),
+        right: Some(5.0),
+        bottom: Some(20.0),
+        default_color: Some(0.0),
+        image_data: Some(pixels(5, 10, [255; 4])),
+        ..Default::default()
+    });
+    let mut hidden = layer("下描き", 0, 0, 20, 20, [0, 0, 0, 255]);
+    hidden.hidden = Some(true);
+    let mut clip = layer("影", 0, 0, 20, 20, [128, 128, 128, 255]);
+    (clip.clipping, clip.blend_mode, clip.opacity) = (Some(true), Some(raw::BlendMode::Multiply), Some(0.5));
+    let kids = vec![layer("肌", 0, 0, 20, 20, [200, 100, 0, 255]), clip, glow, masked, hidden];
+
+    // 完成画像は、同じ計算を手で書いたもの
+    let mut merged = pixels(20, 20, [150, 75, 0, 255]);
+    for (i, p) in merged.data.chunks_exact_mut(4).enumerate() {
+        let (x, y) = (i % 20, i / 20);
+        if x >= 10 {
+            p.copy_from_slice(&[200, 125, 50, 255]);
+        }
+        if x < 5 && y >= 10 {
+            p.copy_from_slice(&[255, 0, 0, 255]);
+        }
+    }
+    write(&path, vec![folder("キャラ", kids)], merged);
+
+    let f = open_psd(&path).unwrap();
+    assert_eq!((f.width, f.height, f.layer_count()), (20, 20, 6));
+    assert!(f.notes.is_empty(), "{:?}", f.notes);
+    let Kind::Folder { children, .. } = &f.layers[0].kind else { panic!("フォルダのはず") };
+    let look = |n: &str| children.iter().find(|l| l.name == n).unwrap();
+    // sai2は不透明度を「塗り」に書く。PSDの中では0〜255の整数になっている
+    assert_eq!((look("発光").blend, look("発光").fill, look("発光").ps_alpha), (BlendMode::LinearDodge, 1.0, false));
+    assert!((look("発光").opacity - 0.5).abs() < 0.01);
+    assert!((look("影").opacity - 0.5).abs() < 0.01 && look("影").clip);
+    assert_eq!((look("影").key.as_str(), look("下描き").visible), ("キャラ/影", false));
+
+    let c = f.check(&fonts()).unwrap();
+    assert!(c.looks_same() && c.mean < 0.8, "完成画像と違う: {c:?}");
+
+    // 1枚の絵としては、完成画像がそのまま出る
+    let p = open_picture(&path).unwrap();
+    assert_eq!((p.width, &p.pixels[..4]), (20, &[150, 75, 0, 255][..]));
+}
+
+#[test]
+fn same_names_are_told_apart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.psd");
+    let l = |x| layer("レイヤー1", x, 0, 2, 2, [x as u8, 0, 0, 255]);
+    write(&path, vec![l(0), l(2), folder("f", vec![l(4)])], pixels(8, 2, [0, 0, 0, 255]));
+    let f = open_psd(&path).unwrap();
+    assert_eq!((f.layers[0].key.as_str(), f.layers[1].key.as_str()), ("レイヤー1", "レイヤー1#2"));
+}
+
+#[test]
+fn broken_files_give_a_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let put = |n: &str, b: &[u8]| {
+        let p = dir.path().join(n);
+        std::fs::write(&p, b).unwrap();
+        p
+    };
+    let good = dir.path().join("good.psd");
+    write(&good, vec![layer("a", 0, 0, 40, 40, [1, 2, 3, 255])], pixels(40, 40, [1, 2, 3, 255]));
+    let bytes = std::fs::read(&good).unwrap();
+    // どこで切れていても、止まらずに戻ってくること
+    for n in (0..bytes.len()).step_by(bytes.len() / 40 + 1).skip(1) {
+        let _ = open_psd(&put("cut.psd", &bytes[..n]));
+    }
+    assert!(open_psd(&put("x.psd", b"8BPS broken")).is_err());
+    assert!(open_picture(&put("x.png", b"not a picture")).err().unwrap().0.contains("x.png"));
+    assert!(open_picture(&put("x.sai2", b"SAI")).err().unwrap().0.contains("PSD"));
+    assert!(open_picture(&dir.path().join("none.png")).err().unwrap().0.contains("見つかりません"));
+    assert!(load(&put("x.gda", b"zip?")).err().unwrap().0.contains("x.gda"));
+}
+
+#[test]
+fn updating_keeps_what_the_user_added() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.psd");
+    let red = [255, 0, 0, 255];
+    write(&path, vec![layer("背景", 0, 0, 20, 20, red), folder("キャラ", vec![layer("体", 0, 0, 10, 10, red), layer("髪", 0, 0, 5, 5, red)]), layer("手前", 0, 0, 5, 5, red)], pixels(20, 20, red));
+    let mut doc = Document::new("画面", 100, 100, None);
+    let f = open_psd(&path).unwrap().to_folder(&mut doc, &path);
+    let root = f.id;
+    doc.screens[0].layers.push(f);
+    let find = |doc: &Document, name: &str| {
+        let mut id = None;
+        doc.layer(root).unwrap().visit(&mut |l| if l.name == name { id = Some(l.id) });
+        id
+    };
+    let body = find(&doc, "体").unwrap();
+    // 体を動かして影を付け、体の上と、背景の上に文字などを挟む
+    let l = doc.layer_mut(body).unwrap();
+    l.xf.x = 30.0;
+    l.effects.glow = Some(Glow { color: Color::WHITE, blur: 4.0 });
+    for (name, under) in [("文字A", "体"), ("文字B", "体"), ("枠", "背景")] {
+        let id = doc.new_id();
+        let mut n = Layer::new(id, Content::Shape(Shape { kind: ShapeKind::Rect, w: 5.0, h: 5.0, radius: 0.0, fill: Fill::Solid(Color::WHITE) }));
+        n.name = name.into();
+        let to = find(&doc, under).unwrap();
+        doc.screens[0].layers.push(n);
+        doc.move_layer(id, to, MoveTo::Above);
+    }
+    assert_eq!(names(doc.layer(root).unwrap().children()), ["背景", "枠", "キャラ", "  体", "  文字B", "  文字A", "  髪", "手前"]);
+
+    // sai2で、体を塗り直し、髪を消し、帽子を足し、手前を隠した
+    let green = [0, 255, 0, 255];
+    let mut front = layer("手前", 0, 0, 5, 5, red);
+    front.hidden = Some(true);
+    write(&path, vec![layer("背景", 0, 0, 20, 20, red), folder("キャラ", vec![layer("体", 2, 2, 12, 12, green), layer("帽子", 0, 0, 5, 5, green)]), front], pixels(20, 20, red));
+    let r = Refresh::layers(&mut doc, &path, &open_psd(&path).unwrap());
+    assert_eq!((r.updated, r.added, r.removed), (1, vec!["帽子".to_string()], vec!["髪".to_string()]));
+    assert_eq!(names(doc.layer(root).unwrap().children()), ["背景", "枠", "キャラ", "  体", "  文字B", "  文字A", "  帽子", "手前"]);
+    let l = doc.layer(body).expect("体は同じレイヤーのまま");
+    assert_eq!((l.xf.x, l.effects.glow.is_some()), (30.0, true));
+    let Content::Image { asset } = l.content else { panic!() };
+    assert_eq!((doc.assets[&asset].origin, doc.assets[&asset].width, doc.assets[&asset].pixels[1]), ([2, 2], 12, 255));
+    assert!(!doc.layer(find(&doc, "手前").unwrap()).unwrap().visible);
+}
+
+fn sample(dir: &Path) -> (Document, PathBuf) {
+    let art = dir.join("絵.png");
+    write_png(&art, 3, 2, &fill(3, 2, [9, 8, 7, 128])).unwrap();
+    let p = open_picture(&art).unwrap();
+    let mut doc = Document::new("画面1", 64, 48, Some(Color::hex(0x112233)));
+    let a = doc.new_id();
+    let source = Some(Source { path: art.clone(), layer: None });
+    doc.assets.insert(a, Arc::new(Asset { name: "絵".into(), width: p.width, height: p.height, origin: [0, 0], source, pixels: p.pixels }));
+    let id = doc.new_id();
+    doc.screens[0].layers.push(Layer::new(id, Content::Image { asset: a }));
+    let id = doc.new_id();
+    let mut t = Layer::new(
+        id,
+        Content::Text(Text {
+            text: "月夜の\n魔法".into(),
+            font: "BIZ UDPGothic".into(),
+            weight: 400,
+            size: 12.0,
+            fill: Fill::Solid(Color::WHITE),
+            align: Align::Start,
+            vertical: true,
+            line_height: 1.2,
+            spacing: 0.0,
+        }),
+    );
+    t.effects = (STYLES[2].effects)(0.2);
+    doc.screens[0].layers.push(t);
+    (doc, art)
+}
+
+#[test]
+fn a_saved_work_opens_the_same() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut doc, art) = sample(dir.path());
+    // 使っていない絵は、保存に入れない
+    let extra = doc.new_id();
+    doc.assets.insert(extra, Arc::new(Asset { name: "余り".into(), width: 1, height: 1, origin: [0, 0], source: None, pixels: Arc::new(vec![0; 4]) }));
+    let path = dir.path().join("作品.gda");
+    let saver = Saver::default();
+    saver.save(&doc, &path, Some((1, 1, &[1, 2, 3, 255]))).unwrap();
+    saver.save(&doc, &path, None).unwrap();
+    let got = load(&path).unwrap();
+    assert!(got.missing.is_empty());
+    assert_eq!(got.document.assets.len(), 1);
+    assert_eq!(got.document.screens, doc.screens);
+    let r = |d: &Document| Renderer::new(fonts()).scenes(d).remove(0).flatten();
+    assert_eq!(r(&got.document), r(&doc), "開き直しても同じ見た目");
+    assert!(std::fs::read_dir(dir.path()).unwrap().all(|f| !f.unwrap().file_name().to_string_lossy().ends_with(".tmp")));
+
+    // フォルダごと移しても、元の絵とのつながりが切れない
+    let to = tempfile::tempdir().unwrap();
+    for f in ["作品.gda", "絵.png"] {
+        std::fs::rename(dir.path().join(f), to.path().join(f)).unwrap();
+    }
+    let got = load(&to.path().join("作品.gda")).unwrap();
+    assert!(got.missing.is_empty());
+    let a = got.document.assets.values().next().unwrap();
+    assert_eq!(a.source.as_ref().unwrap().path.canonicalize().unwrap(), to.path().join("絵.png").canonicalize().unwrap());
+    // 元の絵がなくなっても、作品は開ける
+    std::fs::remove_file(to.path().join("絵.png")).unwrap();
+    assert_eq!(load(&to.path().join("作品.gda")).unwrap().missing, [art]);
+}
+
+#[test]
+fn a_failed_save_leaves_the_old_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (doc, _) = sample(dir.path());
+    let err = Saver::default().save(&doc, &dir.path().join("ない/作品.gda"), None).unwrap_err();
+    assert!(err.0.contains("作品.gda"), "{err}");
+}
+
+#[test]
+fn works_from_a_newer_version_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.gda");
+    let mut z = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+    z.start_file("document.json", zip::write::SimpleFileOptions::default()).unwrap();
+    std::io::Write::write_all(&mut z, br#"{"version": 99, "document": {}}"#).unwrap();
+    z.finish().unwrap();
+    assert!(load(&path).err().unwrap().0.contains("更新"));
+}
+
+#[test]
+fn saving_over_a_picture_is_noticed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut doc, art) = sample(dir.path());
+    let (tx, rx) = mpsc::channel();
+    let mut w = Watcher::new(move |p| drop(tx.send(p)));
+    w.set(sources(&doc));
+    let wait = |what: &str| {
+        let end = Instant::now() + Duration::from_secs(10);
+        assert_eq!(rx.recv_timeout(end - Instant::now()).unwrap_or_else(|_| panic!("{what}に気づかない")), art);
+        while rx.recv_timeout(Duration::from_millis(300)).is_ok() {}
+    };
+    std::fs::write(&art, png(5, 5, &fill(5, 5, [1, 2, 3, 255]), true).unwrap()).unwrap();
+    wait("直接の上書き");
+    let r = Refresh::picture(&mut doc, &art, &open_picture(&art).unwrap());
+    assert_eq!((r.updated, doc.assets.values().next().unwrap().width), (1, 5));
+    assert_eq!(Refresh::picture(&mut doc, &art, &open_picture(&art).unwrap()).updated, 0, "同じ内容なら何もしない");
+    // 別名で書いてから置き換える保存
+    write_png(&art, 6, 6, &fill(6, 6, [1, 2, 3, 255])).unwrap();
+    wait("置き換え");
+    w.set(vec![]);
+    std::fs::write(&art, b"x").unwrap();
+    assert!(rx.recv_timeout(Duration::from_millis(400)).is_err(), "見張りをやめたら知らせない");
+}

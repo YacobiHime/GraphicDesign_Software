@@ -1,6 +1,21 @@
 [package]
 name = "gd-io"
+description = "絵とPSDの読み込み、作品の保存、書き出し、上書き保存の監視"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+
+[dependencies]
+ag-psd.workspace = true
+gd-core.workspace = true
+gd-render.workspace = true
+gd-text.workspace = true
+image.workspace = true
+notify.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
