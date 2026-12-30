@@ -454,10 +454,23 @@ pub struct Settings {
     pub font: Option<String>,
     pub export: ExportSettings,
     pub backup_minutes: u32,
+    /// 窓を最大化して使っているか。次に開く時も同じにする
+    pub maximized: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
-        Settings { dark: true, labels: true, layers_left: false, pro: false, sai: None, recent: vec![], font: None, export: ExportSettings::default(), backup_minutes: 3 }
+        Settings {
+            dark: true,
+            labels: true,
+            layers_left: false,
+            pro: false,
+            sai: None,
+            recent: vec![],
+            font: None,
+            export: ExportSettings::default(),
+            backup_minutes: 3,
+            maximized: true,
+        }
     }
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

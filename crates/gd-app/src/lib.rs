@@ -364,6 +364,10 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         self.show(ui);
         let ctx = ui.ctx().clone();
+        // しまっている間は、最大化かどうかが分からない
+        if let (Some(m), Some(false)) = ctx.input(|i| (i.viewport().maximized, i.viewport().minimized)) {
+            self.set.maximized = m;
+        }
         if self.set != self.saved_set {
             if self.set.dark != self.saved_set.dark {
                 theme::apply(&ctx, self.set.dark);

@@ -226,3 +226,22 @@ fn unsupported_files_are_explained() {
     let Some(Dialog::Message { text, .. }) = &s.app().dialog else { panic!() };
     assert!(text.contains("PSD"));
 }
+
+#[test]
+fn the_window_opens_as_it_was_left() {
+    use eframe::egui::ViewportId;
+    use gd_app::state::Settings;
+    let dir = tempfile::tempdir().unwrap();
+    assert!(Settings::load(dir.path()).maximized);
+    let mut s = start(Some(dir.path()));
+    let mut look = |maximized, minimized| {
+        let v = s.h.input_mut().viewports.entry(ViewportId::ROOT).or_default();
+        (v.maximized, v.minimized) = (Some(maximized), Some(minimized));
+        s.steps(2);
+        Settings::load(dir.path()).maximized
+    };
+    assert!(!look(false, false));
+    assert!(look(true, false));
+    // しまっている間の知らせでは変えない
+    assert!(look(false, true));
+}

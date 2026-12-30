@@ -57,8 +57,14 @@ fn main() {
     let files: Vec<PathBuf> = env::args_os().skip(1).map(PathBuf::from).filter(|p| p.exists()).map(|p| std::path::absolute(&p).unwrap_or(p)).collect();
     // 書体を調べるのは時間がかかるので、窓の準備と並べて進める
     let fonts = thread::spawn(|| Arc::new(gd_text::Fonts::system()));
+    let maximized = dir.as_deref().map(gd_app::state::Settings::load).unwrap_or_default().maximized;
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title(gd_app::NAME).with_inner_size([1360.0, 860.0]).with_min_inner_size([900.0, 560.0]).with_drag_and_drop(true),
+        viewport: egui::ViewportBuilder::default()
+            .with_title(gd_app::NAME)
+            .with_inner_size([1200.0, 700.0])
+            .with_min_inner_size([900.0, 560.0])
+            .with_maximized(maximized)
+            .with_drag_and_drop(true),
         ..Default::default()
     };
     let result = eframe::run_native(
