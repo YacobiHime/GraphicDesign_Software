@@ -23,7 +23,7 @@ const fn solid(v: u32) -> Fill {
     Fill::Solid(Color::hex(v))
 }
 const fn grad(a: u32, b: u32) -> Fill {
-    Fill::Gradient { a: Color::hex(a), b: Color::hex(b), angle: 0.0 }
+    Fill::Gradient { a: Color::hex(a), b: Color::hex(b), angle: 0.0, mid: Stops::NONE, round: false }
 }
 
 pub fn practice(font: &str) -> Document {

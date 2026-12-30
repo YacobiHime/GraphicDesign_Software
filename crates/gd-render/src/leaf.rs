@@ -11,6 +11,7 @@ use rayon::prelude::*;
 
 use crate::{
     effects,
+    paint::Painter,
     raster::{Pyramid, Raster},
     soften::soften,
     warp::{meet, reach, warp},
@@ -91,7 +92,7 @@ fn body(j: &Job) -> Option<Drawn> {
     let lines = |path: &BezPath, local: Rect, fill: &Fill| {
         let none = Effects::default();
         let fx = if j.veil.is_none() { fx } else { &none };
-        vector(path, local, fill, fx, tone.as_ref(), m).map(|(r, at)| (r, at, None))
+        vector(path, local, fill, j.asset.zip(j.source.as_deref()), fx, tone.as_ref(), m).map(|(r, at)| (r, at, None))
     };
     let (drawn, vector) = match j.content {
         Content::Image { nine, .. } => {
@@ -200,7 +201,7 @@ fn pixel_box(ink: Rect, fx: &Effects) -> Option<(i32, i32, u32, u32)> {
     Some((r.x0 as i32, r.y0 as i32, r.width().min(MAX) as u32, r.height().min(MAX) as u32))
 }
 
-fn vector(outline: &BezPath, local: Rect, fill: &Fill, fx: &Effects, tone: Option<&Tone>, m: Affine) -> Option<(Arc<Raster>, [i32; 2])> {
+fn vector(outline: &BezPath, local: Rect, fill: &Fill, tile: Option<(&Asset, &Raster)>, fx: &Effects, tone: Option<&Tone>, m: Affine) -> Option<(Arc<Raster>, [i32; 2])> {
     if outline.elements().is_empty() {
         return None;
     }
@@ -220,38 +221,15 @@ fn vector(outline: &BezPath, local: Rect, fill: &Fill, fx: &Effects, tone: Optio
         })
         .collect();
     let to_local = (shift * m).inverse();
-    let paint = painter(fill, local, to_local);
+    let paint = Painter::new(fill, local, to_local, tile);
     let paint = |x, y| {
-        let c = paint(x, y);
+        let c = paint.at(x, y);
         tone.map_or(c, |t| {
             let [r, g, b] = t.apply([c[0], c[1], c[2]]);
             [r, g, b, c[3]]
         })
     };
     Some((Arc::new(compose(w, h, &body, layers, fx, matches!(fill, Fill::None), |i| paint(i % w as usize, i / w as usize))), [x, y]))
-}
-
-/// 塗りの色を、画素の位置から求める。
-fn painter(fill: &Fill, b: Rect, to_local: Affine) -> impl Fn(usize, usize) -> [f32; 4] + Sync {
-    let f = |c: gd_core::Color| c.0.map(|v| v as f32 / 255.0);
-    let (a, z, angle) = match *fill {
-        Fill::None => ([0.0; 4], [0.0; 4], 0.0),
-        Fill::Solid(c) => (f(c), f(c), 0.0),
-        Fill::Gradient { a, b, angle } => (f(a), f(b), angle),
-    };
-    let flat = a == z;
-    // 角度0は上から下。箱の端から端までで、ちょうど色が変わり切る長さにする
-    let (s, c) = angle.to_radians().sin_cos();
-    let dir = Point::new(-s, c);
-    let len = (b.width() * s.abs() + b.height() * c.abs()).max(1e-6);
-    move |x, y| {
-        if flat {
-            return a;
-        }
-        let p = to_local * Point::new(x as f64 + 0.5, y as f64 + 0.5) - b.center();
-        let t = ((p.x * dir.x + p.y * dir.y) / len + 0.5).clamp(0.0, 1.0) as f32;
-        std::array::from_fn(|i| a[i] + (z[i] - a[i]) * t)
-    }
 }
 
 /// 影・光彩・縁取り・中身を、下から順に重ねる。

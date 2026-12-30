@@ -13,7 +13,7 @@ fn fonts() -> Arc<Fonts> {
 
 fn button(d: &mut Document, at: [f64; 2], size: [f64; 2], name: &str, label: &str) -> Id {
     let back = d.new_id();
-    let fill = Fill::Gradient { a: Color::hex(0x5a7cff), b: Color::hex(0x1a2a80), angle: 90.0 };
+    let fill = Fill::Gradient { a: Color::hex(0x5a7cff), b: Color::hex(0x1a2a80), angle: 90.0, mid: Stops::NONE, round: false };
     let mut l = Layer::new(back, Content::Shape(Shape { kind: ShapeKind::Rect, w: size[0], h: size[1], radius: size[1] / 2.0, fill, ..Default::default() }));
     l.xf = Xf::at(at[0], at[1]);
     l.effects.strokes.push(Stroke { width: 3.0, color: Color::hex(0xffd070), corner: Default::default() });

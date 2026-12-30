@@ -2,8 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::{Id, Tile};
+
 /// sRGBのRGBA（アルファは掛けていない）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Color(pub [u8; 4]);
 
 impl Color {
@@ -47,6 +49,42 @@ impl<'de> Deserialize<'de> for Color {
     }
 }
 
+/// グラデーションの、途中の色。場所（0〜1）の順に並ぶ。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Stops {
+    n: u8,
+    list: [(f32, Color); Stops::MAX],
+}
+
+impl Stops {
+    pub const NONE: Stops = Stops { n: 0, list: [(0.0, Color([0; 4])); Stops::MAX] };
+    pub const MAX: usize = 6;
+    /// 端の0と1にある色は含めない。多すぎる分は捨てる。
+    pub fn new(list: &[(f32, Color)]) -> Self {
+        let mut v: Vec<(f32, Color)> = list.iter().map(|&(t, c)| (if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.5 }, c)).take(Self::MAX).collect();
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut s = Stops { n: v.len() as u8, ..Self::NONE };
+        s.list[..v.len()].copy_from_slice(&v);
+        s
+    }
+    pub fn as_slice(&self) -> &[(f32, Color)] {
+        &self.list[..self.n as usize]
+    }
+    pub fn is_empty(&self) -> bool {
+        self.n == 0
+    }
+}
+impl Serialize for Stops {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.as_slice().serialize(s)
+    }
+}
+impl<'de> Deserialize<'de> for Stops {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(Stops::new(&Vec::deserialize(d)?))
+    }
+}
+
 /// 塗り。グラデーションは物の箱の上から下へ、`angle`度で向きを変える。
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Fill {
@@ -57,14 +95,80 @@ pub enum Fill {
         b: Color,
         #[serde(default)]
         angle: f64,
+        #[serde(default, skip_serializing_if = "Stops::is_empty")]
+        mid: Stops,
+        /// 真ん中（`a`）から外（`b`）へ広がる
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        round: bool,
+    },
+    /// 柄。`a`が柄の色、`b`が下の色（透明にもできる）
+    Pattern {
+        tile: Tile,
+        a: Color,
+        b: Color,
+        /// 1ますの幅
+        size: f64,
+        #[serde(default)]
+        angle: f64,
     },
 }
 
 impl Fill {
+    /// 2色を、上から下へ
+    pub const fn grad(a: Color, b: Color) -> Self {
+        Fill::Gradient { a, b, angle: 0.0, mid: Stops::NONE, round: false }
+    }
+    /// 等しい間隔で並ぶ色を、上から下へ。
+    pub fn ramp(colors: &[Color]) -> Self {
+        match *colors {
+            [] => Fill::None,
+            [c] => Fill::Solid(c),
+            [a, .., b] => {
+                let last = (colors.len() - 1) as f32;
+                let mid: Vec<_> = colors.iter().enumerate().skip(1).take(colors.len() - 2).map(|(i, &c)| (i as f32 / last, c)).collect();
+                Fill::Gradient { a, b, angle: 0.0, mid: Stops::new(&mid), round: false }
+            }
+        }
+    }
+    pub fn pattern(tile: Tile, a: Color, b: Color) -> Self {
+        Fill::Pattern { tile, a, b, size: tile.start(), angle: if tile == Tile::Halftone { 45.0 } else { 0.0 } }
+    }
     pub fn first(&self) -> Option<Color> {
         match *self {
             Fill::None => None,
-            Fill::Solid(c) | Fill::Gradient { a: c, .. } => Some(c),
+            Fill::Solid(c) | Fill::Gradient { a: c, .. } | Fill::Pattern { a: c, .. } => Some(c),
+        }
+    }
+    /// 色の並び（場所と色）。グラデーションでなければ、空。
+    pub fn stops(&self) -> Vec<(f32, Color)> {
+        let Fill::Gradient { a, b, mid, .. } = self else { return vec![] };
+        [(0.0, *a)].into_iter().chain(mid.as_slice().iter().copied()).chain([(1.0, *b)]).collect()
+    }
+    /// 全部の色が同じグラデーションなら、1色にする。
+    pub fn or_solid(self) -> Self {
+        match self {
+            Fill::Gradient { a, .. } if self.stops().iter().all(|s| s.1 == a) => Fill::Solid(a),
+            f => f,
+        }
+    }
+    /// 物を`k`倍にした時に、一緒に変わる物。
+    pub fn scale(&mut self, k: f64) {
+        if let Fill::Pattern { size, .. } = self {
+            *size *= k;
+        }
+    }
+    /// 柄に使っている絵
+    pub fn asset(&self) -> Option<Id> {
+        if let Fill::Pattern { tile: Tile::Image(id), .. } = self { Some(*id) } else { None }
+    }
+    /// 透けている所がないか。
+    pub fn is_solid(&self) -> bool {
+        let full = |c: &Color| c.0[3] == 255;
+        match self {
+            Fill::None => false,
+            Fill::Solid(c) => full(c),
+            Fill::Gradient { .. } => self.stops().iter().all(|(_, c)| full(c)),
+            Fill::Pattern { tile, a, b, .. } => !matches!(tile, Tile::Image(_)) && full(a) && full(b),
         }
     }
 }
@@ -228,12 +332,18 @@ impl Effects {
 /// 1回押すだけで付けられる見た目の組。
 pub struct Style {
     pub name: &'static str,
+    pub group: &'static str,
     pub fill: Option<Fill>,
     pub effects: fn(f64) -> Effects,
 }
 
 const fn grad(a: u32, b: u32) -> Option<Fill> {
-    Some(Fill::Gradient { a: Color::hex(a), b: Color::hex(b), angle: 0.0 })
+    Some(Fill::grad(Color::hex(a), Color::hex(b)))
+}
+const fn grad3([a, m, b]: [u32; 3]) -> Option<Fill> {
+    let mut mid = Stops::NONE;
+    (mid.n, mid.list[0]) = (1, (0.5, Color::hex(m)));
+    Some(Fill::Gradient { a: Color::hex(a), b: Color::hex(b), angle: 0.0, mid, round: false })
 }
 fn strokes(k: f64, list: &[(u32, f64)]) -> Vec<Stroke> {
     list.iter().map(|&(c, w)| Stroke { color: Color::hex(c), width: (w * k).round().max(1.0), corner: Corner::Round }).collect()
@@ -244,30 +354,97 @@ fn shadow(k: f64, color: u32, opacity: f64, dy: f64, blur: f64) -> Option<Shadow
 
 /// 引数は大きさの倍率（文字80pxを1とする）。小さい文字に太い縁が付くのを防ぐ。
 pub const STYLES: &[Style] = &[
-    Style { name: "なし", fill: None, effects: |_| Effects::default() },
+    Style { name: "なし", group: "", fill: None, effects: |_| Effects::default() },
     Style {
         name: "白フチ",
+        group: "基本",
         fill: Some(Fill::Solid(Color::hex(0xe8456b))),
         effects: |k| Effects { strokes: strokes(k, &[(0xffffff, 7.0)]), shadow: shadow(k, 0x000000, 0.35, 4.0, 6.0), ..Default::default() },
     },
     Style {
         name: "二重フチ",
+        group: "基本",
         fill: grad(0xffffff, 0xffe08a),
         effects: |k| Effects { strokes: strokes(k, &[(0x4a35a8, 6.0), (0xffffff, 5.0)]), shadow: shadow(k, 0x0a0a28, 0.6, 6.0, 8.0), ..Default::default() },
     },
     Style {
         name: "金",
+        group: "金属",
         fill: grad(0xfff3b8, 0xd9962a),
         effects: |k| Effects { strokes: strokes(k, &[(0x5a3208, 5.0)]), shadow: shadow(k, 0x000000, 0.5, 4.0, 4.0), ..Default::default() },
     },
     Style {
         name: "ネオン",
+        group: "光る",
         fill: Some(Fill::Solid(Color::WHITE)),
         effects: |k| Effects { strokes: strokes(k, &[(0xff4fa3, 2.0)]), glow: Some(Glow { color: Color::hex(0xff2f95), blur: 18.0 * k }), ..Default::default() },
     },
     Style {
         name: "ポップ",
+        group: "基本",
         fill: Some(Fill::Solid(Color::hex(0xffe03a))),
         effects: |k| Effects { strokes: strokes(k, &[(0x1b2057, 7.0)]), shadow: shadow(k, 0x1b2057, 1.0, 7.0, 0.0), ..Default::default() },
+    },
+    Style { name: "黒フチ", group: "基本", fill: Some(Fill::Solid(Color::WHITE)), effects: |k| Effects { strokes: strokes(k, &[(0x141414, 6.0)]), ..Default::default() } },
+    Style { name: "影だけ", group: "基本", fill: None, effects: |k| Effects { shadow: shadow(k, 0x000000, 0.5, 5.0, 10.0), ..Default::default() } },
+    Style {
+        name: "三重フチ",
+        group: "基本",
+        fill: Some(Fill::Solid(Color::hex(0xfff27a))),
+        effects: |k| Effects { strokes: strokes(k, &[(0xe2467b, 5.0), (0xffffff, 5.0), (0x3a2a78, 4.0)]), ..Default::default() },
+    },
+    Style {
+        name: "銀",
+        group: "金属",
+        fill: grad3([0xffffff, 0x9aa6b4, 0xe8eef4]),
+        effects: |k| Effects { strokes: strokes(k, &[(0x2c3542, 5.0)]), shadow: shadow(k, 0x000000, 0.5, 4.0, 4.0), ..Default::default() },
+    },
+    Style {
+        name: "銅",
+        group: "金属",
+        fill: grad3([0xffe0c2, 0xb8683a, 0xf0b288]),
+        effects: |k| Effects { strokes: strokes(k, &[(0x43210f, 5.0)]), shadow: shadow(k, 0x000000, 0.5, 4.0, 4.0), ..Default::default() },
+    },
+    Style {
+        name: "金の二重フチ",
+        group: "金属",
+        fill: grad3([0xfffbe0, 0xe8b23c, 0xfff0a8]),
+        effects: |k| Effects { strokes: strokes(k, &[(0x4a2606, 4.0), (0xf6d878, 3.0), (0x2a1503, 2.0)]), shadow: shadow(k, 0x000000, 0.6, 5.0, 8.0), ..Default::default() },
+    },
+    Style {
+        name: "青い光",
+        group: "光る",
+        fill: grad(0xffffff, 0xbfe6ff),
+        effects: |k| Effects { strokes: strokes(k, &[(0x2a7bd8, 2.0)]), glow: Some(Glow { color: Color::hex(0x35a8ff), blur: 20.0 * k }), ..Default::default() },
+    },
+    Style {
+        name: "神々しい",
+        group: "光る",
+        fill: grad(0xffffff, 0xffe9a8),
+        effects: |k| Effects { glow: Some(Glow { color: Color::hex(0xffc845), blur: 24.0 * k }), ..Default::default() },
+    },
+    Style {
+        name: "氷",
+        group: "自然",
+        fill: grad3([0xffffff, 0x9fdcff, 0x3f8fe0]),
+        effects: |k| Effects { strokes: strokes(k, &[(0xffffff, 3.0), (0x1c4f94, 4.0)]), glow: Some(Glow { color: Color::hex(0x8fd8ff), blur: 14.0 * k }), ..Default::default() },
+    },
+    Style {
+        name: "炎",
+        group: "自然",
+        fill: grad3([0xfff7b8, 0xffa21f, 0xe0310f]),
+        effects: |k| Effects { strokes: strokes(k, &[(0x5a0f05, 4.0)]), glow: Some(Glow { color: Color::hex(0xff6a1a), blur: 20.0 * k }), ..Default::default() },
+    },
+    Style {
+        name: "桜",
+        group: "自然",
+        fill: grad(0xffffff, 0xffb7cf),
+        effects: |k| Effects { strokes: strokes(k, &[(0xe0608c, 4.0), (0xffffff, 4.0)]), shadow: shadow(k, 0x8a2a50, 0.35, 4.0, 6.0), ..Default::default() },
+    },
+    Style {
+        name: "怪しい夜",
+        group: "自然",
+        fill: grad3([0xf3d9ff, 0xa766e8, 0x4a1f8c]),
+        effects: |k| Effects { strokes: strokes(k, &[(0x1a0833, 5.0)]), glow: Some(Glow { color: Color::hex(0x8f3dff), blur: 18.0 * k }), ..Default::default() },
     },
 ];

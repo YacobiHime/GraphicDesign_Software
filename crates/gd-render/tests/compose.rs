@@ -159,7 +159,7 @@ fn sample_text() -> Text {
         font: "BIZ UDPGothic".into(),
         weight: 400,
         size: 80.0,
-        fill: Fill::Gradient { a: Color::WHITE, b: Color::hex(0xffe08a), angle: 0.0 },
+        fill: Fill::Gradient { a: Color::WHITE, b: Color::hex(0xffe08a), angle: 0.0, mid: Stops::NONE, round: false },
         align: Align::Start,
         vertical: false,
         line_height: 1.2,

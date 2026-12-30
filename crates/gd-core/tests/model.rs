@@ -313,3 +313,46 @@ fn drawing_shares_what_did_not_change() {
     h.redo(&mut d);
     assert_eq!(d, after);
 }
+
+#[test]
+fn fills_of_older_files_can_be_read() {
+    let old = r##"{"Gradient":{"a":"#ff0000","b":"#0000ff","angle":30.0}}"##;
+    let f: Fill = serde_json::from_str(old).unwrap();
+    assert_eq!(f, Fill::Gradient { a: Color([255, 0, 0, 255]), b: Color([0, 0, 255, 255]), angle: 30.0, mid: Stops::NONE, round: false });
+    // 使っていない物は書かないので、前の版でも読める
+    assert_eq!(serde_json::to_string(&f).unwrap(), old);
+    let f = Fill::ramp(&[1, 2, 3, 4, 5].map(Color::hex));
+    assert_eq!(serde_json::from_str::<Fill>(&serde_json::to_string(&f).unwrap()).unwrap(), f);
+    assert_eq!(f.stops().iter().map(|s| s.0).collect::<Vec<_>>(), [0.0, 0.25, 0.5, 0.75, 1.0]);
+    let f = Fill::pattern(Tile::Hemp, Color::BLACK, Color::WHITE);
+    assert_eq!(serde_json::from_str::<Fill>(&serde_json::to_string(&f).unwrap()).unwrap(), f);
+    // 多すぎる色や、変な場所でも落ちない
+    let s = Stops::new(&[(f32::NAN, Color::BLACK), (9.0, Color::BLACK), (-1.0, Color::BLACK), (0.5, Color::BLACK), (0.5, Color::BLACK), (0.5, Color::BLACK), (0.5, Color::BLACK)]);
+    assert_eq!(s.as_slice().len(), Stops::MAX);
+}
+
+#[test]
+fn a_shape_with_holes_keeps_them_while_nodes_move() {
+    use kurbo::{BezPath, Shape as _};
+    let ring = BezPath::from_svg("M10 10H90V90H10ZM30 30V70H70V30Z").unwrap();
+    let mut s = Shape::from_path(&ring);
+    assert_eq!((s.w, s.h, s.nodes.len(), s.more.len(), s.closed), (80.0, 80.0, 4, 1, true));
+    let area = |s: &Shape| s.path().area().abs();
+    assert!((area(&s) - (6400.0 - 1600.0)).abs() < 1e-6);
+    // 右下の点を外へ引いても、穴は同じ場所に同じ大きさで残る
+    let mut n = s.nodes();
+    let i = n.iter().position(|n| n.at == [80.0, 80.0]).unwrap();
+    n[i].at = [120.0, 100.0];
+    let at = s.set_nodes(&n, true);
+    assert_eq!((at.x, at.y, s.w, s.h), (0.0, 0.0, 120.0, 100.0));
+    let hole = BezPath::from_vec(s.path().elements()[6..].to_vec()).bounding_box();
+    assert!((hole.x0 - 20.0).abs() < 1e-9 && (hole.x1 - 60.0).abs() < 1e-9 && (hole.y1 - 60.0).abs() < 1e-9, "{hole:?}");
+    // 伸ばすと、穴も一緒に伸びる
+    (s.w, s.h) = (240.0, 200.0);
+    let hole = BezPath::from_vec(s.path().elements()[6..].to_vec()).bounding_box();
+    assert!((hole.width() - 80.0).abs() < 1e-9);
+    // 曲線も同じ形のまま
+    let drop = BezPath::from_svg("M50 2C62 24 82 44 82 65A32 32 0 0 1 18 65Q18 44 50 2Z").unwrap();
+    assert!((Shape::from_path(&drop).path().area().abs() - drop.area().abs()).abs() < 1e-6);
+    assert_eq!(Shape::from_path(&BezPath::new()), Shape::default());
+}

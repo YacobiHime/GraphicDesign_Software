@@ -245,8 +245,9 @@ impl Writer<'_> {
         let fx = &l.effects;
         let (edge, name) = (fx.has_edge(), self.doc.layer_name(l));
         let as_is = match &l.content {
-            Content::Text(_) => !(edge && l.mask.is_some()),
-            Content::Shape(s) => !(edge && (l.mask.is_some() || s.fill == Fill::None)),
+            // 絵を並べた柄は、画像のまま入れる
+            Content::Text(t) => !(edge && l.mask.is_some()) && t.fill.asset().is_none(),
+            Content::Shape(s) => !(edge && (l.mask.is_some() || s.fill == Fill::None)) && s.fill.asset().is_none(),
             Content::Image { .. } => image_as_is(l),
             Content::Paint { .. } => !edge,
             // 絵の端までぴったり塗ったフォルダは、SVGのぼかしだと端が透けてしまう
@@ -405,30 +406,60 @@ impl Writer<'_> {
         let fill = match *fill {
             Fill::None => return,
             Fill::Solid(c) => paint("fill", toned(unit(c))),
-            Fill::Gradient { a, b, angle } => {
-                let (s, c) = angle.to_radians().sin_cos();
-                let len = (local.width() * s.abs() + local.height() * c.abs()).max(1e-6);
-                let (mid, half) = (local.center(), Point::new(-s * len / 2.0, c * len / 2.0).to_vec2());
-                let (p, q) = (mid - half, mid + half);
+            Fill::Gradient { angle, round, .. } => {
+                let id = self.id("fill");
+                let mid = local.center();
+                let kind = if round {
+                    let m = m * Affine::translate(mid.to_vec2()) * Affine::scale_non_uniform((local.width() / 2.0).max(1e-6), (local.height() / 2.0).max(1e-6));
+                    let _ = write!(self.defs, r#"<radialGradient id="{id}" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="{}">"#, matrix(m));
+                    "radialGradient"
+                } else {
+                    let (s, c) = angle.to_radians().sin_cos();
+                    let len = (local.width() * s.abs() + local.height() * c.abs()).max(1e-6);
+                    let half = Point::new(-s * len / 2.0, c * len / 2.0).to_vec2();
+                    let (p, q) = (mid - half, mid + half);
+                    let _ = write!(
+                        self.defs,
+                        r#"<linearGradient id="{id}" gradientUnits="userSpaceOnUse" x1="{}" y1="{}" x2="{}" y2="{}" gradientTransform="{}">"#,
+                        num(p.x),
+                        num(p.y),
+                        num(q.x),
+                        num(q.y),
+                        matrix(m)
+                    );
+                    "linearGradient"
+                };
                 // 色合いを変えると途中の色が直線では表せないので、細かく区切る
                 let n = if tone.is_some() { 16 } else { 1 };
-                let (a, b) = (unit(a), unit(b));
-                let id = self.id("fill");
+                let stops = fill.stops();
+                let mut put = |t: f32, c: [f32; 4]| {
+                    let _ = write!(self.defs, r#"<stop offset="{}"{}/>"#, num(t as f64), paint("stop", toned(c)).replace(r#" stop=""#, r#" stop-color=""#));
+                };
+                put(stops[0].0, unit(stops[0].1));
+                for w in stops.windows(2) {
+                    let ((t0, a), (t1, b)) = ((w[0].0, unit(w[0].1)), (w[1].0, unit(w[1].1)));
+                    for i in 1..=n {
+                        let t = i as f32 / n as f32;
+                        put(t0 + (t1 - t0) * t, std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t));
+                    }
+                }
+                let _ = writeln!(self.defs, "</{kind}>");
+                format!(r#" fill="url(#{id})""#)
+            }
+            Fill::Pattern { tile, a, b, size, angle } => {
+                let id = self.id("pattern");
+                let (w, h) = (size.max(0.5), size.max(0.5) * tile.ratio());
                 let _ = write!(
                     self.defs,
-                    r#"<linearGradient id="{id}" gradientUnits="userSpaceOnUse" x1="{}" y1="{}" x2="{}" y2="{}" gradientTransform="{}">"#,
-                    num(p.x),
-                    num(p.y),
-                    num(q.x),
-                    num(q.y),
-                    matrix(m)
+                    r#"<pattern id="{id}" patternUnits="userSpaceOnUse" width="{}" height="{}" patternTransform="{}">"#,
+                    num(w),
+                    num(h),
+                    matrix(m * Affine::rotate(angle.to_radians()))
                 );
-                for i in 0..=n {
-                    let t = i as f32 / n as f32;
-                    let c = toned(std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t));
-                    let _ = write!(self.defs, r#"<stop offset="{}"{}/>"#, num(t as f64), paint("stop", c).replace(r#" stop=""#, r#" stop-color=""#));
+                if b.0[3] > 0 {
+                    let _ = write!(self.defs, r#"<rect width="{}" height="{}"{}/>"#, num(w), num(h), paint("fill", toned(unit(b))));
                 }
-                self.defs.push_str("</linearGradient>\n");
+                let _ = writeln!(self.defs, r#"<path d="{}"{}/></pattern>"#, path(&gd_render::tile_path(tile, w)), paint("fill", toned(unit(a))));
                 format!(r#" fill="url(#{id})""#)
             }
         };
@@ -467,7 +498,6 @@ impl Writer<'_> {
         let fx = &l.effects;
         let plain = fx.shadow.is_none() && fx.glow.is_none() && fx.blur <= 0.0 && l.mask.is_none();
         let white = Fill::Solid(Color::WHITE);
-        let solid = |f: &Fill| matches!(f, Fill::Solid(c) if c.0[3] == 255) || matches!(f, Fill::Gradient { a, b, .. } if a.0[3] == 255 && b.0[3] == 255);
         let mut out = String::new();
         let bare = |l: &Layer| {
             let mut l = l.clone();
@@ -475,11 +505,11 @@ impl Writer<'_> {
             l
         };
         match &l.content {
-            Content::Text(t) if plain && solid(&t.fill) => {
+            Content::Text(t) if plain && t.fill.is_solid() => {
                 let o = self.b.r.layout(l.id, t);
                 self.lines(&mut out, &o.outline, o.bounds, &white, &bare(l), None);
             }
-            Content::Shape(s) if plain && solid(&s.fill) => self.lines(&mut out, &s.outline(), s.rect(), &white, &bare(l), None),
+            Content::Shape(s) if plain && s.fill.is_solid() => self.lines(&mut out, &s.outline(), s.rect(), &white, &bare(l), None),
             _ => {
                 let far = self.far();
                 let Some(s) = self.b.bake(l, far) else { return Ok(None) };

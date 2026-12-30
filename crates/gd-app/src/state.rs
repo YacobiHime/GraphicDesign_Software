@@ -72,8 +72,10 @@ pub const SHAPES: &[(&str, &str, ShapeKind, bool)] = &[
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Target {
     Fill,
-    /// グラデーションの下の色
+    /// グラデーションや柄の、下の色
     Fill2,
+    /// グラデーションの途中の色
+    Mid(usize),
     Stroke(usize),
     Shadow,
     Glow,
@@ -84,7 +86,11 @@ impl Target {
         match self {
             Target::Fill => l.fill_ref()?.first(),
             Target::Fill2 => match l.fill_ref()? {
-                Fill::Gradient { b, .. } => Some(*b),
+                Fill::Gradient { b, .. } | Fill::Pattern { b, .. } => Some(*b),
+                _ => None,
+            },
+            Target::Mid(i) => match l.fill_ref()? {
+                Fill::Gradient { mid, .. } => mid.as_slice().get(i).map(|s| s.1),
                 _ => None,
             },
             Target::Stroke(i) => l.effects.strokes.get(i).map(|s| s.color),
@@ -95,13 +101,20 @@ impl Target {
     pub fn set(self, l: &mut Layer, c: Color) {
         match self {
             Target::Fill => match l.fill_mut() {
-                Some(Fill::Gradient { a, .. }) => *a = c,
+                Some(Fill::Gradient { a, .. } | Fill::Pattern { a, .. }) => *a = c,
                 Some(f) => *f = Fill::Solid(c),
                 None => {}
             },
             Target::Fill2 => {
-                if let Some(Fill::Gradient { b, .. }) = l.fill_mut() {
+                if let Some(Fill::Gradient { b, .. } | Fill::Pattern { b, .. }) = l.fill_mut() {
                     *b = c;
+                }
+            }
+            Target::Mid(i) => {
+                if let Some(Fill::Gradient { mid, .. }) = l.fill_mut() {
+                    let mut s = mid.as_slice().to_vec();
+                    s.get_mut(i).into_iter().for_each(|s| s.1 = c);
+                    *mid = gd_core::Stops::new(&s);
                 }
             }
             Target::Stroke(i) => l.effects.strokes.get_mut(i).into_iter().for_each(|s| s.color = c),
@@ -112,8 +125,10 @@ impl Target {
     pub fn label(self, l: &Layer) -> String {
         match self {
             Target::Fill if matches!(l.fill_ref(), Some(Fill::Gradient { .. })) => "塗り（上の色）".into(),
+            Target::Fill if matches!(l.fill_ref(), Some(Fill::Pattern { .. })) => "塗り（柄の色）".into(),
             Target::Fill => "塗り".into(),
             Target::Fill2 => "塗り（下の色）".into(),
+            Target::Mid(i) => format!("塗り（途中の色{}）", i + 1),
             Target::Stroke(i) => format!("縁取り {}", i + 1),
             Target::Shadow => "影".into(),
             Target::Glow => "光彩".into(),

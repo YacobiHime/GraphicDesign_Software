@@ -152,8 +152,8 @@ fn tree(l: &[PsdLayer]) -> Vec<String> {
 /// 文字・図形・縁取り・影・グラデーション。
 fn title() -> Document {
     let mut d = page(Some(Color::hex(0x20204a)));
-    add(&mut d, "空", [0.0, 0.0], rect(480.0, 320.0, Fill::Gradient { a: Color::hex(0x202050), b: Color::hex(0x8060a0), angle: 20.0 }));
-    let l = add(&mut d, "題 1", [40.0, 40.0], words("月夜の設定", 60.0, Fill::Gradient { a: Color::WHITE, b: Color::hex(0xffe08a), angle: 0.0 }));
+    add(&mut d, "空", [0.0, 0.0], rect(480.0, 320.0, Fill::Gradient { a: Color::hex(0x202050), b: Color::hex(0x8060a0), angle: 20.0, mid: Stops::NONE, round: false }));
+    let l = add(&mut d, "題 1", [40.0, 40.0], words("月夜の設定", 60.0, Fill::Gradient { a: Color::WHITE, b: Color::hex(0xffe08a), angle: 0.0, mid: Stops::NONE, round: false }));
     l.effects.strokes = vec![Stroke { color: Color::hex(0x4a35a8), width: 5.0, corner: Corner::Round }, Stroke { color: Color::WHITE, width: 4.0, corner: Corner::Round }];
     l.effects.shadow = Some(Shadow { dx: 3.0, dy: 6.0, blur: 8.0, opacity: 0.6, color: Color::BLACK });
     let l = add(&mut d, "星", [360.0, 150.0], Content::Shape(Shape { kind: ShapeKind::Star, w: 90.0, h: 90.0, fill: hex(0xffd040), ..Default::default() }));
@@ -173,6 +173,32 @@ fn svg_keeps_text_and_shapes_as_lines() {
     assert!(!s.contains("<image"), "絵に直さず、線のまま入る");
     assert!(s.contains(r#"<g id="題_1""#), "レイヤーの名前が残る");
     assert_eq!(s.matches("<linearGradient").count(), 2);
+}
+
+#[test]
+fn svg_shows_gradients_and_tiles() {
+    // 多色と円形
+    let mut d = page(Some(Color::WHITE));
+    let sunset = Fill::ramp(&[0x2b1055, 0x7597de, 0xff7e5f, 0xfeb47b].map(Color::hex));
+    let Fill::Gradient { a, b, mid, .. } = sunset else { panic!() };
+    add(&mut d, "空", [0.0, 0.0], rect(480.0, 160.0, sunset));
+    let l = add(&mut d, "丸", [40.0, 40.0], rect(200.0, 220.0, Fill::Gradient { a, b, mid, angle: 0.0, round: true }));
+    l.xf.rot = 12.0;
+    add(&mut d, "月夜", [250.0, 180.0], words("月夜の", 70.0, Fill::Gradient { a, b, mid, angle: 60.0, round: false })).effects.adjust.hue = 80.0;
+    let s = same_svg("ramps", &d, 0.8, 0.3);
+    assert_eq!((s.matches("<linearGradient").count(), s.matches("<radialGradient").count()), (2, 1));
+    // 柄
+    for (n, page_of) in TILES.chunks(8).enumerate() {
+        let mut d = page(Some(Color::hex(0xf4f0e8)));
+        for (i, &(name, _, tile)) in page_of.iter().enumerate() {
+            let at = [(i % 4) as f64 * 118.0 + 6.0, (i / 4) as f64 * 156.0 + 6.0];
+            let Fill::Pattern { size, .. } = Fill::pattern(tile, Color::BLACK, Color::WHITE) else { panic!() };
+            let l = add(&mut d, name, at, rect(110.0, 146.0, Fill::Pattern { tile, a: Color::hex(0x24408c), b: Color::hex(0xffffff), size, angle: 0.0 }));
+            l.xf.rot = if n == 1 && i == 2 { 5.0 } else { 0.0 };
+        }
+        let s = same_svg(&format!("tiles{n}"), &d, 2.0, 1.0);
+        assert!(!s.contains("<image") && s.matches("<pattern").count() == page_of.len());
+    }
 }
 
 #[test]
@@ -233,7 +259,7 @@ fn svg_groups_clips_and_blends() {
 #[test]
 fn svg_shows_the_state_of_a_button() {
     let mut d = page(Some(Color::WHITE));
-    let a = add(&mut d, "板", [100.0, 100.0], round(240.0, 70.0, Fill::Gradient { a: Color::hex(0x5a7cff), b: Color::hex(0x1a2a80), angle: 90.0 }));
+    let a = add(&mut d, "板", [100.0, 100.0], round(240.0, 70.0, Fill::Gradient { a: Color::hex(0x5a7cff), b: Color::hex(0x1a2a80), angle: 90.0, mid: Stops::NONE, round: false }));
     a.effects.strokes.push(Stroke { color: Color::hex(0xffd070), width: 3.0, corner: Corner::Round });
     let a = a.id;
     let b = add(&mut d, "字", [170.0, 115.0], words("設定の魔法", 28.0, hex(0xffffff))).id;

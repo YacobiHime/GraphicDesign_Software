@@ -295,3 +295,31 @@ fn pictures_of_links() {
     s.app().set.dark = false;
     s.shot(&d, "l4-several");
 }
+
+#[test]
+#[ignore = "人が見るための絵を作る"]
+fn pictures_of_the_book() {
+    use gd_app::library::Page;
+    let Some((mut s, d)) = begin() else { return };
+    s.steps(3);
+    s.run(Cmd::Practice);
+    s.app().practice = None;
+    let id = s.doc().screens[0].layers.iter().find(|l| l.export.as_deref() == Some("btn_start")).unwrap().children()[0].id;
+    s.tab().doc.layer_mut(id).unwrap();
+    for (n, (p, ..)) in Page::ALL.iter().enumerate() {
+        s.run(Cmd::Book(*p));
+        s.shot(&d, &format!("b{n}"));
+    }
+    s.app().book = None;
+    let mut doc = common::page(vec![common::shape(2, 80.0, 80.0, 300.0, 200.0, 0x3a6fd8), common::shape(3, 430.0, 80.0, 300.0, 200.0, 0xe86f8f)]);
+    let ramp = gd_core::stock::RAMPS[0].fill();
+    *doc.layer_mut(2).unwrap().fill_mut().unwrap() = ramp;
+    s.open("塗り", doc);
+    s.tab().select(vec![2]);
+    s.tab().target = gd_app::state::Target::Mid(0);
+    s.shot(&d, "b8-ramp");
+    s.tab().select(vec![3]);
+    s.run(Cmd::FillKind(2));
+    s.app().set.dark = false;
+    s.shot(&d, "b9-tile");
+}

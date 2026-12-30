@@ -2,10 +2,10 @@
 
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
-use kurbo::{Affine, BezPath, Cap, Join, Point, Rect, Shape as _, StrokeOpts, Vec2};
+use kurbo::{Affine, BezPath, Cap, Join, PathEl, Point, Rect, Shape as _, StrokeOpts, Vec2};
 use serde::{Deserialize, Serialize};
 
-use crate::{BlendMode, Cells, Color, Effects, Fill, Nine, Part};
+use crate::{BlendMode, Cells, Color, Effects, Fill, Nine, Part, Tile};
 
 pub type Id = u64;
 
@@ -246,11 +246,14 @@ pub struct Shape {
     /// 最後の点と最初の点をつなぐ
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub closed: bool,
+    /// 穴や、離れた部分。どれも閉じた線で、位置は`nodes`と同じ持ち方
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub more: Vec<Vec<Node>>,
 }
 
 impl Default for Shape {
     fn default() -> Self {
-        Shape { kind: ShapeKind::Rect, w: 1.0, h: 1.0, radius: 0.0, fill: Fill::None, line: None, nodes: vec![], closed: false }
+        Shape { kind: ShapeKind::Rect, w: 1.0, h: 1.0, radius: 0.0, fill: Fill::None, line: None, nodes: vec![], closed: false, more: vec![] }
     }
 }
 
@@ -271,22 +274,60 @@ impl Shape {
 
     /// 局所座標の点から、箱に合った線を作る。返す点は、箱の左上の位置。
     pub fn set_nodes(&mut self, nodes: &[Node], closed: bool) -> Point {
+        let more: Vec<Vec<Node>> = self.more.iter().map(|m| m.iter().map(|n| n.scaled(self.w, self.h)).collect()).collect();
         (self.kind, self.closed) = (ShapeKind::Path, closed);
-        let b = nodes_path(nodes, closed).bounding_box();
+        let b = more.iter().map(|m| nodes_path(m, true).bounding_box()).fold(nodes_path(nodes, closed).bounding_box(), |a, b| a.union(b));
         let b = if nodes.is_empty() { Rect::ZERO } else { b };
         // 真横や真縦の線でも、割合で表せるだけの大きさを残す
         (self.w, self.h) = (b.width().max(1.0), b.height().max(1.0));
-        let (w, h) = (self.w, self.h);
-        self.nodes = nodes
-            .iter()
-            .map(|n| Node { at: [(n.at[0] - b.x0) / w, (n.at[1] - b.y0) / h], before: [n.before[0] / w, n.before[1] / h], after: [n.after[0] / w, n.after[1] / h] })
-            .collect();
+        let fit = |n: &Node| Node { at: [n.at[0] - b.x0, n.at[1] - b.y0], ..*n }.scaled(1.0 / self.w, 1.0 / self.h);
+        self.nodes = nodes.iter().map(fit).collect();
+        self.more = more.iter().map(|m| m.iter().map(fit).collect()).collect();
         b.origin()
+    }
+    /// 線の並びから作る。穴のある形や、離れた部分のある形も作れる。
+    pub fn from_path(p: &BezPath) -> Shape {
+        let mut parts: Vec<(Vec<Node>, bool)> = vec![];
+        for e in p.elements() {
+            let last = parts.last_mut();
+            match (*e, last) {
+                (PathEl::MoveTo(a), _) => parts.push((vec![Node::corner(a)], false)),
+                (PathEl::ClosePath, Some(l)) => {
+                    // 始まりと同じ場所へ戻っている時は、点を1つにする
+                    let (first, end) = (l.0[0], l.0[l.0.len() - 1]);
+                    if l.0.len() > 1 && (first.point() - end.point()).hypot() < 1e-6 {
+                        l.0.pop();
+                        l.0[0].before = end.before;
+                    }
+                    l.1 = true;
+                }
+                (e, Some(l)) => {
+                    let from = l.0.last_mut().expect("最初の点がある");
+                    let (c0, c1, to) = match e {
+                        PathEl::QuadTo(q, b) => (from.point().lerp(q, 2.0 / 3.0), b.lerp(q, 2.0 / 3.0), b),
+                        PathEl::CurveTo(c0, c1, b) => (c0, c1, b),
+                        PathEl::LineTo(b) | PathEl::MoveTo(b) => (from.point(), b, b),
+                        PathEl::ClosePath => continue,
+                    };
+                    let (a, b) = (c0 - from.point(), c1 - to);
+                    from.after = [a.x, a.y];
+                    l.0.push(Node { before: [b.x, b.y], ..Node::corner(to) });
+                }
+                _ => {}
+            }
+        }
+        parts.retain(|p| p.0.len() > 1);
+        let mut s = Shape::default();
+        if !parts.is_empty() {
+            let (nodes, closed) = parts.remove(0);
+            s.more = parts.into_iter().map(|p| p.0).collect();
+            s.set_nodes(&nodes, closed || !s.more.is_empty());
+        }
+        s
     }
     /// 局所座標での点。
     pub fn nodes(&self) -> Vec<Node> {
-        let k = |v: [f64; 2]| [v[0] * self.w, v[1] * self.h];
-        self.nodes.iter().map(|n| Node { at: k(n.at), before: k(n.before), after: k(n.after) }).collect()
+        self.nodes.iter().map(|n| n.scaled(self.w, self.h)).collect()
     }
 
     pub fn path(&self) -> BezPath {
@@ -303,7 +344,14 @@ impl Shape {
             ShapeKind::Rect if self.radius <= 0.0 => Rect::new(0.0, 0.0, w, h).to_path(0.01),
             ShapeKind::Rect => Rect::new(0.0, 0.0, w, h).to_rounded_rect(self.radius.min(w / 2.0).min(h / 2.0)).to_path(0.01),
             ShapeKind::Ellipse => kurbo::Ellipse::new((w / 2.0, h / 2.0), (w / 2.0, h / 2.0), 0.0).to_path(0.01),
-            ShapeKind::Path => nodes_path(&self.nodes(), self.closed),
+            ShapeKind::Path => {
+                let mut p = nodes_path(&self.nodes(), self.closed);
+                for m in &self.more {
+                    let m: Vec<Node> = m.iter().map(|n| n.scaled(w, h)).collect();
+                    p.extend(nodes_path(&m, true).elements().iter().copied());
+                }
+                p
+            }
             ShapeKind::Triangle => poly(vec![Point::new(w / 2.0, 0.0), Point::new(w, h), Point::new(0.0, h)]),
             ShapeKind::Star => {
                 // 正五角の星を、箱いっぱいに広げる
@@ -323,6 +371,10 @@ impl Shape {
 impl Node {
     pub fn corner(p: Point) -> Self {
         Node { at: [p.x, p.y], ..Default::default() }
+    }
+    fn scaled(&self, w: f64, h: f64) -> Self {
+        let k = |v: [f64; 2]| [v[0] * w, v[1] * h];
+        Node { at: k(self.at), before: k(self.before), after: k(self.after) }
     }
     pub fn point(&self) -> Point {
         Point::new(self.at[0], self.at[1])
@@ -500,6 +552,21 @@ impl Layer {
         match &self.content {
             Content::Text(t) => Some(&t.fill),
             Content::Shape(s) => Some(&s.fill),
+            _ => None,
+        }
+    }
+
+    /// 使っている絵の番号。柄に使っている物も含む。
+    pub fn asset(&self) -> Option<Id> {
+        if let Content::Image { asset, .. } = self.content { Some(asset) } else { self.fill_ref()?.asset() }
+    }
+    pub fn asset_mut(&mut self) -> Option<&mut Id> {
+        match &mut self.content {
+            Content::Image { asset, .. } => Some(asset),
+            Content::Text(Text { fill, .. }) | Content::Shape(Shape { fill, .. }) => match fill {
+                Fill::Pattern { tile: Tile::Image(id), .. } => Some(id),
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -733,7 +800,7 @@ impl Document {
         for s in &self.screens {
             for l in &s.layers {
                 l.visit(&mut |l| {
-                    if let Content::Image { asset, .. } = l.content
+                    if let Some(asset) = l.asset()
                         && let Some(a) = self.assets.get(&asset)
                     {
                         used.insert(asset, a.clone());

@@ -125,9 +125,7 @@ pub fn cut(doc: &Document, item: &Item, scales: &[u32], fonts: &Arc<Fonts>) -> O
     let mut work = Document::new("", 1, 1, None);
     let mut assets = vec![];
     l.visit(&mut |l| {
-        if let Content::Image { asset, .. } = l.content {
-            assets.push(asset);
-        }
+        assets.extend(l.asset());
     });
     work.assets = assets.into_iter().filter_map(|a| Some((a, doc.assets.get(&a)?.clone()))).collect();
     let mut scenes = |l: &Layer| -> Vec<gd_render::Scene> {

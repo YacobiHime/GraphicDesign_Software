@@ -306,6 +306,15 @@ impl App {
         {
             self.curve = n;
         }
+        ui.menu_button("見本から選ぶ", |ui| {
+            for t in gd_core::stock::TONES {
+                let new = t.curves();
+                if ui.selectable_label(new == *c, t.name).clicked() {
+                    self.tabs[self.cur].edit_sel(&format!("トーンカーブ「{}」", t.name), None, |l| l.effects.curves.clone_from(&new));
+                    ui.close();
+                }
+            }
+        });
         let p = pal(ui);
         let saved = [&c.all, &c.red, &c.green, &c.blue][self.curve];
         // 何も変えていない時は、両端だけの真っすぐな線から始める

@@ -3,11 +3,11 @@
 use std::ops::RangeInclusive;
 
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, CursorIcon, Id, Mesh, Pos2, Rect, Response, RichText, Role, Sense, Stroke, StrokeKind, TextEdit, Ui, WidgetInfo, WidgetText, vec2,
+    self, Align2, Color32, CornerRadius, CursorIcon, Id, Pos2, Rect, Response, RichText, Role, Sense, Stroke, StrokeKind, TextEdit, Ui, WidgetInfo, WidgetText, vec2,
 };
 use gd_core::Fill;
 
-use crate::theme::{self, PRIMARY, bold, color32, font, icon, pal};
+use crate::theme::{self, PRIMARY, bold, font, icon, pal};
 
 /// 道具などの説明。名前・使い方・キー・他のソフトでの呼び名。
 #[derive(Clone, Copy, Default)]
@@ -299,29 +299,13 @@ pub fn chip(ui: &mut Ui, fill: &Fill, on: bool, name: &str) -> Response {
     let p = pal(ui);
     let (r, res) = ui.allocate_exact_size(vec2(32.0, 26.0), Sense::click());
     let r = r.shrink(1.0);
-    match *fill {
-        Fill::None => {
-            ui.painter().rect_filled(r, 4.0, p.field);
-            ui.painter().line_segment([r.left_bottom(), r.right_top()], Stroke::new(1.5, Color32::from_rgb(230, 70, 80)));
-        }
-        Fill::Solid(c) => drop(ui.painter().rect_filled(r, 4.0, color32(c))),
-        Fill::Gradient { a, b, .. } => gradient(ui, r, color32(a), color32(b)),
-    }
+    crate::fills::fill_box(ui, r, fill);
     ui.painter().rect_stroke(r, 4.0, Stroke::new(1.0, Color32::from_gray(120)), StrokeKind::Inside);
     if on {
         ui.painter().rect_stroke(r.expand(2.0), 5.0, Stroke::new(2.0, p.acc), StrokeKind::Middle);
     }
     let label = format!("{name}の色");
     tip(named(res, ui, on, &label), Tip { name: &label, help: "押すと、カラーサークルで変えられます", ..Default::default() })
-}
-pub fn gradient(ui: &Ui, r: Rect, a: Color32, b: Color32) {
-    let mut m = Mesh::default();
-    for (at, c) in [(r.left_top(), a), (r.right_top(), a), (r.right_bottom(), b), (r.left_bottom(), b)] {
-        m.colored_vertex(at, c);
-    }
-    m.add_triangle(0, 1, 2);
-    m.add_triangle(0, 2, 3);
-    ui.painter().add(m);
 }
 
 /// 見出しの付いた区切り。右端に置くボタンの名前を渡すと、押された時にtrueを返す。

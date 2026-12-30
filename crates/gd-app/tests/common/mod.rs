@@ -204,12 +204,13 @@ pub fn out_of_step(d: &Document) -> Option<String> {
             e.scale(k);
             let near = |p: f64, q: f64| (p - q).abs() < 1e-3 * p.abs().max(1.0);
             let edges = e.strokes.len() == y.effects.strokes.len() && e.strokes.iter().zip(&y.effects.strokes).all(|(p, q)| p.color == q.color && near(p.width, q.width));
-            let look = x.fill_ref() == y.fill_ref()
-                && x.opacity == y.opacity
-                && x.visible == y.visible
-                && x.clip == y.clip
-                && x.paint() == y.paint()
-                && x.mask.is_some() == y.mask.is_some();
+            let fill = match (x.fill_ref().copied(), y.fill_ref().copied()) {
+                (Some(Fill::Pattern { tile, a, b, size, angle }), Some(Fill::Pattern { tile: t, a: c, b: d, size: s, angle: g })) => {
+                    (tile, a, b) == (t, c, d) && near(size * k, s) && near(angle, g)
+                }
+                (p, q) => p == q,
+            };
+            let look = fill && x.opacity == y.opacity && x.visible == y.visible && x.clip == y.clip && x.paint() == y.paint() && x.mask.is_some() == y.mask.is_some();
             if x.twin.is_none() || x.twin != y.twin || !look || !edges || !near(e.blur, y.effects.blur) || x.link().map(|l| l.key) != y.link().map(|l| l.key) {
                 return Some(format!("見た目が違う（倍率{k}）\n{x:?}\n{y:?}"));
             }

@@ -1,0 +1,319 @@
+//! 最初から入っている見本。色・グラデーション・図形・トーンカーブ。
+
+use kurbo::{Affine, BezPath, Circle, Point, Rect, Shape as _};
+
+use crate::{Color, Curves, Fill, Shape, Stops};
+
+/// 色のまとまり。名前のない色は、色の番号で呼ぶ。
+pub struct Colors {
+    pub name: &'static str,
+    pub list: &'static [(&'static str, u32)],
+}
+
+#[rustfmt::skip]
+pub const COLORS: &[Colors] = &[
+    Colors { name: "ゲーム画面", list: &[
+        ("体力", 0xe23b4e), ("体力（少ない）", 0xff8a3c), ("魔力", 0x3f7be8), ("スタミナ", 0x5cc46a), ("経験値", 0xf2c230),
+        ("決定", 0x2fa36b), ("注意", 0xf0a020), ("危険", 0xd23434), ("ふつう", 0xb8bec9), ("良い品", 0x58c26c),
+        ("めずらしい", 0x3f8cf0), ("とてもめずらしい", 0xa65cf0), ("伝説", 0xf59a23), ("文字枠", 0x141a33), ("枠の縁", 0xd8b66a), ("文字", 0xf5f2e8),
+    ] },
+    Colors { name: "あざやか", list: &[("", 0xef4444), ("", 0xf97316), ("", 0xfacc15), ("", 0x22c55e), ("", 0x06b6d4), ("", 0x3b82f6), ("", 0xa855f7), ("", 0xec4899)] },
+    Colors { name: "パステル", list: &[("", 0xfbcfe8), ("", 0xbfdbfe), ("", 0xbbf7d0), ("", 0xfef3c7), ("", 0xe9d5ff), ("", 0xfed7aa), ("", 0xc7f0ee), ("", 0xfecdd3)] },
+    Colors { name: "紙とピンク", list: &[("", 0xf9f8f6), ("", 0xefeceb), ("", 0xebe7e5), ("", 0xdcdcdc), ("", 0xeac3c5), ("", 0x9a928e), ("", 0x6f6863), ("", 0x201c16)] },
+    Colors { name: "大地", list: &[("", 0x78350f), ("", 0x92400e), ("", 0xb45309), ("", 0xd9a066), ("", 0x65a30d), ("", 0x3f6212), ("", 0x44403c), ("", 0xe7dcc8)] },
+    Colors { name: "肌", list: &[("", 0xffe9de), ("", 0xffe0d1), ("", 0xf1c27d), ("", 0xe0ac69), ("", 0xc68642), ("", 0x8d5524), ("", 0x5c3a21), ("", 0xf2a593)] },
+    Colors { name: "夜と星", list: &[("", 0x0f0c29), ("", 0x1b2057), ("", 0x302b63), ("", 0x4a35a8), ("", 0x7c6cf0), ("", 0x8e9eab), ("", 0xffe27a), ("", 0xfff6d6)] },
+    Colors { name: "灰色", list: &[
+        ("", 0x000000), ("", 0x111111), ("", 0x222222), ("", 0x333333), ("", 0x444444), ("", 0x555555), ("", 0x666666), ("", 0x777777),
+        ("", 0x888888), ("", 0x999999), ("", 0xaaaaaa), ("", 0xbbbbbb), ("", 0xcccccc), ("", 0xdddddd), ("", 0xeeeeee), ("", 0xffffff),
+    ] },
+];
+
+/// グラデーションの見本。色は等しい間隔で並ぶ。
+pub struct Ramp {
+    pub name: &'static str,
+    pub group: &'static str,
+    colors: &'static [u32],
+    /// 最初と最後の色の濃さ（%）
+    ends: [u8; 2],
+    round: bool,
+}
+const fn ramp(name: &'static str, group: &'static str, colors: &'static [u32]) -> Ramp {
+    Ramp { name, group, colors, ends: [100, 100], round: false }
+}
+const fn veil(name: &'static str, colors: &'static [u32], ends: [u8; 2], round: bool) -> Ramp {
+    Ramp { name, group: "光と影（透ける）", colors, ends, round }
+}
+
+pub const RAMPS: &[Ramp] = &[
+    ramp("夕焼け", "空", &[0x2b1055, 0x7597de, 0xff7e5f, 0xfeb47b]),
+    ramp("青空", "空", &[0x2f80ed, 0x8fd0ff, 0xeaf7ff]),
+    ramp("朝焼け", "空", &[0x5b7fd6, 0xf6c1d0, 0xffe3b0]),
+    ramp("夜空", "空", &[0x0f0c29, 0x302b63, 0x24243e, 0x8e9eab]),
+    ramp("深い海", "自然", &[0x0f2027, 0x203a43, 0x2c5364, 0x43cea2]),
+    ramp("森", "自然", &[0x134e5e, 0x71b280, 0xd4fc79]),
+    ramp("桜", "自然", &[0xfff1f2, 0xfbcfe8, 0xf9a8d4, 0xeac3c5]),
+    ramp("炎", "自然", &[0xfff3b0, 0xffb02e, 0xf4511e, 0x7a1408]),
+    ramp("金", "金属", &[0xfff3b8, 0xe9b84a, 0xb38728, 0xfcf0b0]),
+    ramp("金の光沢", "金属", &[0xbf953f, 0xfcf6ba, 0xb38728, 0xfbf5b7]),
+    ramp("銀", "金属", &[0xffffff, 0xb9c2cc, 0x76808c, 0xe8edf2]),
+    ramp("銅", "金属", &[0xffe0c2, 0xc77b43, 0x7d3f1c, 0xe8a877]),
+    ramp("水色のボタン", "ボタン", &[0x6fd0ff, 0x2a86e0]),
+    ramp("緑のボタン", "ボタン", &[0x8fe07a, 0x2f9a4a]),
+    ramp("赤のボタン", "ボタン", &[0xff8f7a, 0xd2334a]),
+    ramp("紺のボタン", "ボタン", &[0x5a6bd8, 0x26306f]),
+    ramp("体力の棒", "ボタン", &[0xff9a8a, 0xe23b4e, 0xa31c30]),
+    ramp("虹", "カラフル", &[0xff5f6d, 0xffc371, 0xf9f871, 0x5ee7a0, 0x5aa9ff, 0xb07cff]),
+    ramp("オーロラ", "カラフル", &[0xa8edea, 0xfed6e3, 0xd299c2, 0xfef9d7]),
+    ramp("桃", "カラフル", &[0xffecd2, 0xfcb69f]),
+    ramp("ミント", "カラフル", &[0xa8ff78, 0x78ffd6]),
+    ramp("ぶどう", "カラフル", &[0xe0c3fc, 0x8e6bd8, 0x3a1c71]),
+    ramp("白黒", "カラフル", &[0x000000, 0x808080, 0xffffff]),
+    veil("下を暗く", &[0x000000, 0x000000], [0, 75], false),
+    veil("上を暗く", &[0x000000, 0x000000], [75, 0], false),
+    veil("周りを暗く", &[0x000000, 0x000000, 0x000000], [0, 80], true),
+    veil("中心の光", &[0xffffff, 0xfff6d0], [90, 0], true),
+    veil("夕日の光", &[0xffc36a, 0xff7a4a], [85, 0], true),
+    veil("霧", &[0xffffff, 0xffffff], [0, 85], false),
+];
+
+impl Ramp {
+    pub fn fill(&self) -> Fill {
+        let n = self.colors.len();
+        let at = |i: usize| i as f32 / (n - 1) as f32;
+        let k = |i: usize| (self.ends[0] as f32 + (self.ends[1] as f32 - self.ends[0] as f32) * at(i)) / 100.0;
+        // 周りを暗くする物は、真ん中を広く残す
+        let k = |i: usize| if self.round && self.ends[0] == 0 && i + 1 < n { 0.0 } else { k(i) };
+        let c = |i: usize| {
+            let [r, g, b, _] = Color::hex(self.colors[i]).0;
+            Color([r, g, b, (k(i) * 255.0).round() as u8])
+        };
+        let mid: Vec<_> = (1..n - 1).map(|i| (at(i), c(i))).collect();
+        Fill::Gradient { a: c(0), b: c(n - 1), angle: 0.0, mid: Stops::new(&mid), round: self.round }
+    }
+}
+
+/// 図形の見本。
+pub struct Figure {
+    pub name: &'static str,
+    pub group: &'static str,
+    path: fn() -> BezPath,
+}
+impl Figure {
+    /// 幅と高さの大きい方が100の図形。
+    pub fn shape(&self) -> Shape {
+        Shape::from_path(&(self.path)())
+    }
+}
+
+fn svg(d: &str) -> BezPath {
+    BezPath::from_svg(d).expect("書いてある形は正しい")
+}
+fn poly(points: impl IntoIterator<Item = (f64, f64)>) -> BezPath {
+    let mut p = BezPath::new();
+    points.into_iter().enumerate().for_each(|(i, q)| if i == 0 { p.move_to(q) } else { p.line_to(q) });
+    p.close_path();
+    p
+}
+fn around(n: usize, turn: f64, r: impl Fn(usize) -> f64) -> BezPath {
+    poly((0..n).map(|i| {
+        let a = (i as f64 / n as f64 * 360.0 + turn - 90.0).to_radians();
+        (50.0 + a.cos() * r(i), 50.0 + a.sin() * r(i))
+    }))
+}
+/// `a`から`b`をくり抜く。
+fn minus(a: BezPath, b: BezPath) -> BezPath {
+    let mut a = a;
+    // 回る向きを逆にすると、穴になる
+    let b = if a.area().signum() == b.area().signum() { b.reverse_subpaths() } else { b };
+    a.extend(b.elements().iter().copied());
+    a
+}
+fn circle(x: f64, y: f64, r: f64) -> BezPath {
+    Circle::new((x, y), r).to_path(0.01)
+}
+fn rect(x0: f64, y0: f64, x1: f64, y1: f64, r: f64) -> BezPath {
+    if r > 0.0 { Rect::new(x0, y0, x1, y1).to_rounded_rect(r).to_path(0.01) } else { Rect::new(x0, y0, x1, y1).to_path(0.01) }
+}
+/// 四角い枠の角を、内側へ丸くえぐった形。
+fn notched(x0: f64, y0: f64, x1: f64, y1: f64, r: f64) -> BezPath {
+    let k = r * 0.5523;
+    let mut p = BezPath::new();
+    p.move_to((x0 + r, y0));
+    p.line_to((x1 - r, y0));
+    p.curve_to((x1 - r, y0 + k), (x1 - k, y0 + r), (x1, y0 + r));
+    p.line_to((x1, y1 - r));
+    p.curve_to((x1 - k, y1 - r), (x1 - r, y1 - k), (x1 - r, y1));
+    p.line_to((x0 + r, y1));
+    p.curve_to((x0 + r, y1 - k), (x0 + k, y1 - r), (x0, y1 - r));
+    p.line_to((x0, y0 + r));
+    p.curve_to((x0 + k, y0 + r), (x0 + r, y0 + k), (x0 + r, y0));
+    p.close_path();
+    p
+}
+/// 決まった並びの、ばらついた数（0〜1）。
+fn uneven(i: usize) -> f64 {
+    ((i as f64 * 12.9898).sin() * 43758.5453).rem_euclid(1.0)
+}
+
+pub const FIGURES: &[Figure] = &[
+    Figure { name: "右矢印", group: "矢印", path: || svg("M10 40H70V20L95 50L70 80V60H10Z") },
+    Figure { name: "細い矢印", group: "矢印", path: || svg("M5 47H78L64 33L69 28L91 50L69 72L64 67L78 53H5Z") },
+    Figure { name: "山形", group: "矢印", path: || svg("M20 10L45 10L80 50L45 90L20 90L55 50Z") },
+    Figure { name: "両向き矢印", group: "矢印", path: || svg("M5 50L28 28V42H72V28L95 50L72 72V58H28V72Z") },
+    Figure { name: "まわる矢印", group: "矢印", path: || svg("M50 12A38 38 0 1 0 88 50H76A26 26 0 1 1 50 24V36L72 18L50 0Z") },
+    Figure { name: "ふきだし", group: "ふきだし", path: || svg("M20 10H88A8 8 0 0 1 96 18V58A8 8 0 0 1 88 66H48L26 90V66H20A8 8 0 0 1 12 58V18A8 8 0 0 1 20 10Z") },
+    Figure {
+        name: "丸いふきだし",
+        group: "ふきだし",
+        path: || svg("M50 8C76 8 96 22 96 41C96 60 76 74 50 74C45 74 41 73.500 37 72.600L18 90L23 67.500C11 62 4 52 4 41C4 22 24 8 50 8Z"),
+    },
+    Figure { name: "叫び", group: "ふきだし", path: || around(32, 0.0, |i| if i % 2 == 0 { 42.0 + uneven(i) * 8.0 } else { 30.0 + uneven(i) * 4.0 }) },
+    Figure {
+        name: "考えごと",
+        group: "ふきだし",
+        path: || {
+            let mut p = svg("M26 66C12 66 4 57 5 46C6 37 13 32 20 32C20 18 32 9 45 11C52 3 70 4 75 15C88 14 97 24 95 36C99 46 93 59 80 61C76 70 63 74 54 68C46 75 32 74 26 66Z");
+            p.extend(circle(24.0, 82.0, 6.0).elements().iter().copied());
+            p.extend(circle(11.0, 93.0, 3.5).elements().iter().copied());
+            p
+        },
+    },
+    Figure { name: "ハート", group: "記号", path: || svg("M50 88C20 62 5 44 5 28C5 12 18 4 31 4C41 4 48 10 50 16C52 10 59 4 69 4C82 4 95 12 95 28C95 44 80 62 50 88Z") },
+    Figure { name: "きらめき", group: "記号", path: || svg("M50 0C53 32 68 47 100 50C68 53 53 68 50 100C47 68 32 53 0 50C32 47 47 32 50 0Z") },
+    Figure { name: "チェック", group: "記号", path: || svg("M12 55L38 80L88 18L76 8L38 56L24 42Z") },
+    Figure { name: "バツ", group: "記号", path: || svg("M22 10L50 38L78 10L90 22L62 50L90 78L78 90L50 62L22 90L10 78L38 50L10 22Z") },
+    Figure { name: "プラス", group: "記号", path: || svg("M40 10H60V40H90V60H60V90H40V60H10V40H40Z") },
+    Figure { name: "三日月", group: "記号", path: || svg("M62 6A46 46 0 1 0 94 70A38 38 0 1 1 62 6Z") },
+    Figure { name: "稲妻", group: "記号", path: || svg("M58 0L18 56H46L36 100L82 38H53Z") },
+    Figure { name: "しずく", group: "記号", path: || svg("M50 2C62 24 82 44 82 65A32 32 0 0 1 18 65C18 44 38 24 50 2Z") },
+    Figure {
+        name: "歯車",
+        group: "記号",
+        path: || {
+            let gear = poly((0..8).flat_map(|i| {
+                [(-15.0, 36.0), (-9.0, 48.0), (9.0, 48.0), (15.0, 36.0)].into_iter().map(move |(d, r)| {
+                    let a = (i as f64 * 45.0 + d - 90.0f64).to_radians();
+                    (50.0 + a.cos() * r, 50.0 + a.sin() * r)
+                })
+            }));
+            minus(gear, circle(50.0, 50.0, 16.0))
+        },
+    },
+    Figure { name: "音符", group: "記号", path: || svg("M36 12L86 2V68A15 12 0 1 1 78 57V24L44 31V80A15 12 0 1 1 36 69Z") },
+    Figure { name: "丸枠", group: "枠", path: || minus(circle(50.0, 50.0, 48.0), circle(50.0, 50.0, 41.0)) },
+    Figure { name: "四角枠", group: "枠", path: || minus(rect(0.0, 15.0, 100.0, 85.0, 0.0), rect(5.0, 20.0, 95.0, 80.0, 0.0)) },
+    Figure { name: "角丸枠", group: "枠", path: || minus(rect(0.0, 15.0, 100.0, 85.0, 14.0), rect(5.0, 20.0, 95.0, 80.0, 9.0)) },
+    Figure { name: "飾り枠", group: "枠", path: || minus(notched(0.0, 15.0, 100.0, 85.0, 14.0), notched(4.0, 19.0, 96.0, 81.0, 13.0)) },
+    Figure { name: "えぐれた札", group: "枠", path: || notched(0.0, 25.0, 100.0, 75.0, 14.0) },
+    Figure { name: "ひし形", group: "枠", path: || svg("M50 0L100 50L50 100L0 50Z") },
+    Figure { name: "六角形", group: "枠", path: || around(6, 30.0, |_| 50.0) },
+    Figure { name: "八角形", group: "枠", path: || around(8, 22.5, |_| 50.0) },
+    Figure { name: "平行四辺形", group: "枠", path: || svg("M22 25H100L78 75H0Z") },
+    Figure { name: "盾", group: "枠", path: || svg("M50 2C64 12 78 16 92 16V50C92 74 74 90 50 98C26 90 8 74 8 50V16C22 16 36 12 50 2Z") },
+    Figure { name: "リボン", group: "帯", path: || svg("M0 32H100L88 50L100 68H0L12 50Z") },
+    Figure { name: "折れたリボン", group: "帯", path: || svg("M14 30H86V38H100L91 52L100 66H78V60H22V66H0L9 52L0 38H14Z") },
+    Figure { name: "名札", group: "帯", path: || svg("M0 30H78L100 50L78 70H0Z") },
+    Figure { name: "しおり", group: "帯", path: || svg("M28 0H72V100L50 78L28 100Z") },
+    Figure { name: "ギザギザの丸", group: "帯", path: || around(40, 0.0, |i| if i % 2 == 0 { 50.0 } else { 44.0 }) },
+    Figure { name: "爆発", group: "効果", path: || around(24, 0.0, |i| if i % 2 == 0 { 50.0 - if i % 4 == 0 { 0.0 } else { 10.0 } } else { 26.0 }) },
+    Figure {
+        name: "集中線",
+        group: "効果",
+        path: || {
+            // 外の四角い枠から、真ん中へ向かう細い三角を並べる
+            let mut p = BezPath::new();
+            const N: usize = 64;
+            for i in 0..N {
+                let a = (i as f64 + uneven(i) * 0.7) / N as f64 * 360.0;
+                let edge = |a: f64| {
+                    let (s, c) = a.to_radians().sin_cos();
+                    let k = 50.0 / s.abs().max(c.abs());
+                    (50.0 + c * k, 50.0 + s * k)
+                };
+                let (s, c) = a.to_radians().sin_cos();
+                let (r, w) = (24.0 + uneven(i + 100) * 14.0, 0.9 + uneven(i + 200) * 1.3);
+                p.extend(poly([edge(a - w), edge(a + w), (50.0 + c * r, 50.0 + s * r)]).elements().iter().copied());
+            }
+            p
+        },
+    },
+    Figure {
+        name: "流れる線",
+        group: "効果",
+        path: || {
+            let mut p = BezPath::new();
+            for i in 0..18 {
+                let (y, w) = (i as f64 / 17.0 * 60.0 + 20.0, 0.4 + uneven(i) * 1.2);
+                let (x0, x1) = (uneven(i + 50) * 30.0 * (i % 5).min(1) as f64, 100.0 - uneven(i + 90) * 40.0 * ((i + 2) % 5).min(1) as f64);
+                p.extend(poly([(x0, y), (x0 + (x1 - x0) * 0.4, y - w), (x1, y), (x0 + (x1 - x0) * 0.4, y + w)]).elements().iter().copied());
+            }
+            p
+        },
+    },
+    Figure { name: "葉", group: "自然", path: || svg("M90 10C46 8 10 40 12 84L4 92L8 96L16 88C60 90 92 54 90 10Z") },
+    Figure {
+        name: "花",
+        group: "自然",
+        path: || {
+            let petal = svg("M50 50C30 34 32 6 50 2C68 6 70 34 50 50Z");
+            let mut p = BezPath::new();
+            for i in 0..5 {
+                let turn = Affine::rotate_about((i as f64 * 72.0).to_radians(), Point::new(50.0, 50.0));
+                p.extend((turn * petal.clone()).elements().iter().copied());
+            }
+            p
+        },
+    },
+    Figure {
+        name: "桜",
+        group: "自然",
+        path: || {
+            let petal = svg("M50 50C30 36 30 14 43 3L50 11L57 3C70 14 70 36 50 50Z");
+            let mut p = BezPath::new();
+            for i in 0..5 {
+                let turn = Affine::rotate_about((i as f64 * 72.0).to_radians(), Point::new(50.0, 50.0));
+                p.extend((turn * petal.clone()).elements().iter().copied());
+            }
+            p
+        },
+    },
+    Figure { name: "雲", group: "自然", path: || svg("M24 76C10 76 2 67 3 57C4 47 12 42 20 43C20 28 33 19 46 23C53 12 74 13 79 29C91 28 99 39 97 51C97 66 88 76 76 76Z") },
+    Figure { name: "炎", group: "自然", path: || svg("M52 0C56 20 82 34 82 64A32 34 0 0 1 18 64C18 50 26 40 32 30C34 40 38 44 42 44C50 34 44 16 52 0Z") },
+];
+
+/// トーンカーブの見本。
+pub struct Tone {
+    pub name: &'static str,
+    /// 全体・赤・緑・青
+    curves: [&'static [[f64; 2]]; 4],
+}
+impl Tone {
+    pub fn curves(&self) -> Curves {
+        let [all, red, green, blue] = self.curves.map(<[_]>::to_vec);
+        Curves { all, red, green, blue }
+    }
+}
+const fn tone(name: &'static str, all: &'static [[f64; 2]]) -> Tone {
+    Tone { name, curves: [all, &[], &[], &[]] }
+}
+pub const TONES: &[Tone] = &[
+    tone("元のまま", &[]),
+    tone("明るく", &[[0.0, 0.0], [0.45, 0.58], [1.0, 1.0]]),
+    tone("暗く", &[[0.0, 0.0], [0.55, 0.42], [1.0, 1.0]]),
+    tone("くっきり（弱）", &[[0.0, 0.0], [0.25, 0.21], [0.75, 0.79], [1.0, 1.0]]),
+    tone("くっきり（中）", &[[0.0, 0.0], [0.25, 0.17], [0.75, 0.83], [1.0, 1.0]]),
+    tone("くっきり（強）", &[[0.0, 0.0], [0.25, 0.11], [0.75, 0.89], [1.0, 1.0]]),
+    tone("やわらかく", &[[0.0, 0.12], [0.25, 0.31], [0.75, 0.76], [1.0, 0.94]]),
+    tone("色あせ", &[[0.0, 0.18], [0.5, 0.54], [1.0, 0.9]]),
+    tone("明暗を逆に", &[[0.0, 1.0], [1.0, 0.0]]),
+    Tone { name: "夕方", curves: [&[], &[[0.0, 0.03], [0.5, 0.62], [1.0, 1.0]], &[[0.0, 0.0], [0.5, 0.49], [1.0, 0.94]], &[[0.0, 0.08], [0.5, 0.4], [1.0, 0.8]]] },
+    Tone {
+        name: "夜",
+        curves: [&[[0.0, 0.0], [0.5, 0.38], [1.0, 0.82]], &[[0.0, 0.0], [0.5, 0.4], [1.0, 0.86]], &[[0.0, 0.0], [0.5, 0.47], [1.0, 0.95]], &[[0.0, 0.08], [0.5, 0.6], [1.0, 1.0]]],
+    },
+    Tone {
+        name: "フィルム風",
+        curves: [&[], &[[0.0, 0.0], [0.25, 0.18], [0.75, 0.86], [1.0, 1.0]], &[[0.0, 0.0], [0.25, 0.22], [0.75, 0.8], [1.0, 1.0]], &[[0.0, 0.16], [0.5, 0.5], [1.0, 0.84]]],
+    },
+];

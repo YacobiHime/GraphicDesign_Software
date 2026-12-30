@@ -152,8 +152,7 @@ pub(crate) fn describe(doc: &Document, name: &str, list: &[(&Item, Cut)]) -> Lay
                 .filter_map(|(id, b)| {
                     let Content::Text(t) = &doc.layer(*id)?.content else { return None };
                     let color = match t.fill {
-                        Fill::Solid(c) => c,
-                        Fill::Gradient { a, .. } => a,
+                        Fill::Solid(c) | Fill::Gradient { a: c, .. } | Fill::Pattern { a: c, .. } => c,
                         Fill::None => Color::WHITE,
                     };
                     Some(TextInfo {

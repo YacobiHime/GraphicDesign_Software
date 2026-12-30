@@ -26,10 +26,14 @@ impl Layer {
         self.visit_mut(&mut |l| {
             match &mut l.content {
                 Content::Image { .. } | Content::Paint { .. } => (l.xf.sx, l.xf.sy) = (l.xf.sx * k, l.xf.sy * k),
-                Content::Text(t) => t.size *= k,
+                Content::Text(t) => {
+                    t.size *= k;
+                    t.fill.scale(k);
+                }
                 Content::Shape(s) => {
                     (s.w, s.h, s.radius) = (s.w * k, s.h * k, s.radius * k);
                     s.line.iter_mut().for_each(|w| *w *= k);
+                    s.fill.scale(k);
                 }
                 Content::Folder(f) => {
                     f.part.iter_mut().for_each(|p| p.scale(k));

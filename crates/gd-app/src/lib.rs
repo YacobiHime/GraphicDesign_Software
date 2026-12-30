@@ -1,11 +1,14 @@
 //! 画面と操作。
 
+mod book;
 mod canvas;
 pub mod commands;
 pub mod dialogs;
+mod fills;
 mod icons;
 pub mod jobs;
 pub mod keys;
+pub mod library;
 mod materials;
 mod panels;
 mod parts;
@@ -82,12 +85,19 @@ pub struct App {
     pub tool: Tool,
     /// 次に描く図形
     pub shape: usize,
+    /// 見本帳で選んだ図形。`shape`が`SHAPES`の外の時に使う
+    stamp: Option<(String, gd_core::Shape)>,
     pub color: Color,
     pub color2: Color,
     hsv: Hsv,
     fonts: Arc<Fonts>,
     pub set: Settings,
     saved_set: Settings,
+    pub book: Option<book::Book>,
+    pub library: library::Library,
+    saved_library: library::Library,
+    /// 「画面いっぱいに敷く」を押した時の塗り
+    backdrop: Option<gd_core::Fill>,
     dir: Option<PathBuf>,
     pub dialog: Option<Dialog>,
     pub ask: Option<Ask>,
@@ -150,6 +160,7 @@ impl App {
         theme::install_fonts(ctx, &fonts);
         let set = dir.as_deref().map(Settings::load).unwrap_or_default();
         theme::apply(ctx, set.dark);
+        let library = dir.as_deref().map(library::Library::load).unwrap_or_default();
         let (jobs, lost) = Jobs::new(ctx, dir.as_deref());
         let mut app = App {
             tabs: vec![],
@@ -158,6 +169,11 @@ impl App {
             home: true,
             tool: Tool::Select,
             shape: 0,
+            stamp: None,
+            book: None,
+            backdrop: None,
+            saved_library: library.clone(),
+            library,
             color: Color::WHITE,
             color2: Color::hex(0x1b2057),
             hsv: Hsv { h: 0.0, s: 0.0, v: 1.0 },
@@ -433,6 +449,9 @@ impl App {
             if editing(self) {
                 egui::CentralPanel::no_frame().show(ui, |ui| self.canvas(ui));
             }
+            if editing(self) {
+                self.book(&ctx);
+            }
         }
         self.dialogs(&ctx);
         self.toast_area(&ctx, if self.home { 24.0 } else { 46.0 });
@@ -487,6 +506,10 @@ impl eframe::App for App {
                 self.saved_set = self.set.clone();
             }
         }
+        if self.library != self.saved_library && !ctx.input(|i| i.pointer.any_down()) {
+            self.dir.iter().for_each(|d| self.library.save(d));
+            self.saved_library = self.library.clone();
+        }
         let title = match self.tab() {
             Some(t) => format!("{}{} - {NAME}", t.name, if t.is_modified() { " *" } else { "" }),
             None => NAME.into(),
@@ -502,6 +525,9 @@ impl eframe::App for App {
 
     fn on_exit(&mut self) {
         self.dir.iter().for_each(|d| self.set.save(d));
+        if self.library != self.saved_library {
+            self.dir.iter().for_each(|d| self.library.save(d));
+        }
         // 閉じるかを聞けないまま終わる時は、控えを残す
         let keep = !self.discard && self.tabs.iter().any(|t| self.unsaved(t));
         if keep {

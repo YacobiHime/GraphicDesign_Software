@@ -10,6 +10,8 @@ use gd_render::Renderer;
 use crate::{
     App,
     commands::{self, Cmd, Edge},
+    fills::book_button,
+    library::Page,
     state::{SHAPES, TOOLS, Target, Tool, tool_info},
     theme::{bold, checker, color32, font, icon, pal},
     widgets::*,
@@ -166,6 +168,7 @@ impl App {
                     if let Some(n) = seg(ui, &names, self.shape, None) {
                         self.shape = n;
                     }
+                    self.stamp_chip(ui);
                 }
                 if matches!(self.tool, Tool::Shape | Tool::Text | Tool::Fill | Tool::Drop) {
                     ui.label("色");
@@ -641,7 +644,12 @@ impl App {
             y += h;
             match n {
                 0 => {
-                    if let Some(r) = self.pane(ui, 0, area, "色", |_, _| {}) {
+                    let head = |a: &mut Self, ui: &mut Ui| {
+                        if book_button(ui, a.book.is_some()).clicked() {
+                            a.toggle_book(None);
+                        }
+                    };
+                    if let Some(r) = self.pane(ui, 0, area, "色", head) {
                         self.body(ui, r.shrink2(vec2(12.0, 10.0)), |a, ui| a.color_pane(ui));
                     }
                 }
@@ -671,11 +679,11 @@ impl App {
 
     // ---- 色
 
-    fn current_color(&self) -> Color {
+    pub fn current_color(&self) -> Color {
         let t = &self.tabs[self.cur];
         t.one().and_then(|l| t.target.get(l)).unwrap_or(self.color)
     }
-    fn apply_color(&mut self, c: Color) {
+    pub fn apply_color(&mut self, c: Color) {
         let t = &mut self.tabs[self.cur];
         let target = t.target;
         if t.one().is_some_and(|l| target.get(l).is_some()) {
@@ -980,7 +988,9 @@ impl App {
             });
         }
         if !l.is_folder() {
-            section(ui, "スタイル", None, |ui| self.styles(ui, l, run));
+            if section(ui, "スタイル", Some("もっと見る"), |ui| self.styles(ui, l, run)) {
+                *run = Some(Cmd::Book(Page::Style));
+            }
         }
         // 描いている間は、ブラシの設定を見やすくするために短くする
         if matches!(self.tool, Tool::Brush | Tool::Eraser) && !pro {
@@ -989,35 +999,8 @@ impl App {
         let shape = if let Content::Shape(s) = &l.content { Some(s) } else { None };
         {
             section(ui, "見た目", None, |ui| {
-                let t = &mut self.tabs[cur];
                 if let Some(f) = l.fill_ref() {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("塗り").color(pal(ui).sub));
-                        let grad = matches!(f, Fill::Gradient { .. });
-                        if chip(ui, &f.first().map_or(Fill::None, Fill::Solid), t.target == Target::Fill, "塗り").clicked() {
-                            t.target = Target::Fill;
-                        }
-                        if let Fill::Gradient { b, .. } = f
-                            && chip(ui, &Fill::Solid(*b), t.target == Target::Fill2, "グラデーションの下").clicked()
-                        {
-                            t.target = Target::Fill2;
-                        }
-                        ui.with_layout(Layout::right_to_left(EAlign::Center), |ui| {
-                            if quiet(ui, if grad { "1色にする" } else { "グラデーションにする" }).clicked() {
-                                *run = Some(Cmd::Gradient);
-                            }
-                        });
-                    });
-                    if pro
-                        && let Fill::Gradient { angle, .. } = f
-                        && let Some(v) = Bar::new("向き", -180.0..=180.0, "°").show(ui, *angle)
-                    {
-                        t.edit_sel("グラデーションの向き", Some("angle"), |l| {
-                            if let Some(Fill::Gradient { angle, .. }) = l.fill_mut() {
-                                *angle = v
-                            }
-                        });
-                    }
+                    self.fill_props(ui, l, f, run);
                 }
                 shape.into_iter().for_each(|s| self.line_props(ui, s, run));
                 let t = &mut self.tabs[cur];
@@ -1164,7 +1147,7 @@ impl App {
         let w = (ui.available_width() - 12.0) / 3.0;
         let text = matches!(l.content, Content::Text(_));
         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-        for (r, row) in STYLES.chunks(3).enumerate() {
+        for (r, row) in STYLES[..6].chunks(3).enumerate() {
             ui.horizontal(|ui| {
                 for (c, s) in row.iter().enumerate() {
                     let i = r * 3 + c;

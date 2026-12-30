@@ -1,0 +1,262 @@
+//! 見本帳と、塗りの欄の操作の検査。
+
+mod common;
+
+use std::sync::Arc;
+
+use common::*;
+use eframe::egui::{Key, Modifiers, vec2};
+use egui_kittest::kittest::Queryable;
+use gd_app::{
+    commands::Cmd,
+    library::{Library, MINE, Page, stock},
+    state::{Target, Tool},
+};
+use gd_core::*;
+
+fn fill(s: &mut Window, id: Id) -> Fill {
+    *s.doc().layer(id).unwrap().fill_ref().unwrap()
+}
+fn two() -> Document {
+    page(vec![shape(2, 100.0, 100.0, 200.0, 100.0, 0x3a6fd8), text(3, 100.0, 300.0, 80.0, "はじめる")])
+}
+
+#[test]
+fn samples_change_what_is_selected() {
+    let mut s = start(None);
+    s.open("a", two());
+    s.click(150.0, 150.0);
+    // 色の枠の「見本帳」で開く
+    s.press("見本帳");
+    assert!(s.app().book.is_some());
+    s.press("色 体力");
+    assert_eq!(fill(&mut s, 2), Fill::Solid(Color::hex(0xe23b4e)));
+    s.press("グラデーションの見本");
+    s.press("グラデ 夕焼け");
+    assert_eq!(fill(&mut s, 2).stops().len(), 4);
+    // 柄に変えても元に戻せて、選んだ物だけが変わる
+    s.press("柄の見本");
+    s.press("柄 水玉");
+    assert!(matches!(fill(&mut s, 2), Fill::Pattern { tile: Tile::Dots, .. }));
+    assert_eq!(fill(&mut s, 3), Fill::Solid(Color::BLACK));
+    s.key(CTRL, Key::Z);
+    assert_eq!(fill(&mut s, 2).stops().len(), 4);
+    s.key(CTRL, Key::Z);
+    s.key(CTRL, Key::Z);
+    assert_eq!(fill(&mut s, 2), Fill::Solid(Color::hex(0x3a6fd8)));
+    // 1色の物に柄を付けると、元の色が下に残る
+    s.press("柄 星");
+    let Fill::Pattern { a, b, .. } = fill(&mut s, 2) else { panic!() };
+    assert_eq!(b, Color::hex(0x3a6fd8));
+    assert_ne!(a, b);
+    // 柄を選び直しても、色はそのまま
+    s.press("柄 市松");
+    let Fill::Pattern { tile, a: a2, b: b2, .. } = fill(&mut s, 2) else { panic!() };
+    assert_eq!((tile, a2, b2), (Tile::Checker, a, b));
+    s.press("スタイルの見本");
+    s.tab().select(vec![2, 3]);
+    s.press("スタイル 氷");
+    for id in [2, 3] {
+        assert_eq!(s.doc().layer(id).unwrap().effects.strokes.len(), 2);
+    }
+    // 使った物は「最近」に出て、新しい物が先に来る
+    let names: Vec<_> = s.app().library.recent.iter().map(|e| e.name.clone()).collect();
+    assert_eq!(names, ["氷", "市松", "星", "水玉", "夕焼け", "体力"]);
+    s.press("見本帳を閉じる");
+    assert!(s.app().book.is_none());
+}
+
+#[test]
+fn searching_and_folding_groups() {
+    let mut s = start(None);
+    s.open("a", two());
+    s.key(Modifiers::NONE, Key::F6);
+    s.press("図形の見本");
+    assert!(s.h.query_by_label("図形 ハート").is_some());
+    s.press("まとまり 記号");
+    assert!(s.h.query_by_label("図形 ハート").is_none());
+    // 探す時は、閉じたまとまりの中も見つかる。ひらがなでもよい
+    s.app().book.as_mut().unwrap().query = "はーと".into();
+    s.steps(2);
+    assert!(s.h.query_by_label("図形 ハート").is_some() && s.h.query_by_label("図形 右矢印").is_none());
+    s.app().book.as_mut().unwrap().query = "矢印".into();
+    s.steps(2);
+    assert!(s.h.query_by_label("図形 右矢印").is_some() && s.h.query_by_label("図形 山形").is_some());
+    s.key(Modifiers::NONE, Key::F6);
+    assert!(s.app().book.is_none());
+}
+
+#[test]
+fn a_figure_is_drawn_by_dragging() {
+    let mut s = start(None);
+    s.open("a", two());
+    s.run(Cmd::Book(Page::Figure));
+    s.press("図形 ハート");
+    assert_eq!(s.app().tool, Tool::Shape);
+    s.app().book = None;
+    s.steps(2);
+    s.drag([400.0, 100.0], [600.0, 200.0]);
+    let id = s.tab().sel[0];
+    let Content::Shape(h) = s.doc().layer(id).unwrap().content.clone() else { panic!() };
+    assert_eq!((h.kind, h.w, h.h), (ShapeKind::Path, 200.0, 100.0));
+    // Shiftで、元の縦横の割合になる
+    s.app().set_tool(Tool::Shape);
+    let (a, b) = (s.at(400.0, 300.0), s.at(500.0, 330.0));
+    s.h.event(eframe::egui::Event::PointerMoved(a));
+    s.steps(1);
+    s.button(a, eframe::egui::PointerButton::Primary, true);
+    s.hold(Modifiers::SHIFT);
+    s.h.event(eframe::egui::Event::PointerMoved(b));
+    s.steps(1);
+    s.button(b, eframe::egui::PointerButton::Primary, false);
+    s.hold(Modifiers::NONE);
+    s.steps(1);
+    let id = s.tab().sel[0];
+    let Content::Shape(k) = s.doc().layer(id).unwrap().content.clone() else { panic!() };
+    let want = stock().iter().find_map(|e| if let (gd_app::library::Item::Figure(f), "ハート") = (&e.item, &*e.name) { Some(f.w / f.h) } else { None }).unwrap();
+    assert!((k.w / k.h - want).abs() < 0.03, "{} {}", k.w, k.h);
+    // 押すだけでも置ける。普通の図形に戻すこともできる
+    s.app().set_tool(Tool::Shape);
+    s.click(200.0, 450.0);
+    let id = s.tab().sel[0];
+    assert!(matches!(&s.doc().layer(id).unwrap().content, Content::Shape(s) if s.kind == ShapeKind::Path && s.w > 40.0));
+    s.app().set_tool(Tool::Shape);
+    s.press("円");
+    s.click(300.0, 500.0);
+    let id = s.tab().sel[0];
+    assert!(matches!(&s.doc().layer(id).unwrap().content, Content::Shape(s) if s.kind == ShapeKind::Ellipse));
+}
+
+#[test]
+fn stops_of_a_gradient_are_edited_on_the_bar() {
+    let mut s = start(None);
+    s.open("a", two());
+    s.click(150.0, 150.0);
+    s.press("グラデーションにする");
+    let f = fill(&mut s, 2);
+    assert_eq!((f.stops().len(), f.first()), (2, Some(Color::hex(0x3a6fd8))));
+    // 帯の真ん中を押すと、間の色が増えて、その色が選ばれる
+    let bar = s.h.get_by_label("色の並び");
+    bar.scroll_to_me();
+    s.steps(3);
+    let r = s.h.get_by_label("色の並び").rect();
+    s.click_at(r.min + vec2(8.0 + (r.width() - 16.0) * 0.5, 10.0));
+    let f = fill(&mut s, 2);
+    assert_eq!(f.stops().len(), 3);
+    assert!((f.stops()[1].0 - 0.5).abs() < 0.02);
+    assert_eq!(s.tab().target, Target::Mid(0));
+    s.press("#ffd978");
+    assert_eq!(fill(&mut s, 2).stops()[1].1, Color::hex(0xffd978));
+    // つまみを引くと、場所が変わる
+    let a = s.h.get_by_label("グラデーションの途中の色1").rect().center();
+    s.drag_at(a, a + vec2((r.width() - 16.0) * 0.25, 0.0));
+    let at = fill(&mut s, 2).stops()[1].0;
+    assert!((at - 0.75).abs() < 0.03, "{at}");
+    // 引いている間の変化は、1回で元に戻る
+    s.key(CTRL, Key::Z);
+    assert!((fill(&mut s, 2).stops()[1].0 - 0.5).abs() < 0.02);
+    s.press("色の並びを逆にする");
+    assert_eq!(fill(&mut s, 2).stops()[2].1, Color::hex(0x3a6fd8));
+    s.press("円形のグラデーション");
+    assert!(matches!(fill(&mut s, 2), Fill::Gradient { round: true, .. }));
+    // ダブルクリックで外す
+    let a = s.h.get_by_label("グラデーションの途中の色1").rect().center();
+    s.click_at(a);
+    s.click_at(a);
+    s.steps(2);
+    assert_eq!(fill(&mut s, 2).stops().len(), 2);
+    // 1色に戻し、柄にもできる
+    s.press("柄にする");
+    assert!(matches!(fill(&mut s, 2), Fill::Pattern { .. }));
+    s.press("下を透かす");
+    assert!(matches!(fill(&mut s, 2), Fill::Pattern { b: Color([.., 0]), .. }));
+    s.press("1色にする");
+    assert!(matches!(fill(&mut s, 2), Fill::Solid(_)));
+}
+
+#[test]
+fn a_picture_gets_a_clipped_layer_on_top() {
+    let mut s = start(None);
+    let mut d = page(vec![]);
+    let px = Arc::new([200, 100, 50, 255].repeat(80 * 60));
+    d.assets.insert(5, Arc::new(Asset { name: "絵".into(), width: 80, height: 60, origin: [0, 0], source: None, pixels: px }));
+    let mut l = Layer::new(2, Content::Image { asset: 5, nine: None });
+    l.xf = Xf::at(300.0, 200.0);
+    d.screens[0].layers.push(l);
+    s.open("a", d);
+    s.tab().select(vec![2]);
+    s.run(Cmd::Book(Page::Tile));
+    s.press("柄 水玉");
+    let list = &s.doc().screens[0].layers;
+    assert_eq!(list.len(), 2);
+    assert!(list[1].clip && list[1].name == "水玉" && (list[1].xf.x, list[1].xf.y) == (300.0, 200.0));
+    assert!(matches!(&list[1].content, Content::Shape(s) if (s.w, s.h) == (80.0, 60.0)));
+    // 何も選んでいない時は、画面に敷くかを選べる
+    s.tab().select(vec![]);
+    s.press("柄 斜めじま");
+    assert_eq!(s.doc().screens[0].layers.len(), 2);
+    s.press("画面いっぱいに敷く");
+    let l = &s.doc().screens[0].layers;
+    assert!(l.len() == 3 && matches!(&l[0].content, Content::Shape(s) if (s.w, s.h) == (800.0, 600.0)));
+}
+
+#[test]
+fn own_samples_stay_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = start(Some(dir.path()));
+    let mut d = two();
+    // 絵を並べた柄
+    let px = Arc::new([200, 100, 50, 255, 0, 0, 0, 0].repeat(8 * 8));
+    d.assets.insert(5, Arc::new(Asset { name: "布".into(), width: 16, height: 8, origin: [0, 0], source: None, pixels: px }));
+    *d.layer_mut(2).unwrap().fill_mut().unwrap() = Fill::Pattern { tile: Tile::Image(5), a: Color::BLACK, b: Color::WHITE, size: 16.0, angle: 0.0 };
+    s.open("a", d);
+    s.tab().select(vec![2]);
+    s.run(Cmd::Book(Page::Tile));
+    s.press("今の柄を保存");
+    s.tab().select(vec![3]);
+    s.run(Cmd::Style(3));
+    s.run(Cmd::Book(Page::Style));
+    s.press("今の見た目を保存");
+    s.run(Cmd::Book(Page::Ramp));
+    s.press("今のグラデーションを保存");
+    // グラデーションでない物は、保存せずに理由を伝える
+    s.tab().select(vec![2]);
+    s.press("今のグラデーションを保存");
+    assert!(s.app().toast.as_ref().unwrap().text.contains("グラデーションで塗った"));
+    let names: Vec<_> = s.app().library.entries.iter().map(|e| (e.group.clone(), e.name.clone())).collect();
+    assert_eq!(names, [(MINE.into(), "柄 1".into()), (MINE.into(), "スタイル 1".into()), (MINE.into(), "グラデーション 1".to_string())]);
+    s.steps(3);
+    drop(s);
+
+    let mut s = start(Some(dir.path()));
+    assert_eq!(s.app().library.entries.len(), 3);
+    s.open("b", two());
+    s.tab().select(vec![2]);
+    s.run(Cmd::Book(Page::Tile));
+    s.press("柄 柄 1");
+    // 絵は、使う作品の中に写る
+    let Fill::Pattern { tile: Tile::Image(id), .. } = fill(&mut s, 2) else { panic!() };
+    assert_eq!((s.doc().assets[&id].width, s.doc().used_assets().len()), (16, 1));
+    // 保存した見た目は、どの大きさの文字でも同じ割合になる
+    s.tab().doc.layer_mut(3).unwrap().transform(kurbo::Point::ZERO, 0.5, 0.0);
+    s.tab().select(vec![3]);
+    s.run(Cmd::Book(Page::Style));
+    s.press("スタイル スタイル 1");
+    assert_eq!(s.doc().layer(3).unwrap().effects.strokes[0].width, 3.0);
+    // 消すと、絵のファイルを使う物もなくなる
+    let ids = s.app().library.entries.iter().map(|e| e.id).collect();
+    s.app().library.remove(&ids);
+    s.steps(3);
+    assert!(s.app().library.pictures.is_empty() && s.app().library.recent.is_empty());
+    drop(s);
+    assert!(Library::load(dir.path()).entries.is_empty());
+}
+
+#[test]
+fn a_broken_library_is_kept_aside() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("library")).unwrap();
+    std::fs::write(dir.path().join("library/library.json"), b"{ broken").unwrap();
+    assert_eq!(Library::load(dir.path()), Library::default());
+    assert!(dir.path().join("library/library-読めなかった物.json").exists());
+}

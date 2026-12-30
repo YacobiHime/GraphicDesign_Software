@@ -83,7 +83,7 @@ fn a_change_inside_reaches_the_other_and_words_stay() {
     edit(&mut d, &[b], |d| text_mut(kid_mut(d, b, 1)).text = "つづきから".into());
     assert_eq!((text(kid(&d, a, 1)).text.as_str(), text(kid(&d, b, 1)).text.as_str()), ("はじめる", "つづきから"));
     // 写しの方を直しても、元の方へ移る
-    assert_eq!(edit(&mut d, &[b], |d| *kid_mut(d, b, 0).fill_mut().unwrap() = Fill::Gradient { a: Color::WHITE, b: Color::BLACK, angle: 30.0 }), 1);
+    assert_eq!(edit(&mut d, &[b], |d| *kid_mut(d, b, 0).fill_mut().unwrap() = Fill::Gradient { a: Color::WHITE, b: Color::BLACK, angle: 30.0, mid: Stops::NONE, round: false }), 1);
     assert_eq!(kid(&d, a, 0).fill_ref(), kid(&d, b, 0).fill_ref());
     edit(&mut d, &[a], |d| {
         text_mut(kid_mut(d, a, 1)).size = 30.0;

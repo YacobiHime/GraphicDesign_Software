@@ -11,6 +11,7 @@ use gd_render::Renderer;
 
 use crate::{
     App, Ask, Dialog,
+    library::Page,
     state::{Tab, Target, Tool},
 };
 
@@ -62,6 +63,13 @@ pub enum Cmd {
     Shadow,
     Glow,
     Gradient,
+    /// 塗りを、1色・グラデーション・柄にする
+    FillKind(usize),
+    /// 最後に選んだ見本を、画面いっぱいに敷く
+    Backdrop,
+    /// 見本帳の、決まったページを開く
+    Book(Page),
+    Books,
     Vertical,
     ResetAdjust,
     FlipH,
@@ -151,6 +159,12 @@ pub const COMMANDS: &[Info] = &[
     i(Cmd::Shadow, "影を付ける・外す", "", "ドロップシャドウ シャドウ かげ"),
     i(Cmd::Glow, "光彩を付ける・外す", "", "グロー 外側 発光 ネオン ひかり"),
     i(Cmd::Gradient, "グラデーション・1色", "", "グラデ 塗り"),
+    i(Cmd::Books, "見本帳を開く・閉じる", "F6", "素材 スウォッチ ライブラリ テンプレート カタログ パターン シェイプ"),
+    i(Cmd::Book(Page::Color), "見本帳：色", "", "スウォッチ カラー パレット"),
+    i(Cmd::Book(Page::Ramp), "見本帳：グラデーション", "", "グラデ"),
+    i(Cmd::Book(Page::Tile), "見本帳：柄", "", "パターン 模様 水玉 しましま トーン 網点"),
+    i(Cmd::Book(Page::Style), "見本帳：スタイル", "", "グラフィックスタイル レイヤースタイル 飾り フチ"),
+    i(Cmd::Book(Page::Figure), "見本帳：図形", "", "シェイプ カスタムシェイプ シンボル ふきだし 矢印 ハート 集中線"),
     i(Cmd::Tool(Tool::Text), "文字を置く", "T", "テキスト もじ 文字入れ"),
     i(Cmd::EditText, "文字を書き換える", "Enter", "テキスト 編集 打ち直す"),
     i(Cmd::Vertical, "縦書き・横書き", "", "たてがき 縦組み テキスト"),
@@ -287,7 +301,7 @@ pub const MENUS: &[(&str, &[Option<Cmd>])] = &[
     ("部品", &[Some(Cmd::MakePart), Some(Cmd::MakeButton), None, Some(Cmd::EnterPart), Some(Cmd::LeavePart), None, Some(Cmd::LinkCopy), Some(Cmd::LinkSame), Some(Cmd::Unlink), None, Some(Cmd::Slice), Some(Cmd::DropStates), None, Some(Cmd::MarkExport), Some(Cmd::ExportGame)]),
     ("選択", &[Some(Cmd::SelectAll), Some(Cmd::Deselect), None, Some(Cmd::Tool(Tool::Region)), Some(Cmd::RegionKeep), Some(Cmd::RegionCut), Some(Cmd::RegionSplit)]),
     ("効果", &[Some(Cmd::AddStroke), Some(Cmd::Shadow), Some(Cmd::Glow), Some(Cmd::Gradient), Some(Cmd::Blur), Some(Cmd::Line), None, Some(Cmd::Vertical), Some(Cmd::Ruby), None, Some(Cmd::ResetAdjust), Some(Cmd::ResetCurves)]),
-    ("表示", &[Some(Cmd::ZoomIn), Some(Cmd::ZoomOut), Some(Cmd::Fit), Some(Cmd::FitScreen), Some(Cmd::Actual), None, Some(Cmd::FlipView), Some(Cmd::ResetRotation), Some(Cmd::HidePanels), None, Some(Cmd::LayersSide), Some(Cmd::Look), Some(Cmd::Labels), Some(Cmd::Pro)]),
+    ("表示", &[Some(Cmd::ZoomIn), Some(Cmd::ZoomOut), Some(Cmd::Fit), Some(Cmd::FitScreen), Some(Cmd::Actual), None, Some(Cmd::FlipView), Some(Cmd::ResetRotation), Some(Cmd::HidePanels), Some(Cmd::Books), None, Some(Cmd::LayersSide), Some(Cmd::Look), Some(Cmd::Labels), Some(Cmd::Pro)]),
     ("ヘルプ", &[Some(Cmd::Find), Some(Cmd::Keys), Some(Cmd::Practice), None, Some(Cmd::Inspect)]),
 ];
 
@@ -672,27 +686,17 @@ impl App {
                 let (on, k) = (t.one().is_none_or(|l| l.effects.glow.is_none()), t.one().map_or(1.0, look_scale));
                 t.edit_sel("光彩を切り替え", None, |l| l.effects.glow = on.then(|| gd_core::Glow { blur: (14.0 * k).round(), ..Default::default() }));
             }
-            Cmd::Gradient => t.edit_sel("グラデーションを切り替え", None, |l| {
-                if let Some(f) = l.fill_mut() {
-                    *f = match *f {
-                        Fill::Gradient { a, .. } => Fill::Solid(a),
-                        Fill::Solid(a) => Fill::Gradient { a, b: Color::hex(0x3a3185), angle: 0.0 },
-                        Fill::None => Fill::Gradient { a: Color::WHITE, b: Color::hex(0x3a3185), angle: 0.0 },
-                    }
-                }
-            }),
+            Cmd::Gradient => {
+                let on = matches!(t.one().and_then(Layer::fill_ref), Some(Fill::Gradient { .. }));
+                return self.set_fill_kind(if on { 0 } else { 1 });
+            }
+            Cmd::FillKind(n) => return self.set_fill_kind(n),
+            Cmd::Backdrop => return self.put_backdrop(),
+            Cmd::Book(p) => return self.toggle_book(Some(p)),
+            Cmd::Books => return self.toggle_book(None),
             Cmd::Style(n) => {
-                let style = &STYLES[n];
-                t.edit_sel(&format!("スタイル「{}」", style.name), None, |l| {
-                    // 色合いやぼかしは、飾りとは別に決めた物なので残す
-                    let old = std::mem::take(&mut l.effects);
-                    l.effects = Effects { adjust: old.adjust, curves: old.curves, blur: old.blur, ..(style.effects)(look_scale(l)) };
-                    if let (Some(to), Some(f)) = (style.fill, l.fill_mut()) {
-                        *f = to;
-                    }
-                });
-                t.target = Target::Fill;
-                self.practiced(1);
+                let s = &STYLES[n];
+                return self.put_style(s.name, s.fill, &(s.effects)(1.0));
             }
             Cmd::Vertical => t.edit_text_in_place("縦書き・横書きを切り替え", |t| t.vertical = !t.vertical),
             Cmd::ResetAdjust => t.edit_sel("色合いを元に戻す", None, |l| l.effects.adjust = Adjust::default()),
@@ -851,7 +855,7 @@ impl App {
                 let mut l = d.duplicate(l);
                 l.translate(Vec2::new(20.0, 20.0) - origin);
                 l.visit_mut(&mut |l| {
-                    if let Content::Image { asset, .. } = &mut l.content
+                    if let Some(asset) = l.asset_mut()
                         && let Some(a) = c.assets.get(asset)
                         && d.assets.get(asset) != Some(a)
                     {

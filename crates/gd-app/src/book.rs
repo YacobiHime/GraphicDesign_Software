@@ -1,0 +1,415 @@
+//! 見本帳。色・グラデーション・柄・スタイル・図形を、見て選ぶ小窓。
+
+use std::collections::BTreeSet;
+
+use eframe::egui::{
+    self, Align2, Area, Color32, ColorImage, Context, Frame, Margin, Order, Rect, RichText, ScrollArea, Sense, Stroke as Pen, StrokeKind, TextEdit, TextureOptions, Ui, pos2, vec2,
+};
+use gd_core::{Align, Color, Content, Document, Fill, Layer, Shape, ShapeKind, Text, Xf};
+use gd_render::Renderer;
+
+use crate::{
+    App,
+    commands::{fold, look_scale},
+    fills::fill_box,
+    library::{Entry, Item, MINE, Page, stock},
+    panels::RIGHT,
+    state::{SHAPES, Tool},
+    theme::{bold, checker, color32, font, icon, pal},
+    widgets::{Tip, button, icon_button, note, quiet, seg, text_field, tip},
+};
+
+const WIDTH: f32 = 352.0;
+
+pub struct Book {
+    pub page: Page,
+    pub query: String,
+}
+
+impl App {
+    /// 開いていなければ、そのページで開く。同じページをもう一度なら閉じる。
+    pub fn toggle_book(&mut self, page: Option<Page>) {
+        self.book = match (&self.book, page) {
+            (Some(_), None) => None,
+            (Some(b), Some(p)) if b.page == p => None,
+            (_, p) => Some(Book { page: p.unwrap_or(Page::Color), query: String::new() }),
+        };
+    }
+
+    pub fn book(&mut self, ctx: &Context) {
+        let Some(mut b) = self.book.take() else { return };
+        let area = ctx.content_rect();
+        let right = area.right() - if self.hidden { 0.0 } else { RIGHT } - 8.0;
+        let top = area.top() + 38.0 + 44.0 + 30.0 + 8.0;
+        let h = (area.bottom() - 33.0 - 8.0 - top).clamp(200.0, 640.0);
+        let mut open = true;
+        Area::new(egui::Id::unique("book")).order(Order::Middle).fixed_pos(pos2(right - WIDTH, top)).show(ctx, |ui| {
+            let p = pal(ui);
+            let shadow = ui.visuals().popup_shadow;
+            Frame::new().fill(p.panel).stroke(Pen::new(1.0, p.soft)).corner_radius(8.0).shadow(shadow).inner_margin(Margin::same(10)).show(ui, |ui| {
+                ui.set_width(WIDTH - 22.0);
+                ui.set_height(h - 22.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("見本帳").font(bold(14.0)));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| open = !icon_button(ui, "close", false, Tip::new("見本帳を閉じる")).clicked());
+                });
+                let names: Vec<_> = Page::ALL.iter().map(|p| (p.1, p.2)).collect();
+                let now = Page::ALL.iter().position(|p| p.0 == b.page).unwrap_or(0);
+                if let Some(n) = seg(ui, &names, now, Some(ui.available_width())) {
+                    b.page = Page::ALL[n].0;
+                }
+                ui.add(TextEdit::singleline(&mut b.query).hint_text("名前で探す").desired_width(f32::INFINITY));
+                self.book_note(ui, b.page);
+                let foot = 34.0;
+                let list = Rect::from_min_max(ui.cursor().min, pos2(ui.max_rect().right(), ui.max_rect().bottom() - foot));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
+                    ScrollArea::vertical().id_salt(("book", b.page)).auto_shrink(false).show(ui, |ui| {
+                        ui.set_width(ui.available_width() - 8.0);
+                        self.book_list(ui, &b);
+                    });
+                });
+                ui.scope_builder(egui::UiBuilder::new().max_rect(list.with_min_y(list.bottom() + 6.0).with_max_y(ui.max_rect().bottom())), |ui| {
+                    ui.horizontal(|ui| {
+                        let what = match b.page {
+                            Page::Color => "今の色を保存",
+                            Page::Ramp => "今のグラデーションを保存",
+                            Page::Tile => "今の柄を保存",
+                            Page::Style => "今の見た目を保存",
+                            Page::Figure => "選んだ図形を保存",
+                        };
+                        if button(ui, what).clicked() {
+                            self.keep(b.page);
+                        }
+                    });
+                });
+            });
+        });
+        self.book = open.then_some(b);
+    }
+
+    /// 押すと何が起きるか。
+    fn book_note(&self, ui: &mut Ui, page: Page) {
+        let t = &self.tabs[self.cur];
+        let to = match t.one() {
+            Some(l) => format!("「{}」", t.doc.layer_name(l).chars().take(9).collect::<String>()),
+            None if t.sel.len() > 1 => format!("選んだ{}個", t.sel.len()),
+            None => String::new(),
+        };
+        let s = match page {
+            Page::Figure => "押して選び、キャンバスで引くと描けます。".into(),
+            Page::Color if to.is_empty() => "押すと、次に描く物の色になります。".into(),
+            Page::Color => format!("押すと、{to}の色が変わります。"),
+            _ if to.is_empty() => "文字・図形・絵を選んでから押してください。".into(),
+            Page::Style => format!("押すと、{to}に縁や影が付きます。"),
+            _ if t.one().is_some_and(|l| l.fill_ref().is_none()) => format!("押すと、{to}の形に切り抜いて重ねます。"),
+            _ => format!("押すと、{to}の塗りが変わります。"),
+        };
+        note(ui, &s);
+    }
+
+    fn book_list(&mut self, ui: &mut Ui, b: &Book) {
+        let q = fold(&b.query);
+        let ok = |e: &&Entry| e.item.page() == Some(b.page) && (q.is_empty() || fold(&e.name).contains(&q) || fold(&e.group).contains(&q));
+        let mut groups: Vec<(String, Vec<Entry>)> = vec![];
+        let recent: Vec<Entry> = self.library.recent.iter().filter(ok).cloned().collect();
+        if !recent.is_empty() {
+            groups.push(("最近使った物".into(), recent));
+        }
+        let first = groups.len();
+        for e in self.library.entries.iter().chain(stock()).filter(ok) {
+            // 「最近使った物」と同じ名前のまとまりがあっても、混ぜない
+            match groups.iter_mut().skip(first).find(|g| g.0 == e.group) {
+                Some(g) => g.1.push(e.clone()),
+                None => groups.push((e.group.clone(), vec![e.clone()])),
+            }
+        }
+        if groups.is_empty() {
+            ui.add_space(20.0);
+            ui.vertical_centered(|ui| note(ui, "見つかりませんでした"));
+        }
+        let mut pick = None;
+        for (name, list) in groups {
+            // 探している時は、閉じたまとまりの中も見せる
+            let key = format!("{:?} {name}", b.page);
+            let shut = q.is_empty() && self.library.closed.contains(&key);
+            let own = list.iter().any(|e| self.library.entries.iter().any(|o| o.id == e.id && o.group == name));
+            let p = pal(ui);
+            let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), 23.0), Sense::click());
+            res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("まとまり {name}")));
+            icon(ui.painter(), if shut { "right" } else { "down" }, r.left_center() + vec2(7.0, 0.0), 13.0, p.sub);
+            ui.painter().text(r.left_center() + vec2(18.0, 0.0), Align2::LEFT_CENTER, format!("{name}（{}）", list.len()), bold(12.0), p.ink);
+            if res.clicked() && !self.library.closed.remove(&key) {
+                self.library.closed.insert(key);
+            }
+            if own {
+                let ids: BTreeSet<u64> = list.iter().map(|e| e.id).collect();
+                res.context_menu(|ui| {
+                    if ui.button("このまとまりを見本帳から消す").clicked() {
+                        self.library.remove(&ids);
+                    }
+                });
+            }
+            if !shut && let Some(e) = self.cells(ui, b.page, &list) {
+                pick = Some(e);
+            }
+            ui.add_space(4.0);
+        }
+        if let Some(e) = pick {
+            self.use_entry(&e);
+        }
+    }
+
+    fn cells(&mut self, ui: &mut Ui, page: Page, list: &[Entry]) -> Option<Entry> {
+        // 1段の数、見本の高さ、名前を出すか
+        let (cols, h, label) = match page {
+            Page::Color => (8, 28.0, false),
+            Page::Ramp => (4, 38.0, true),
+            Page::Tile => (4, 52.0, true),
+            Page::Style => (4, 48.0, true),
+            Page::Figure => (5, 50.0, true),
+        };
+        let gap = if label { 6.0 } else { 4.0 };
+        let w = ((ui.available_width() - gap * (cols - 1) as f32) / cols as f32).floor();
+        let full = h + if label { 16.0 } else { 0.0 };
+        ui.spacing_mut().item_spacing = vec2(gap, gap);
+        let mut pick = None;
+        for row in list.chunks(cols) {
+            ui.horizontal(|ui| {
+                for e in row {
+                    let p = pal(ui);
+                    let (all, res) = ui.allocate_exact_size(vec2(w, full), Sense::click());
+                    if !ui.is_rect_visible(all) {
+                        continue;
+                    }
+                    let r = all.with_max_y(all.top() + h);
+                    match &e.item {
+                        Item::Color(c) => {
+                            if c.0[3] < 255 {
+                                checker(ui.painter(), r, 5.0);
+                            }
+                            ui.painter().rect_filled(r, 3.0, color32(*c));
+                        }
+                        item => {
+                            let clear = matches!(item, Item::Fill(f) if !f.is_solid());
+                            if clear {
+                                checker(ui.painter(), r, 6.0);
+                            } else {
+                                ui.painter().rect_filled(r, 4.0, p.field);
+                            }
+                            let tex = self.sample(ui, e, r.size());
+                            ui.painter().image(tex, r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                        }
+                    }
+                    let line = if res.hovered() { Pen::new(2.0, p.acc) } else { Pen::new(1.0, p.line) };
+                    ui.painter().rect_stroke(r, 4.0, line, StrokeKind::Inside);
+                    if label {
+                        let mut job = egui::text::LayoutJob::simple_singleline(e.name.clone(), font(11.0), p.ink);
+                        job.wrap = egui::text::TextWrapping::truncate_at_width(w);
+                        let g = ui.painter().layout_job(job);
+                        ui.painter().galley(pos2(all.center().x - g.size().x / 2.0, r.bottom() + 1.0), g, p.ink);
+                    }
+                    let what = Page::ALL.iter().find(|a| a.0 == page).map_or("", |a| a.1);
+                    res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{what} {}", e.name)));
+                    if res.clicked() {
+                        pick = Some(e.clone());
+                    }
+                    let own = self.library.entries.iter().any(|o| o.id == e.id);
+                    if own {
+                        res.context_menu(|ui| self.entry_menu(ui, e));
+                    }
+                    let hex = if let Item::Color(c) = e.item { c.to_hex() } else { String::new() };
+                    let help = if own { "右クリックで、名前を変えたり消したりできます" } else { "" };
+                    tip(res, Tip { name: &e.name, key: if hex == e.name { "" } else { &hex }, help, ..Default::default() });
+                }
+            });
+        }
+        pick
+    }
+
+    fn entry_menu(&mut self, ui: &mut Ui, e: &Entry) {
+        ui.set_min_width(170.0);
+        note(ui, "名前");
+        if let Some(s) = text_field(ui, ("entry name", e.id), &e.name, 160.0, "").filter(|s| !s.trim().is_empty()) {
+            self.library.entries.iter_mut().chain(&mut self.library.recent).filter(|o| o.id == e.id).for_each(|o| o.name = s.trim().into());
+        }
+        ui.separator();
+        if quiet(ui, "見本帳から消す").clicked() {
+            self.library.remove(&[e.id].into());
+            ui.close();
+        }
+    }
+
+    /// 見本の絵。1つの見本につき、1回だけ描く。
+    fn sample(&mut self, ui: &Ui, e: &Entry, size: egui::Vec2) -> egui::TextureId {
+        let key = format!("book {}", e.id);
+        if let Some(t) = self.thumbs.named.get(&key) {
+            return t.id();
+        }
+        let ink = pal(ui).ink;
+        let px = self.draw_sample(e, [(size.x * 2.0) as u32, (size.y * 2.0) as u32], Color::rgb(ink.r(), ink.g(), ink.b()));
+        let t = ui.ctx().load_texture("book", px, TextureOptions::LINEAR);
+        let id = t.id();
+        self.thumbs.named.insert(key, t);
+        id
+    }
+    fn draw_sample(&self, e: &Entry, [w, h]: [u32; 2], ink: Color) -> ColorImage {
+        let (fw, fh) = (w as f64, h as f64);
+        let mut d = Document::new("", w, h, None);
+        d.assets.clone_from(&self.library.pictures);
+        let layer = |c, x, y| Layer { xf: Xf::at(x, y), ..Layer::new(900, c) };
+        let l = match &e.item {
+            Item::Fill(f) => {
+                let mut f = *f;
+                // 柄は、2〜3回の繰り返しが見える大きさにする
+                if let Fill::Pattern { size, .. } = &mut f {
+                    *size = size.clamp(fw * 0.12, fw * 0.36);
+                }
+                layer(Content::Shape(Shape { w: fw, h: fh, fill: f, ..Default::default() }), 0.0, 0.0)
+            }
+            Item::Style { fill, effects } => {
+                let size = fh * 0.62;
+                let text = Text {
+                    text: "あ".into(),
+                    font: self.fonts.default_family().to_owned(),
+                    weight: 900,
+                    size,
+                    fill: fill.unwrap_or(Fill::Solid(Color::hex(0x9a9a9a))),
+                    align: Align::Center,
+                    vertical: false,
+                    line_height: 1.0,
+                    spacing: 0.0,
+                    ruby: vec![],
+                };
+                let mut l = layer(Content::Text(text), fw / 2.0, fh * 0.19);
+                l.effects = effects.clone();
+                l.effects.scale(size / 80.0);
+                l.fill_mut().into_iter().for_each(|f| f.scale(size / 80.0));
+                l
+            }
+            Item::Figure(s) => {
+                let mut s = s.clone();
+                let k = (fw * 0.78 / s.w).min(fh * 0.78 / s.h);
+                (s.w, s.h, s.radius) = (s.w * k, s.h * k, s.radius * k);
+                s.line.iter_mut().for_each(|v| *v *= k);
+                s.fill = Fill::Solid(ink);
+                let at = ((fw - s.w) / 2.0, (fh - s.h) / 2.0);
+                layer(Content::Shape(s), at.0, at.1)
+            }
+            Item::Color(_) | Item::Curves(_) => return ColorImage::filled([1, 1], Color32::TRANSPARENT),
+        };
+        d.screens[0].layers.push(l);
+        let s = Renderer::new(self.fonts.clone()).scenes(&d).remove(0);
+        ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &s.flatten())
+    }
+
+    pub fn use_entry(&mut self, e: &Entry) {
+        match &e.item {
+            Item::Color(c) => {
+                self.apply_color(*c);
+                self.tabs[self.cur].history.seal();
+            }
+            Item::Fill(f) => self.put_fill(*f, &e.name),
+            Item::Style { fill, effects } => self.put_style(&e.name, *fill, effects),
+            Item::Figure(s) => {
+                self.set_tool(Tool::Shape);
+                (self.shape, self.stamp) = (SHAPES.len(), Some((e.name.clone(), s.clone())));
+                self.say(format!("「{}」を選びました。キャンバスで引くと、その大きさで描けます", e.name));
+            }
+            Item::Curves(_) => {}
+        }
+        self.library.used(e);
+    }
+
+    /// 今の色や見た目を、見本帳に足す。
+    pub fn keep(&mut self, page: Page) {
+        let color = self.current_color();
+        let t = &self.tabs[self.cur];
+        let l = t.one();
+        let fill = l.and_then(Layer::fill_ref).copied();
+        let k = l.map_or(1.0, look_scale);
+        let item = match page {
+            Page::Color => Ok(Item::Color(color)),
+            Page::Ramp => fill.filter(|f| matches!(f, Fill::Gradient { .. })).map(Item::Fill).ok_or("グラデーションで塗った文字か図形を、1つ選んでください"),
+            Page::Tile => fill.filter(|f| matches!(f, Fill::Pattern { .. })).map(Item::Fill).ok_or("柄で塗った文字か図形を、1つ選んでください"),
+            Page::Style => match l {
+                Some(l) if l.effects.has_edge() || fill.is_some() => {
+                    let mut effects = gd_core::Effects { adjust: Default::default(), curves: Default::default(), blur: 0.0, ..l.effects.clone() };
+                    effects.scale(1.0 / k);
+                    let mut fill = fill;
+                    fill.iter_mut().for_each(|f| f.scale(1.0 / k));
+                    Ok(Item::Style { fill, effects })
+                }
+                _ => Err("縁や影を付けた物を、1つ選んでください"),
+            },
+            Page::Figure => match l.map(|l| &l.content) {
+                Some(Content::Shape(s)) => {
+                    let mut s = s.clone();
+                    let k = 100.0 / s.w.max(s.h).max(1.0);
+                    (s.w, s.h, s.radius, s.fill) = (s.w * k, s.h * k, s.radius * k, Fill::None);
+                    s.line.iter_mut().for_each(|v| *v *= k);
+                    Ok(Item::Figure(s))
+                }
+                _ => Err("図形か、ペンで描いた線を、1つ選んでください"),
+            },
+        };
+        let mut item = match item {
+            Ok(i) => i,
+            Err(e) => return self.say(e.into()),
+        };
+        // 柄に使っている絵も、見本帳へ写す
+        if let Item::Fill(f) | Item::Style { fill: Some(f), .. } = &mut item
+            && let Fill::Pattern { tile: gd_core::Tile::Image(id), .. } = f
+        {
+            let Some(a) = t.doc.assets.get(id).cloned() else { return };
+            *id = self.library.add_picture(&a.name, a.width, a.height, a.pixels.to_vec());
+        }
+        let name = self.library.next_name(page);
+        self.library.closed.remove(&format!("{page:?} {MINE}"));
+        self.library.add(MINE, &name, item);
+        self.say(format!("見本帳の「{MINE}」に、「{name}」を足しました。右クリックで名前を変えられます"));
+    }
+
+    /// 次に描く図形の種類と、四角の角を丸くするか、見本の図形。
+    pub fn shape_to_draw(&self) -> Shape {
+        match (&self.stamp, SHAPES.get(self.shape)) {
+            (_, Some(&(_, _, kind, _))) => Shape { kind, ..Default::default() },
+            (Some((_, s)), _) => s.clone(),
+            _ => Shape { kind: ShapeKind::Rect, ..Default::default() },
+        }
+    }
+
+    /// 図形の道具で選んでいる、見本の図形。
+    pub fn stamp_chip(&mut self, ui: &mut Ui) {
+        let on = self.shape >= SHAPES.len();
+        if let Some((name, s)) = self.stamp.clone() {
+            let p = pal(ui);
+            let (r, res) = ui.allocate_exact_size(vec2(30.0, 27.0), Sense::click());
+            fill_box(ui, r, &Fill::Solid(Color([p.field.r(), p.field.g(), p.field.b(), 255])));
+            if on {
+                ui.painter().rect_filled(r, 4.0, p.accbg);
+            }
+            let ink = if on { p.accink } else { p.ink };
+            let k = (20.0 / s.w).min(20.0 / s.h);
+            let at = r.center() - vec2((s.w * k) as f32, (s.h * k) as f32) / 2.0;
+            let mut line = vec![];
+            let mut all = vec![];
+            gd_core::kurbo::flatten(&s.path(), 0.5, |e| match e {
+                gd_core::kurbo::PathEl::MoveTo(q) => {
+                    all.push(std::mem::take(&mut line));
+                    line.push(at + vec2((q.x * k) as f32, (q.y * k) as f32));
+                }
+                gd_core::kurbo::PathEl::LineTo(q) => line.push(at + vec2((q.x * k) as f32, (q.y * k) as f32)),
+                _ => {}
+            });
+            all.push(line);
+            ui.painter().extend(all.into_iter().filter(|l| l.len() > 1).map(|l| egui::Shape::closed_line(l, Pen::new(1.2, ink))));
+            res.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, format!("見本の図形 {name}")));
+            if tip(res, Tip::new(&name)).clicked() {
+                self.shape = SHAPES.len();
+            }
+        }
+        if button(ui, "見本帳…").clicked() {
+            self.toggle_book(Some(Page::Figure));
+        }
+    }
+}

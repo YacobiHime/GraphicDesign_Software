@@ -8,6 +8,7 @@
 mod blend;
 mod effects;
 mod leaf;
+mod paint;
 mod raster;
 mod region;
 mod scene;
@@ -25,6 +26,7 @@ use rayon::prelude::*;
 
 use leaf::Veil;
 pub use leaf::{Tone, nine_patch};
+pub use paint::tile_path;
 pub use raster::{Pyramid, Raster};
 pub use region::{erase_region, hide_region};
 use scene::Baked;
@@ -37,6 +39,8 @@ struct Key {
     effects: Effects,
     xf: Xf,
     asset: Option<Arc<Asset>>,
+    /// `asset`の番号
+    source: Option<Id>,
     /// 縁取りや影の形に効く時だけ
     veil: Option<Veil>,
 }
@@ -193,7 +197,7 @@ impl Renderer {
                     fx: &key.effects,
                     xf: &key.xf,
                     asset: key.asset.as_deref(),
-                    source: if let Content::Image { asset, .. } = key.content { assets.get(&asset).map(|a| a.1.clone()) } else { None },
+                    source: key.source.and_then(|a| assets.get(&a).map(|a| a.1.clone())),
                     layout: layout.as_deref(),
                     veil: key.veil.as_ref(),
                     before: old.and_then(|o| o.paint.as_ref()),
@@ -224,8 +228,8 @@ impl Renderer {
         let veil = if edge { self.veil(doc, l) } else { None };
         // 縁取りなどがなければ、色合いは重ねる時に掛けられるので、描き直さずに済む
         let effects = if edge { l.effects.clone() } else { Effects { blur: l.effects.blur, ..Default::default() } };
-        let asset = if let Content::Image { asset, .. } = l.content { doc.assets.get(&asset).cloned() } else { None };
-        Key { content: l.content.clone(), effects, xf, asset, veil }
+        let asset = l.asset().and_then(|a| doc.assets.get(&a).cloned());
+        Key { content: l.content.clone(), effects, xf, asset, source: l.asset(), veil }
     }
 
     /// 画面の画素に合わせたマスク。位置は、レイヤーの整数ぶんの位置から数える（フォルダは画面座標）。

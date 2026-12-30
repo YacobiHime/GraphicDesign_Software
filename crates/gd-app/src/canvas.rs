@@ -124,6 +124,12 @@ fn rect_from(a: Point, b: Point, square: bool) -> Rect {
     }
     Rect::from_points(a, a + d)
 }
+/// 縦横の割合が`w`：`h`の四角。
+fn rect_like(a: Point, b: Point, w: f64, h: f64) -> Rect {
+    let d = b - a;
+    let k = (d.x.abs() / w).max(d.y.abs() / h);
+    Rect::from_points(a, a + Vec2::new((w * k).copysign(d.x), (h * k).copysign(d.y)))
+}
 fn angle(c: Pos2, p: Pos2) -> f64 {
     ((p.y - c.y) as f64).atan2((p.x - c.x) as f64).to_degrees()
 }
@@ -612,6 +618,7 @@ impl App {
     }
 
     fn drag_to(&mut self, pos: Pos2, d: Point, m: Modifiers) {
+        let new_shape = self.shape_to_draw();
         let Some(g) = &mut self.drag else { return };
         let t = &mut self.tabs[self.cur];
         if !g.moved && pos.distance(g.from) < 4.0 && !matches!(g.kind, Kind::Pan { .. } | Kind::Spin { .. } | Kind::Caret) {
@@ -730,7 +737,10 @@ impl App {
             Kind::Band { area, .. } => *area = Some(rect_from(g.start, d, false)),
             Kind::Shape { id } => {
                 let r = rect_from(g.start, d, m.shift);
-                let (_, _, kind, round) = SHAPES[self.shape];
+                let new = new_shape;
+                let round = SHAPES.get(self.shape).is_some_and(|s| s.3);
+                // 見本の図形は、Shiftで元の縦横の割合にする
+                let r = if m.shift && self.shape >= SHAPES.len() { rect_like(g.start, d, new.w, new.h) } else { r };
                 let (w, h) = (r.width().round().max(1.0), r.height().round().max(1.0));
                 let i = *id.get_or_insert_with(|| {
                     if let Some(s) = t.doc.screens.iter().rev().find(|s| s.rect().contains(g.start)) {
@@ -738,7 +748,7 @@ impl App {
                     }
                     let at = t.anchor();
                     let i = t.doc.new_id();
-                    let s = Shape { kind, w, h, radius: 0.0, fill: Fill::Solid(self.color), ..Default::default() };
+                    let s = Shape { fill: Fill::Solid(self.color), ..new.clone() };
                     t.doc.insert(at, Layer::new(i, Content::Shape(s)));
                     i
                 });
@@ -747,7 +757,8 @@ impl App {
                     l.xf = Xf::at((r.x0 - o.x).round(), (r.y0 - o.y).round());
                     if let Content::Shape(s) = &mut l.content {
                         (s.w, s.h) = (w, h);
-                        s.radius = if round { (w.min(h) * 0.2).round() } else { 0.0 };
+                        s.radius = if round { (w.min(h) * 0.2).round() } else { new.radius * w.min(h) / new.w.min(new.h) };
+                        s.line = new.line.map(|v| (v * w.max(h) / new.w.max(new.h)).max(0.5));
                     }
                 }
             }
@@ -782,6 +793,7 @@ impl App {
         self.drag_base = None;
         self.end_stroke();
         let Some(g) = self.drag.take() else { return };
+        let new_shape = self.shape_to_draw();
         let erase = self.tool == Tool::Eraser;
         let t = &mut self.tabs[self.cur];
         let label = match &g.kind {
@@ -827,17 +839,25 @@ impl App {
             Kind::Brush(s) => self.settle_stroke(*s, &g.before),
             Kind::Region { .. } => self.drop_region(g.moved, g.start),
             Kind::Shape { id } => {
+                let new = new_shape;
                 let id = id.unwrap_or_else(|| {
                     // 押しただけの時は、ちょうどよい大きさで置く
-                    let (_, _, kind, round) = SHAPES[self.shape];
+                    let round = SHAPES.get(self.shape).is_some_and(|s| s.3);
                     let s = t.doc.screens.iter().rev().find(|s| s.rect().contains(g.start)).or(t.doc.screen(t.screen)).cloned();
                     let Some(s) = s else { return 0 };
                     t.screen = s.id;
                     let h = (s.width.min(s.height) as f64 * 0.2).round().max(8.0);
-                    let w = if kind == ShapeKind::Rect { h * 2.0 } else { h };
+                    let (w, h) = match self.shape < SHAPES.len() {
+                        true if new.kind == ShapeKind::Rect => (h * 2.0, h),
+                        true => (h, h),
+                        // 見本の図形は、大きい方の辺を合わせる
+                        false => (h * 1.5 * new.w / new.w.max(new.h), h * 1.5 * new.h / new.w.max(new.h)),
+                    };
+                    let k = w / new.w.max(1e-6);
                     let at = t.anchor();
                     let i = t.doc.new_id();
-                    let shape = Shape { kind, w, h, radius: if round { (h * 0.2).round() } else { 0.0 }, fill: Fill::Solid(self.color), ..Default::default() };
+                    let radius = if round { (h * 0.2).round() } else { new.radius * k };
+                    let shape = Shape { w, h, radius, line: new.line.map(|v| v * k), fill: Fill::Solid(self.color), ..new };
                     let mut l = Layer::new(i, Content::Shape(shape));
                     l.xf = Xf::at((g.start.x - s.origin().x - w / 2.0).round(), (g.start.y - s.origin().y - h / 2.0).round());
                     t.doc.insert(at, l);
@@ -1440,7 +1460,7 @@ impl App {
                         }
                         Some(Content::Shape(s)) => {
                             b(ui, Cmd::AddStroke, "shape", "縁取りを追加", true);
-                            b(ui, Cmd::Gradient, "fill", if matches!(s.fill, Fill::Gradient { .. }) { "1色にする" } else { "グラデーション" }, false);
+                            b(ui, Cmd::Gradient, "fill", if matches!(s.fill, Fill::Gradient { .. }) { "1色に戻す" } else { "グラデーション" }, false);
                             b(ui, Cmd::MakeButton, "part", "文字を入れてボタンにする", false);
                         }
                         Some(Content::Image { .. }) => {

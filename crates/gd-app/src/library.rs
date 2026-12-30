@@ -1,0 +1,214 @@
+//! 見本帳に入れる物。最初からある見本と、自分で保存した物、ファイルから読み込んだ物。
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    sync::{Arc, OnceLock},
+};
+
+use gd_core::{Asset, Color, Curves, Effects, Fill, Id, STYLES, Shape, TILES, Tile, stock};
+use serde::{Deserialize, Serialize};
+
+/// 見本帳のページ。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Page {
+    Color,
+    Ramp,
+    Tile,
+    Style,
+    Figure,
+}
+impl Page {
+    pub const ALL: [(Page, &'static str, &'static str); 5] = [
+        (Page::Color, "色", "色の見本"),
+        (Page::Ramp, "グラデ", "グラデーションの見本"),
+        (Page::Tile, "柄", "柄の見本"),
+        (Page::Style, "スタイル", "スタイルの見本"),
+        (Page::Figure, "図形", "図形の見本"),
+    ];
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Item {
+    Color(Color),
+    Fill(Fill),
+    /// 塗りと飾り。大きさは、文字80pxに合わせた時の物
+    Style {
+        fill: Option<Fill>,
+        effects: Effects,
+    },
+    Figure(Shape),
+    Curves(Curves),
+}
+impl Item {
+    pub fn page(&self) -> Option<Page> {
+        Some(match self {
+            Item::Color(_) => Page::Color,
+            Item::Fill(Fill::Pattern { .. }) => Page::Tile,
+            Item::Fill(_) => Page::Ramp,
+            Item::Style { .. } => Page::Style,
+            Item::Figure(_) => Page::Figure,
+            Item::Curves(_) => return None,
+        })
+    }
+    /// 使っている絵（柄）の番号
+    fn picture(&self) -> Option<Id> {
+        match self {
+            Item::Fill(f) | Item::Style { fill: Some(f), .. } => f.asset(),
+            Item::Figure(s) => s.fill.asset(),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Entry {
+    pub id: u64,
+    pub name: String,
+    pub group: String,
+    pub item: Item,
+}
+
+/// 自分で保存した物のまとまり
+pub const MINE: &str = "自分で保存した物";
+/// 「最近」に残す数
+const RECENT: usize = 12;
+/// 自分の見本の番号は、ここから始める。それより前は、最初からある見本
+const OWN: u64 = 1 << 32;
+
+/// 最初からある見本。
+pub fn stock() -> &'static [Entry] {
+    static LIST: OnceLock<Vec<Entry>> = OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut out: Vec<(String, &str, Item)> = vec![];
+        for g in stock::COLORS {
+            out.extend(g.list.iter().map(|&(name, v)| {
+                let c = Color::hex(v);
+                (if name.is_empty() { c.to_hex() } else { name.into() }, g.name, Item::Color(c))
+            }));
+        }
+        out.extend(stock::RAMPS.iter().map(|r| (r.name.into(), r.group, Item::Fill(r.fill()))));
+        out.extend(TILES.iter().map(|&(name, group, t)| (name.into(), group, Item::Fill(Fill::pattern(t, Color::hex(0x35508f), Color::hex(0xf4f1ea))))));
+        out.extend(STYLES.iter().skip(1).map(|s| (s.name.into(), s.group, Item::Style { fill: s.fill, effects: (s.effects)(1.0) })));
+        out.extend(stock::FIGURES.iter().map(|f| (f.name.into(), f.group, Item::Figure(f.shape()))));
+        out.into_iter().enumerate().map(|(i, (name, group, item))| Entry { id: i as u64, name, group: group.into(), item }).collect()
+    })
+}
+
+/// 自分の見本。設定と同じ場所の`library`に残す。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Library {
+    pub entries: Vec<Entry>,
+    /// 最近使った物。新しい順
+    pub recent: Vec<Entry>,
+    /// 閉じているまとまり
+    pub closed: BTreeSet<String>,
+    next: u64,
+    /// 柄の絵の名前
+    names: BTreeMap<Id, String>,
+    #[serde(skip)]
+    pub pictures: BTreeMap<Id, Arc<Asset>>,
+}
+impl Default for Library {
+    fn default() -> Self {
+        Library { entries: vec![], recent: vec![], closed: BTreeSet::new(), next: OWN, names: BTreeMap::new(), pictures: BTreeMap::new() }
+    }
+}
+
+impl Library {
+    pub fn load(dir: &Path) -> Self {
+        let dir = dir.join("library");
+        let read = std::fs::read(dir.join("library.json"));
+        let Ok(bytes) = read else { return Self::default() };
+        let Ok(mut l) = serde_json::from_slice::<Library>(&bytes) else {
+            // 読めない物を上書きして消さないよう、別の名前で残す
+            let _ = std::fs::rename(dir.join("library.json"), dir.join("library-読めなかった物.json"));
+            return Self::default();
+        };
+        for (&id, name) in &l.names {
+            if let Ok(p) = gd_io::open_picture(&dir.join(format!("{id}.png"))) {
+                l.pictures.insert(id, Arc::new(Asset { name: name.clone(), width: p.width, height: p.height, origin: [0, 0], source: None, pixels: p.pixels }));
+            }
+        }
+        // 絵がなくなった柄は使えない
+        let ok = |e: &Entry| e.item.picture().is_none_or(|p| l.pictures.contains_key(&p));
+        l.entries.retain(ok);
+        l.recent.retain(ok);
+        l.next = l.next.max(OWN);
+        l
+    }
+    pub fn save(&self, dir: &Path) {
+        let dir = dir.join("library");
+        let _ = std::fs::create_dir_all(&dir);
+        for (id, a) in &self.pictures {
+            let p = dir.join(format!("{id}.png"));
+            if !p.exists() {
+                let _ = gd_io::write_png(&p, a.width, a.height, &a.pixels);
+            }
+        }
+        if let Ok(b) = serde_json::to_vec(self) {
+            let _ = gd_io::write_whole(&dir.join("library.json"), &b);
+        }
+    }
+
+    fn new_id(&mut self) -> u64 {
+        self.next += 1;
+        self.next - 1
+    }
+    pub fn add(&mut self, group: &str, name: &str, item: Item) -> u64 {
+        let id = self.new_id();
+        self.entries.push(Entry { id, name: name.into(), group: group.into(), item });
+        id
+    }
+    /// 柄に使う絵を足す。
+    pub fn add_picture(&mut self, name: &str, w: u32, h: u32, px: Vec<u8>) -> Id {
+        let id = self.new_id();
+        self.names.insert(id, name.into());
+        self.pictures.insert(id, Arc::new(Asset { name: name.into(), width: w, height: h, origin: [0, 0], source: None, pixels: Arc::new(px) }));
+        id
+    }
+    pub fn remove(&mut self, ids: &BTreeSet<u64>) {
+        self.entries.retain(|e| !ids.contains(&e.id));
+        self.recent.retain(|e| !ids.contains(&e.id));
+        // 使わなくなった絵は、覚えておくのをやめる
+        let used: BTreeSet<Id> = self.entries.iter().chain(&self.recent).filter_map(|e| e.item.picture()).collect();
+        self.pictures.retain(|id, _| used.contains(id));
+        self.names.retain(|id, _| used.contains(id));
+    }
+    /// 使った物を、「最近」の先頭に置く。
+    pub fn used(&mut self, e: &Entry) {
+        let page = e.item.page();
+        self.recent.retain(|r| r.id != e.id && r.item != e.item);
+        self.recent.insert(0, e.clone());
+        let mut n = 0;
+        self.recent.retain(|r| {
+            n += (r.item.page() == page) as usize;
+            r.item.page() != page || n <= RECENT
+        });
+    }
+    /// 自分で保存した物の、次の名前。
+    pub fn next_name(&self, page: Page) -> String {
+        let n = self.entries.iter().filter(|e| e.group == MINE && e.item.page() == Some(page)).count();
+        let what = match page {
+            Page::Color => "色",
+            Page::Ramp => "グラデーション",
+            Page::Tile => "柄",
+            Page::Style => "スタイル",
+            Page::Figure => "図形",
+        };
+        (n + 1..).map(|n| format!("{what} {n}")).find(|s| self.entries.iter().all(|e| e.name != *s)).unwrap_or_default()
+    }
+}
+
+/// 柄の絵を、作品の中へ移す。もう入っていれば、それを使う。
+pub fn bring(pictures: &BTreeMap<Id, Arc<Asset>>, d: &mut gd_core::Document, f: &mut Fill) {
+    let Fill::Pattern { tile: Tile::Image(id), .. } = f else { return };
+    let Some(a) = pictures.get(id) else { return };
+    let same = |b: &Asset| (a.width, a.height) == (b.width, b.height) && a.pixels == b.pixels;
+    *id = d.assets.iter().find(|(_, b)| same(b)).map(|(i, _)| *i).unwrap_or_else(|| {
+        let i = d.new_id();
+        d.assets.insert(i, a.clone());
+        i
+    });
+}
