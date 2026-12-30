@@ -760,11 +760,9 @@ impl App {
         let Some(id) = t.hit(d) else { return };
         t.select(vec![id]);
         self.drag = None;
-        let text = matches!(t.doc.layer(id).map(|l| &l.content), Some(Content::Text(_)));
-        if text {
+        // 絵の上では何もしない。うっかり2回押しただけで、sai2が開くと驚くため
+        if matches!(t.doc.layer(id).map(|l| &l.content), Some(Content::Text(_))) {
             self.start_typing();
-        } else if self.source_of_selected().is_some() {
-            self.open_in_sai();
         }
     }
 

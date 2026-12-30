@@ -310,9 +310,9 @@ impl App {
             }
             let mut left = 3;
             ui.spacing_mut().item_spacing.y = 0.0;
-            ScrollArea::vertical().max_height(400.0).show_rows(ui, 44.0, list.len(), |ui, rows| {
+            ScrollArea::vertical().max_height(400.0).show_rows(ui, 48.0, list.len(), |ui, rows| {
                 for f in &list[rows] {
-                    let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
+                    let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::click());
                     let on = f.name == name;
                     let p = pal(ui);
                     ui.painter().rect_filled(
