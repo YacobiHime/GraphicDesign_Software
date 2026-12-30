@@ -1,0 +1,17 @@
+[package]
+name = "gd-render"
+description = "レイヤーを画素にして重ねる。画面表示と書き出しの両方で使う"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+gd-core.workspace = true
+gd-text.workspace = true
+rayon.workspace = true
+zeno.workspace = true
+
+[dev-dependencies]
+image.workspace = true
+rayon.workspace = true
