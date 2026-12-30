@@ -108,6 +108,9 @@ fn saving_opening_and_closing() {
     s.press("やめる");
     assert_eq!(s.app().tabs.len(), 1);
 
+    // 保存する前に選んだ素材の書き出し先は、開き直しても残る
+    let game = dir.path().join("game");
+    s.app().set_game_dir(game.clone());
     let path = dir.path().join("ロゴ完成");
     s.app().save(0, Some(path.clone()));
     s.wait("保存", |a| a.jobs.saving == 0);
@@ -121,6 +124,7 @@ fn saving_opening_and_closing() {
     s.app().read_files(vec![file.clone()], How::Open);
     s.wait("読み込み", |a| !a.tabs.is_empty());
     assert_eq!(*s.doc(), doc);
+    assert_eq!(s.app().game_dir(), game);
     assert_eq!(s.app().set.recent, [file]);
 }
 

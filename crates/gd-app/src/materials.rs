@@ -9,9 +9,18 @@ use crate::{
     App, Ask,
     dialogs::{ExportState, Pic},
     jobs::Msg,
+    state::Settings,
     theme::{bold, checker, font, pal},
     widgets::*,
 };
+
+impl Settings {
+    pub fn remember_game_dir(&mut self, work: &Path, dir: PathBuf) {
+        self.game_dirs.retain(|(p, _)| p != work);
+        self.game_dirs.insert(0, (work.to_owned(), dir));
+        self.game_dirs.truncate(30);
+    }
+}
 
 const WARN: Color32 = Color32::from_rgb(230, 150, 60);
 
@@ -29,10 +38,8 @@ impl App {
     pub fn set_game_dir(&mut self, dir: PathBuf) {
         let Some(t) = self.tabs.get_mut(self.cur) else { return };
         t.game_dir = Some(dir.clone());
-        if let Some(p) = t.path.clone() {
-            self.set.game_dirs.retain(|(q, _)| *q != p);
-            self.set.game_dirs.insert(0, (p, dir));
-            self.set.game_dirs.truncate(30);
+        if let Some(p) = &t.path {
+            self.set.remember_game_dir(p, dir);
         }
     }
 

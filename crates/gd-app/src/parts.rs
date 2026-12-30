@@ -396,21 +396,22 @@ impl App {
                 states.sort_by_key(|s| *s != p.state);
             }
             let made = gd_export::render(&t.doc, l.id, &states, &self.fonts).and_then(|(p, n)| Some((p, n?)));
-            let Some((p, n)) = made else {
-                self.thumbs.stretched = None;
-                return note(ui, "（見本を作れません。大きすぎるか、中身が空です）");
-            };
-            let slice = Slice { left: n.left as f64, top: n.top as f64, right: n.right as f64, bottom: n.bottom as f64 };
-            let (w, h) = ((p.width * 3 / 2).max(1), p.height);
-            let r = gd_render::nine_patch(&Raster::new(p.width, p.height, p.pixels), &slice, w, h);
-            // 画面に出す大きさまで縮める
-            let k = (ui.available_width() * ui.ctx().pixels_per_point() / w as f32).min(1.0);
-            let (tw, th) = (((w as f32 * k) as u32).max(1), ((h as f32 * k) as u32).max(1));
-            let px = if k < 1.0 { r.thumbnail(tw, th) } else { r.pixels().to_vec() };
-            let tex = ui.ctx().load_texture("stretched", ColorImage::from_rgba_unmultiplied([tw as usize, th as usize], &px), TextureOptions::LINEAR);
+            let tex = made.map(|(p, n)| {
+                let slice = Slice { left: n.left as f64, top: n.top as f64, right: n.right as f64, bottom: n.bottom as f64 };
+                let (w, h) = ((p.width * 3 / 2).max(1), p.height);
+                let r = gd_render::nine_patch(&Raster::new(p.width, p.height, p.pixels), &slice, w, h);
+                // 画面に出す大きさまで縮める
+                let k = (ui.available_width() * ui.ctx().pixels_per_point() / w as f32).min(1.0);
+                let (tw, th) = (((w as f32 * k) as u32).max(1), ((h as f32 * k) as u32).max(1));
+                let px = if k < 1.0 { r.thumbnail(tw, th) } else { r.pixels().to_vec() };
+                ui.ctx().load_texture("stretched", ColorImage::from_rgba_unmultiplied([tw as usize, th as usize], &px), TextureOptions::LINEAR)
+            });
+            // 作れなかったことも覚えて、描くたびに試さないようにする
             self.thumbs.stretched = Some((t.uid, l.clone(), tex));
         }
-        let Some((_, _, tex)) = &self.thumbs.stretched else { return };
+        let Some((_, _, Some(tex))) = &self.thumbs.stretched else {
+            return note(ui, "（見本を作れません。大きすぎるか、中身が空です）");
+        };
         let size = tex.resolution_vec2() / ui.ctx().pixels_per_point();
         let k = (ui.available_width() / size.x).min(130.0 / size.y).min(1.0);
         let (r, res) = ui.allocate_exact_size(size * k, Sense::hover());

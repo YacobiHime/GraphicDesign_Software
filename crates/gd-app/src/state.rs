@@ -616,5 +616,5 @@ pub struct Thumbs {
     pub named: HashMap<String, eframe::egui::TextureHandle>,
     pub parts: HashMap<(u64, Id), (Scene, eframe::egui::TextureHandle)>,
     /// 9スライスで伸ばした見本
-    pub stretched: Option<(u64, Layer, eframe::egui::TextureHandle)>,
+    pub stretched: Option<(u64, Layer, Option<eframe::egui::TextureHandle>)>,
 }

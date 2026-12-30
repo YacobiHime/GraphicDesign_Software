@@ -605,6 +605,10 @@ impl App {
         let saver = self.jobs.savers.entry(uid).or_default().clone();
         self.previews.remove(&path);
         self.set.remember(&path);
+        // 保存する前に選んだ書き出し先も、次に開いた時まで覚えておく
+        if let Some(d) = self.tabs.get(i).and_then(|t| t.game_dir.clone()) {
+            self.set.remember_game_dir(&path, d);
+        }
         self.jobs.write(move || {
             let p = scene.as_ref().map(small);
             let result = saver.save(&doc, &path, p.as_ref().map(|(w, h, px)| (*w, *h, &px[..])));
