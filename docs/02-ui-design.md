@@ -138,9 +138,9 @@ flowchart LR
 | どの道具でも動かす | Ctrl+ドラッグ | sai2 |
 | レイヤーを選んで動かす | Ctrl+Shift+ドラッグ | sai2 |
 | 変形 | Ctrl+T | 共通 |
-| 複製 | Ctrl+J | Photoshop |
+| 複製 | Ctrl+J、Alt+ドラッグ | Photoshop・Illustrator |
 | フォルダにまとめる | Ctrl+G | Photoshop・Illustrator |
-| 全体を表示 | Ctrl+0 | 共通 |
+| 全体を表示／実寸で表示 | Ctrl+0／Ctrl+1 | 共通 |
 | 機能を探す | Ctrl+K | 独自 |
 | パネルを隠す | Tab | Photoshop・Illustrator |
 
@@ -156,6 +156,6 @@ sai2と意味が変わるキーが3つあります。
 
 ## 2.10 まだ決めていないこと
 
-- レイヤーの標準位置（試作は右。普段sai2で左右どちらに置いているかで決める）
+- レイヤーの標準位置（今は右。設定で左に変えられる。普段sai2で左右どちらに置いているかで決める）
 - 複数の画面をまたいだ部品の共有（同じボタンを直すと全部変わる）を、最初の版に入れるか
 - ソフトの名前

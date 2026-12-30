@@ -1,6 +1,6 @@
 # 3. 技術設計
 
-版の番号は2026年12月30日に確認したものです。「未検証」と書いた所は、[最初の技術検証](04-roadmap.md#p0-技術検証)で確かめます。
+版の番号は2026年12月30日に確認したものです。P1（最初に使える版）の実装に合わせて直してあります。「未検証」と書いた所は、[実機での確認](04-roadmap.md#実機で確かめてほしいこと)が必要です。
 
 ## 3.1 使う技術
 
@@ -8,14 +8,14 @@
 |---|---|---|
 | 言語 | Rust（安定版） | 速さと、画素を扱う時の安全性。1つのexeで配れる |
 | 画面のUI | [egui](https://github.com/emilk/egui) / eframe 0.38 | パネルの多い道具に向く。PhotoCraftという近い先行例がある |
-| パネルの分割 | egui_tiles 0.19 | egui 0.38に対応 |
-| 画像の合成 | wgpu（eframeと同じ版） | WindowsではDirect3D 12を使える |
-| 図形・文字の輪郭 | kurbo、vello_cpu 0.5 | 縁取りの計算と、なめらかな塗り |
-| 文字の配置 | parley 0.14、swash | 横書きは任せ、縦書きは自前で並べる |
+| 画像の合成 | 自前（CPU、rayonで並列） | 画面と書き出しが同じ計算になり、PCによる違いが出ない（3.3） |
+| 図形・文字の輪郭 | kurbo、zeno | 縁取りの計算と、なめらかな塗り |
+| 文字の配置 | fontdb、rustybuzz | 書体探しと字形選びを任せ、縦書きを含む並べ方は自前 |
 | PSD | [ag-psd](https://crates.io/crates/ag-psd) 0.3（MIT） | 合成モード・「塗り」・クリッピングを読み書きできた（3.4） |
-| PNG・JPEG、SVG | image 0.25、resvg/usvg 0.51 | 広く使われている |
+| PNG・JPEGなど | image 0.25 | 広く使われている |
 | 更新の監視 | notify 9 | sai2の上書き保存を検知する |
-| アトラス | etagere | 素材を1枚に詰める |
+| ファイルを選ぶ画面 | rfd 0.18 | Windows標準の画面が出る |
+| SVG、アトラス（P2以降） | resvg/usvg、etagere | 広く使われている／素材を1枚に詰める |
 
 ### UIの部品で迷った点
 
@@ -26,22 +26,22 @@
 | gpui 0.3 | 日本語入力ができる（同調査） | 文字入力欄などの部品を自分で作る必要がある |
 | Tauri（Web画面） | 試作をほぼ流用でき、日本語入力も安定 | 大きな絵と筆圧の受け渡しが重くなりやすい |
 
-一番の不安は**eguiでの日本語入力**です。文字入れが主な用途なので、最初にWindowsの実機で確かめます。問題があれば、キャンバス上の文字編集だけWindows標準の入力欄を重ねます。それでも駄目なら、UIの部品を選び直します。どちらになっても、下の`gd-core`などはそのまま使えます。
+一番の不安は**eguiでの日本語入力**です。キャンバス上の文字編集は、eguiの入力欄を使わずに自前で作り、変換中の文字も絵の上に直接出しています。変換・確定・取り消しの流れは自動の検査で通っていますが、Windowsの日本語入力そのものとの組み合わせは未検証です。問題があれば、Windows標準の入力欄を重ねます。
 
 ## 3.2 プログラムの構成
 
 ```mermaid
 flowchart TD
   app[gd-app<br>画面・道具・キー] --> render[gd-render<br>合成と描画]
-  app --> io[gd-io<br>保存・PSD・監視]
-  app --> export[gd-export<br>PNG・SVG・JSON]
-  app --> pen[gd-pen<br>Windowsの筆圧]
-  export --> render
+  app --> io[gd-io<br>保存・PSD・監視・書き出し]
+  app --> text
   render --> text[gd-text<br>文字の配置と輪郭]
   render --> core[gd-core<br>作品のデータ・操作・元に戻す]
   text --> core
   io --> core
 ```
+
+ゲーム向けの書き出し（`gd-export`）はP2、筆圧（`gd-pen`）はP3で足します。
 
 - `gd-core`は、画面にもWindowsにも依存しません。UIを替えても使え、自動テストもしやすくなります。
 - 画面表示と書き出しは、どちらも`gd-render`を通します。見た目と書き出し結果がずれるのを防ぐためです。
@@ -49,45 +49,50 @@ flowchart TD
 ## 3.3 作品のデータ
 
 ```rust
-struct Document { screens: Vec<Screen>, assets: Vec<Asset>, swatches: Vec<Color> }
+struct Document { screens: Vec<Screen>, assets: BTreeMap<Id, Arc<Asset>> }
 
 /// 書き出す枠。Illustratorのアートボードにあたる
-struct Screen { name: String, rect: Rect, background: Option<Color>, layers: Vec<LayerId> }
+struct Screen { name: String, x: f64, y: f64, width: u32, height: u32, background: Option<Color>, layers: Vec<Layer> }
 
 struct Layer {
     name: String,
-    visible: bool, locked: bool, opacity: f32, blend: BlendMode, clip_to_below: bool,
-    transform: Affine,
-    mask: Option<TileImage>,      // 消しゴムと切り抜き。元の絵は変えない
+    visible: bool, locked: bool, opacity: f64, blend: BlendMode, clip: bool,
+    xf: Xf,                       // 位置・大きさ・回転
     effects: Effects,             // 縁取り（何重でも）、影、光彩、色合い
-    export: Option<ExportSetting>,
     content: Content,
 }
 
 enum Content {
-    Linked { asset: AssetId },                    // sai2のPSDなど、外の絵
-    Paint  { tiles: TileImage },                  // 加筆
-    Text   { spans: Vec<Span>, vertical: bool },
-    Shape  { path: PathData, fill: Fill },
-    Folder { children: Vec<LayerId> },            // 整理用
-    Part   { children: Vec<LayerId>, states: States, nine_slice: Option<Insets> },
+    Image { asset: Id },          // sai2のPSDなど、外の絵
+    Text(Text),                   // 文字、書体、大きさ、塗り、縦書き
+    Shape(Shape),
+    Folder(Folder),               // 整理用。PSDを分けて置いた時も使う
 }
 ```
 
+P2で部品（ボタンの4つの状態と9スライス）、P3で加筆とマスクを足します。
+
 **色**: 8bitのsRGBで持ち、値はそのまま合成します。光の量に直してから混ぜる方式は使いません。sai2やPhotoshopの標準の見え方に合わせるためです。
 
-**元に戻す**: 操作ごとに「行う・戻す」の組を記録します。画素は256×256の区切りで持ち、変わった区切りだけを残すので、大きな絵でもメモリを使いすぎません。
+**元に戻す**: 操作の前の作品を、そのまま200回分まで取っておきます。画素は共有するので、絵を何枚置いていても、増えるのは設定の分だけです。バーを引いている間のように続けて変わる物は、1回にまとめます。
 
-**表示の速さ**: 図形・文字・効果は、描いた結果をレイヤーごとに取っておき、変わった所だけ描き直します。目標は、4000×4000・20レイヤーで移動や拡大が引っかからないことです。
+**合成**: 256×256の区切りごとに、CPUの全部のコアで計算します。最初はGPUで合成する予定でしたが、書き出しと画面の色がぴったり同じになること、PCのグラフィック性能やドライバーに左右されないことを優先しました。画面に見えている区切りだけを、見えている大きさで計算します。
+
+**速さ**: 図形・文字・効果は、描いた結果をレイヤーごとに取っておき、変わった所だけ描き直します。4000×4000・24レイヤーの作品を、4コアのLinuxで測りました。
+
+| 操作 | 時間 |
+|---|---|
+| 全部を合成する | 517ミリ秒 |
+| ロゴを動かした時の描き直し | 9.5ミリ秒 |
+| 画面いっぱいの絵を動かした時の描き直し | 47ミリ秒 |
 
 ### 保存ファイル
 
 中身はzipです。壊れた時に、ふつうの解凍ソフトで絵を取り出せます。
 
 ```
-作品.（拡張子は名前と一緒に決める）
+作品.gda（拡張子は仮。名前と一緒に決める）
 ├ document.json     レイヤー、文字、図形、設定
-├ paint/*.png       加筆とマスク
 ├ assets/*          置いた絵の写し
 └ preview.png       一覧に出す絵
 ```
@@ -163,8 +168,9 @@ enum Content {
 
 | 難しい所 | 分かっていること | 対策 |
 |---|---|---|
-| 日本語入力 | eguiは0.34〜0.38で改善が続いた。以前あったTabキーの問題が直ったかは不明 | 実機で検証。駄目ならWindows標準の入力欄を重ねる |
-| 筆圧 | eguiが使うwinit 0.30では、ペンの情報が一部落ちる | Windowsのペン入力（WM_POINTER）を`gd-pen`で直接受ける。古いタブレット用にWinTabも設定で選べるようにし、同時には使わない |
-| 縦書き・ルビ | parleyとcosmic-textには、縦組みもルビも見当たらない | 縦書き用の字形と送り幅を書体から読み、自前で並べる。最初の版には入れない |
+| 日本語入力 | eguiは0.34〜0.38で改善が続いた | キャンバス上の編集は自前で作った。実機で検証し、駄目ならWindows標準の入力欄を重ねる |
+| 筆圧（P3） | eguiが使うwinit 0.30では、ペンの情報が一部落ちる | Windowsのペン入力（WM_POINTER）を`gd-pen`で直接受ける。古いタブレット用にWinTabも設定で選べるようにし、同時には使わない |
+| 縦書き・ルビ | 出来合いの部品には、縦組みもルビも見当たらない | 縦書きは自前で並べて実装した（縦用の字形、2桁の数字の横並び、英字の横倒し）。ルビはP3 |
 | 合成の見た目 | sai2・Photoshopと計算が少し違うと色がずれる | 標準はPSD内の完成画像を使う。分けて置く時は差を調べて知らせる |
 | 縁取りの角 | とがった字で角が突き出る | 丸い角を標準にし、選べるようにする |
+| 画面が出ない | グラフィックドライバーが古いと、起動に失敗することがある | Direct3D 12、Vulkan、OpenGLの順に試して起動し直す。全部駄目なら理由を表示する |
