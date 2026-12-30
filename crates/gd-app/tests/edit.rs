@@ -375,3 +375,23 @@ fn practice_walks_through_four_steps() {
     assert!(s.app().practice.is_none());
     assert!(s.app().dialog.is_some());
 }
+
+/// 描き直し続けると、何もしていなくても電気を使い、sai2の動きも重くなる。
+#[test]
+fn nothing_is_redrawn_while_idle() {
+    let mut s = start(None);
+    s.open("a", page(vec![text(2, 100.0, 100.0, 80.0, "はじめる"), shape(3, 400.0, 300.0, 100.0, 100.0, 0x00ff00)]));
+    s.click(150.0, 150.0);
+    let quiet = |s: &mut Window, what: &str| {
+        s.steps(600);
+        s.app().toast = None;
+        s.steps(60);
+        assert!(s.h.run_ok().is_some_and(|n| n < 4), "{what}: {:?}", s.h.ctx.repaint_causes());
+    };
+    quiet(&mut s, "選んでいる時");
+    s.run(Cmd::New);
+    quiet(&mut s, "窓を出している時");
+    s.app().dialog = None;
+    s.app().home = true;
+    quiet(&mut s, "ホーム");
+}

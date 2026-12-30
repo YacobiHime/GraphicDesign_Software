@@ -29,6 +29,7 @@ pub fn start(dir: Option<&Path>) -> Window {
         .with_step_dt(1.0 / 60.0)
         // 検査用の書体には、使う字だけが入っている
         .allow_missing_glyphs()
+        .with_accessibility_check(false)
         .build_eframe(|cc| {
             let mut a = App::new(cc, test_fonts(), dir, vec![]);
             a.headless = true;
