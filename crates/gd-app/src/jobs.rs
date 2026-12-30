@@ -435,7 +435,7 @@ impl App {
         let asset = Asset { name: name.into(), width: p.width, height: p.height, origin: [0, 0], source: source.map(|path| Source { path, layer: None }), pixels: p.pixels };
         let a = t.doc.new_id();
         t.doc.assets.insert(a, Arc::new(asset));
-        t.add("絵を配置", Content::Image { asset: a }, |l| {
+        t.add("絵を配置", Content::Image { asset: a, nine: None }, |l| {
             l.xf = Xf { sx: k, sy: k, ..Xf::at(at.x, at.y) };
         });
         self.tool = Tool::Select;

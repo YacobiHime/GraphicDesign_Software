@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 use kurbo::{Affine, BezPath, Point, Rect, Shape as _, Vec2};
 use serde::{Deserialize, Serialize};
 
-use crate::{BlendMode, Color, Effects, Fill};
+use crate::{BlendMode, Color, Effects, Fill, Nine, Part};
 
 pub type Id = u64;
 
@@ -208,6 +208,14 @@ pub struct Folder {
     /// PSDの中のフォルダとしての名前。更新の時の照合に使う
     #[serde(default)]
     pub psd_key: Option<String>,
+    /// 部品なら、その設定
+    #[serde(default)]
+    pub part: Option<Part>,
+}
+impl Folder {
+    pub fn new(children: Vec<Layer>) -> Self {
+        Folder { children, open: true, psd: None, psd_key: None, part: None }
+    }
 }
 fn yes() -> bool {
     true
@@ -215,7 +223,12 @@ fn yes() -> bool {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Content {
-    Image { asset: Id },
+    Image {
+        asset: Id,
+        /// 角を保って伸ばした時の大きさ
+        #[serde(default)]
+        nine: Option<Nine>,
+    },
     Text(Text),
     Shape(Shape),
     Folder(Folder),
@@ -247,6 +260,9 @@ pub struct Layer {
     pub xf: Xf,
     #[serde(default)]
     pub effects: Effects,
+    /// 素材として書き出す時のファイル名（拡張子なし）。Noneなら書き出さない
+    #[serde(default)]
+    pub export: Option<String>,
     pub content: Content,
 }
 
@@ -273,6 +289,7 @@ impl Layer {
             clip: false,
             xf: Xf::default(),
             effects: Effects::default(),
+            export: None,
             content,
         }
     }
@@ -430,9 +447,15 @@ impl Document {
     /// 番号を振り直した写しを作る。
     pub fn duplicate(&mut self, layer: &Layer) -> Layer {
         let mut c = layer.clone();
+        let mut names = vec![];
         c.visit_mut(&mut |l| {
             l.id = self.next_id;
             self.next_id += 1;
+            // 同じ名前のままだと、書き出した時に片方が消える
+            if let Some(name) = &mut l.export {
+                *name = self.keep_or_free_name(name, &names);
+                names.push(name.clone());
+            }
         });
         c
     }
@@ -445,7 +468,7 @@ impl Document {
         let shift = ids.iter().filter(|&&i| self.place(i).is_some_and(|p| p.screen == top.screen && p.parent == top.parent && p.index < top.index)).count();
         let children: Vec<Layer> = ids.iter().filter_map(|&i| self.remove(i)).collect();
         let id = self.new_id();
-        let folder = Layer::new(id, Content::Folder(Folder { children, open: true, psd: None, psd_key: None }));
+        let folder = Layer::new(id, Content::Folder(Folder::new(children)));
         self.insert(Place { index: top.index - shift, ..top }, folder);
         Some(id)
     }
@@ -480,7 +503,7 @@ impl Document {
         for s in &self.screens {
             for l in &s.layers {
                 l.visit(&mut |l| {
-                    if let Content::Image { asset } = l.content
+                    if let Content::Image { asset, .. } = l.content
                         && let Some(a) = self.assets.get(&asset)
                     {
                         used.insert(asset, a.clone());
@@ -497,7 +520,7 @@ impl Document {
             return l.name.clone();
         }
         match &l.content {
-            Content::Image { asset } => self.assets.get(asset).map_or("絵".into(), |a| a.name.clone()),
+            Content::Image { asset, .. } => self.assets.get(asset).map_or("絵".into(), |a| a.name.clone()),
             Content::Text(t) => {
                 let s: String = t.text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(20).collect();
                 if s.is_empty() { "文字".into() } else { s }
@@ -510,7 +533,7 @@ impl Document {
                 ShapeKind::Star => "星",
             }
             .into(),
-            Content::Folder(_) => "フォルダ".into(),
+            Content::Folder(f) => if f.part.is_some() { "部品" } else { "フォルダ" }.into(),
         }
     }
 }

@@ -181,7 +181,7 @@ impl PsdFile {
         let children = self.layers.iter().map(|l| build(l, doc, path, &mut HashMap::new())).collect();
         let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let id = doc.new_id();
-        let mut f = Layer::new(id, Content::Folder(Folder { children, open: true, psd: Some(path.to_owned()), psd_key: None }));
+        let mut f = Layer::new(id, Content::Folder(Folder { psd: Some(path.to_owned()), ..Folder::new(children) }));
         f.name = name;
         f
     }
@@ -217,14 +217,18 @@ fn build(l: &PsdLayer, doc: &mut Document, path: &Path, old: &mut Old) -> Layer 
     let content = match &l.kind {
         Kind::Folder { children, open } => {
             let open = before.as_ref().map_or(*open, |b| if let Content::Folder(f) = &b.content { f.open } else { *open });
-            Content::Folder(Folder { children: children.iter().map(|c| build(c, doc, path, old)).collect(), open, psd: None, psd_key: Some(l.key.clone()) })
+            let part = before.as_ref().and_then(|b| b.part().cloned());
+            let children = children.iter().map(|c| build(c, doc, path, old)).collect();
+            Content::Folder(Folder { open, psd_key: Some(l.key.clone()), part, ..Folder::new(children) })
         }
         Kind::Pixels { x, y, width, height, pixels } => {
             let source = Some(Source { path: path.to_owned(), layer: Some(l.key.clone()) });
             let a = Asset { name: l.name.clone(), width: *width, height: *height, origin: [*x, *y], source, pixels: pixels.clone() };
             let asset = doc.new_id();
             doc.assets.insert(asset, Arc::new(a));
-            Content::Image { asset }
+            // 角を保って伸ばしてあれば、描き直した絵も同じ大きさに伸ばす
+            let nine = before.as_ref().and_then(|b| if let Content::Image { nine, .. } = b.content { nine } else { None });
+            Content::Image { asset, nine }
         }
     };
     // 位置と効果はこちらで付けた物を残し、重ね方はPSDに合わせる
@@ -239,7 +243,7 @@ fn build(l: &PsdLayer, doc: &mut Document, path: &Path, old: &mut Old) -> Layer 
 
 fn psd_key(l: &Layer, doc: &Document) -> Option<String> {
     match &l.content {
-        Content::Image { asset } => doc.assets.get(asset)?.source.as_ref()?.layer.clone(),
+        Content::Image { asset, .. } => doc.assets.get(asset)?.source.as_ref()?.layer.clone(),
         Content::Folder(f) => f.psd_key.clone(),
         _ => None,
     }

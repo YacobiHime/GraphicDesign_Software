@@ -106,3 +106,98 @@ fn turning_a_folder_moves_everything_around_its_center() {
     let Content::Shape(s) = &get(b).content else { panic!() };
     assert_eq!((s.w, s.radius, get(b).effects.strokes[0].width, get(b).xf.rot), (20.0, 4.0, 6.0, 90.0));
 }
+
+fn place(d: &mut Document, r: [f64; 4]) -> Id {
+    let id = shape(d);
+    let l = d.layer_mut(id).unwrap();
+    l.xf = Xf::at(r[0], r[1]);
+    let Content::Shape(s) = &mut l.content else { unreachable!() };
+    (s.w, s.h) = (r[2], r[3]);
+    id
+}
+fn boxed(l: &Layer) -> Option<kurbo::Rect> {
+    match &l.content {
+        Content::Shape(s) => Some(l.xf.affine().transform_rect_bbox(kurbo::Rect::new(0.0, 0.0, s.w, s.h))),
+        _ => l.children().iter().filter_map(boxed).reduce(|a, b| a.union(b)),
+    }
+}
+
+#[test]
+fn part_keeps_corners_when_stretched() {
+    let mut d = Document::new("画面", 400, 200, None);
+    let back = place(&mut d, [10.0, 10.0, 100.0, 40.0]);
+    let left = place(&mut d, [14.0, 14.0, 8.0, 8.0]);
+    let right = place(&mut d, [98.0, 38.0, 8.0, 8.0]);
+    let line = place(&mut d, [40.0, 28.0, 40.0, 4.0]);
+    let id = d.make_part(&[back, left, right, line]).unwrap();
+    let l = d.layer_mut(id).unwrap();
+    l.part_mut().unwrap().slice = Some(Slice::even(16.0));
+    let from = boxed(l).unwrap();
+    l.stretch(from, kurbo::Rect::new(10.0, 10.0, 210.0, 90.0), &boxed);
+    let r = |id| boxed(d.layer(id).unwrap()).unwrap();
+    assert_eq!(r(back), kurbo::Rect::new(10.0, 10.0, 210.0, 90.0));
+    // 角の飾りは、大きさも角からの距離も変わらない
+    assert_eq!(r(left), kurbo::Rect::new(14.0, 14.0, 22.0, 22.0));
+    assert_eq!(r(right), kurbo::Rect::new(198.0, 78.0, 206.0, 86.0));
+    // 真ん中の線は、真ん中のまま伸びる
+    assert!((r(line).center() - r(back).center()).hypot() < 1e-9);
+    assert!(r(line).width() > 90.0);
+}
+
+#[test]
+fn stretching_is_reversible_and_shrinks_corners_only_when_needed() {
+    assert_eq!(stretched(10.0, 16.0, 16.0, 100.0, 300.0), 10.0);
+    assert_eq!(stretched(95.0, 16.0, 16.0, 100.0, 300.0), 295.0);
+    assert_eq!(stretched(50.0, 16.0, 16.0, 100.0, 300.0), 150.0);
+    assert_eq!(stretched(8.0, 16.0, 16.0, 100.0, 16.0), 4.0);
+    let s = Slice { left: 80.0, right: 80.0, top: 5.0, bottom: 5.0 }.fit(101.0, 40.0);
+    assert_eq!((s.left, s.right, s.top), (50.0, 50.0, 5.0));
+}
+
+#[test]
+fn parts_scale_with_their_looks_and_copies_get_new_names() {
+    let mut d = Document::new("画面", 400, 200, None);
+    let a = shape(&mut d);
+    let id = d.make_part(&[a]).unwrap();
+    let l = d.layer_mut(id).unwrap();
+    l.export = Some("btn_start".into());
+    *l.part_mut().unwrap() = Part { state: State::Press, states: Some(States::default()), slice: Some(Slice::even(4.0)), no_text: false };
+    l.transform(kurbo::Point::ZERO, 2.0, 0.0);
+    let p = l.part().unwrap();
+    assert_eq!((p.shown().unwrap().dy, p.slice.unwrap().left), (8.0, 8.0));
+    for name in ["btn_start_2", "btn_start_3"] {
+        let l = d.layer(id).unwrap().clone();
+        let c = d.duplicate(&l);
+        assert_eq!(c.export.as_deref(), Some(name));
+        d.screens[0].layers.push(c);
+    }
+    assert_eq!(d.marked().len(), 3);
+    // 切り取ってから貼った時のように、空いている名前は変えない
+    let last = d.screens[0].layers.pop().unwrap();
+    assert_eq!(d.duplicate(&last).export.as_deref(), Some("btn_start_3"));
+    assert_eq!(d.set_export_name(id, "BTN_start_2").as_deref(), Some("BTN_start_3"));
+    // 部品の解除で、中身は残る
+    assert_eq!(d.ungroup(id).unwrap(), vec![a]);
+}
+
+#[test]
+fn old_files_without_parts_still_load() {
+    let mut d = Document::new("画面", 100, 100, None);
+    let a = shape(&mut d);
+    d.group(&[a]).unwrap();
+    let mut v = serde_json::to_value(&d).unwrap();
+    // 部品のない版の保存ファイルにする
+    fn strip(v: &mut serde_json::Value) {
+        match v {
+            serde_json::Value::Object(m) => {
+                ["part", "export", "nine"].iter().for_each(|k| drop(m.remove(*k)));
+                m.values_mut().for_each(strip);
+            }
+            serde_json::Value::Array(a) => a.iter_mut().for_each(strip),
+            _ => {}
+        }
+    }
+    strip(&mut v);
+    assert!(!v.to_string().contains("part"));
+    assert_eq!(serde_json::from_value::<Document>(v).unwrap(), d);
+}

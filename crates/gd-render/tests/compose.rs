@@ -19,7 +19,7 @@ impl Bench {
         let a = self.doc.new_id();
         let asset = Asset { name: "絵".into(), width: w, height: h, origin: [0, 0], source: None, pixels: Arc::new(px) };
         self.doc.assets.insert(a, Arc::new(asset));
-        self.push(Content::Image { asset: a })
+        self.push(Content::Image { asset: a, nine: None })
     }
     fn solid(&mut self, c: [u8; 4]) -> &mut Layer {
         let (w, h) = (self.doc.screens[0].width, self.doc.screens[0].height);
@@ -267,4 +267,77 @@ fn hit_ignores_transparent_pixels() {
     assert!(t.r.hit(&t.doc, &l, (55.0, 55.0).into()));
     assert!(!t.r.hit(&t.doc, &l, (65.0, 55.0).into()));
     assert!(!t.r.hit(&t.doc, &l, (10.0, 10.0).into()));
+}
+
+#[test]
+fn part_states_change_the_whole_part() {
+    let mut b = Bench::new(40, 40, Some(Color::WHITE));
+    let id = b.image(10, 10, |_, _| [200, 100, 50, 255]).id;
+    let part = b.doc.make_part(&[id]).unwrap();
+    let set = |b: &mut Bench, s| {
+        let p = b.doc.layer_mut(part).unwrap().part_mut().unwrap();
+        p.states = Some(States::default());
+        p.state = s;
+    };
+    let before = b.scene();
+    assert_eq!(b.at(5, 2), [200, 100, 50, 255]);
+    set(&mut b, State::Normal);
+    assert_eq!(b.scene().changed(&before), None);
+
+    set(&mut b, State::Press);
+    // 4画素下がって、暗くなる
+    assert_eq!(b.at(5, 2), [255, 255, 255, 255]);
+    let p = b.at(5, 12);
+    assert_eq!(p, [164, 82, 41, 255]);
+    let area = b.scene().changed(&before).unwrap();
+    assert!(area[1] <= 0 && area[3] >= 14, "{area:?}");
+    assert_eq!(b.scene().bounds(), Some([0, 4, 10, 14]));
+
+    set(&mut b, State::Off);
+    // 灰色になって、下が透ける
+    let p = b.at(5, 5);
+    assert!(p[0] == p[1] && p[1] == p[2] && p[0] > 160, "{p:?}");
+}
+
+#[test]
+fn nine_patch_keeps_corners() {
+    // 角が赤、辺が緑、中が青
+    let px: Vec<u8> = (0..12u32)
+        .flat_map(|y| (0..12u32).map(move |x| (x, y)))
+        .flat_map(|(x, y)| {
+            let (ex, ey) = (!(4..8).contains(&x), !(4..8).contains(&y));
+            if ex && ey {
+                [255, 0, 0, 255]
+            } else if ex || ey {
+                [0, 255, 0, 255]
+            } else {
+                [0, 0, 255, 255]
+            }
+        })
+        .collect();
+    let r = gd_render::nine_patch(&Raster::new(12, 12, px), &Slice::even(4.0), 40, 20);
+    let at = |x: usize, y: usize| <[u8; 4]>::try_from(&r.pixels()[(y * 40 + x) * 4..][..4]).unwrap();
+    for (x, y) in [(0, 0), (3, 3), (36, 0), (39, 19), (0, 16)] {
+        assert_eq!(at(x, y), [255, 0, 0, 255], "{x} {y}");
+    }
+    for (x, y) in [(4, 0), (35, 3), (0, 4), (39, 15), (20, 19)] {
+        assert_eq!(at(x, y), [0, 255, 0, 255], "{x} {y}");
+    }
+    for (x, y) in [(4, 4), (35, 15), (20, 10)] {
+        assert_eq!(at(x, y), [0, 0, 255, 255], "{x} {y}");
+    }
+}
+
+#[test]
+fn stretched_picture_is_drawn_at_its_new_size() {
+    let mut b = Bench::new(60, 40, None);
+    let id = b.image(12, 12, |x, _| if x < 4 { [255, 0, 0, 255] } else { [0, 0, 255, 255] }).id;
+    let part = b.doc.make_part(&[id]).unwrap();
+    b.doc.layer_mut(part).unwrap().part_mut().unwrap().slice = Some(Slice::even(4.0));
+    let (doc, from) = (b.doc.clone(), kurbo::Rect::new(0.0, 0.0, 12.0, 12.0));
+    let r = std::cell::RefCell::new(&mut b.r);
+    b.doc.layer_mut(part).unwrap().stretch(from, kurbo::Rect::new(0.0, 0.0, 50.0, 30.0), &|l| r.borrow_mut().bounds(&doc, l));
+    let l = b.doc.layer(id).unwrap().clone();
+    assert_eq!(b.r.bounds(&b.doc, &l), Some(kurbo::Rect::new(0.0, 0.0, 50.0, 30.0)));
+    assert_eq!((b.at(3, 15), b.at(4, 15), b.at(49, 29), b.at(50, 29)), ([255, 0, 0, 255], [0, 0, 255, 255], [0, 0, 255, 255], [0; 4]));
 }

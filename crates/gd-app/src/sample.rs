@@ -15,7 +15,7 @@ fn text(d: &mut Document, font: &str, s: &str, at: [f64; 2], size: f64, fill: Fi
     l
 }
 fn folder(d: &mut Document, name: &str, children: Vec<Layer>, open: bool) -> Layer {
-    let mut l = Layer::new(d.new_id(), Content::Folder(Folder { children, open, psd: None, psd_key: None }));
+    let mut l = Layer::new(d.new_id(), Content::Folder(Folder { open, ..Folder::new(children) }));
     l.name = name.into();
     l
 }

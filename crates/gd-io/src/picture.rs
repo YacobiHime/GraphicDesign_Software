@@ -132,7 +132,7 @@ fn resize(w: u32, h: u32, px: &[u8], nw: u32, nh: u32) -> Vec<u8> {
 }
 
 /// 別名で書き終えてから置き換える。途中で止まっても、前のファイルが残る。
-pub(crate) fn write_whole(path: &Path, bytes: &[u8]) -> Result<()> {
+pub fn write_whole(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = Path::new(&tmp);

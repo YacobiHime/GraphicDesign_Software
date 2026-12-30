@@ -317,7 +317,7 @@ impl App {
     pub fn source_of(&self, l: &Layer) -> Option<std::path::PathBuf> {
         let t = self.tab()?;
         match &l.content {
-            Content::Image { asset } => t.doc.assets.get(asset)?.source.as_ref().map(|s| s.path.clone()),
+            Content::Image { asset, .. } => t.doc.assets.get(asset)?.source.as_ref().map(|s| s.path.clone()),
             Content::Folder(f) => f.psd.clone(),
             _ => None,
         }
@@ -656,7 +656,7 @@ impl App {
                 let mut l = d.duplicate(l);
                 l.translate(Vec2::new(20.0, 20.0) - origin);
                 l.visit_mut(&mut |l| {
-                    if let Content::Image { asset } = &mut l.content
+                    if let Content::Image { asset, .. } = &mut l.content
                         && let Some(a) = c.assets.get(asset)
                         && d.assets.get(asset) != Some(a)
                     {

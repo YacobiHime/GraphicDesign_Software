@@ -14,12 +14,13 @@ mod scene;
 use std::{collections::HashMap, sync::Arc};
 
 use gd_core::{
-    Asset, Content, Document, Effects, Id, Layer, Screen, Text, Xf,
+    Asset, Content, Document, Effects, Id, Layer, Part, Screen, Text, Xf,
     kurbo::{Point, Rect},
 };
 use gd_text::{Fonts, Layout};
 use rayon::prelude::*;
 
+pub use leaf::nine_patch;
 pub use raster::Raster;
 pub use scene::{Scene, TILE};
 
@@ -37,6 +38,11 @@ struct Leaf {
     raster: Arc<Raster>,
     /// 整数ぶんの位置からのずれ
     offset: [i32; 2],
+}
+
+/// 部品の状態による、画素単位のずれ。
+pub fn shift(l: &Layer) -> [i32; 2] {
+    l.part().and_then(Part::shown).map_or([0, 0], |k| [k.dx.round() as i32, k.dy.round() as i32])
 }
 
 pub struct Renderer {
@@ -67,7 +73,10 @@ impl Renderer {
     /// 物の箱（局所座標）。フォルダにはない。
     pub fn local_box(&mut self, doc: &Document, l: &Layer) -> Option<Rect> {
         match &l.content {
-            Content::Image { asset } => doc.assets.get(asset).map(|a| a.rect()),
+            Content::Image { asset, nine } => doc.assets.get(asset).map(|a| match nine {
+                Some(n) => Rect::from_origin_size(a.rect().origin(), (n.width as f64, n.height as f64)),
+                None => a.rect(),
+            }),
             Content::Text(t) => {
                 let b = self.layout(l.id, t).bounds;
                 // 空の文字でも選べる幅を残す
@@ -124,7 +133,7 @@ impl Renderer {
         let done: Vec<(Id, Leaf)> = todo
             .into_par_iter()
             .map(|(id, key, _, layout)| {
-                let src = if let Content::Image { asset } = key.content { assets.get(&asset).map(|a| a.1.clone()) } else { None };
+                let src = if let Content::Image { asset, .. } = key.content { assets.get(&asset).map(|a| a.1.clone()) } else { None };
                 let (raster, offset) = leaf::render(&key.content, &key.effects, &key.xf, key.asset.as_deref(), src, layout.as_deref());
                 (id, Leaf { key, raster, offset })
             })
@@ -142,22 +151,23 @@ impl Renderer {
         let whole = [xf.x.floor(), xf.y.floor()];
         xf.x -= whole[0];
         xf.y -= whole[1];
-        let asset = if let Content::Image { asset } = l.content { doc.assets.get(&asset).cloned() } else { None };
+        let asset = if let Content::Image { asset, .. } = l.content { doc.assets.get(&asset).cloned() } else { None };
         (Key { content: l.content.clone(), effects: l.effects.clone(), xf, asset }, whole.map(|v| v as i32))
     }
 
     fn scene(&self, doc: &Document, s: &Screen) -> Scene {
-        Scene { width: s.width, height: s.height, background: s.background, nodes: self.nodes(doc, &s.layers) }
+        Scene { width: s.width, height: s.height, background: s.background, nodes: self.nodes(doc, &s.layers, [0, 0]) }
     }
-    fn nodes(&self, doc: &Document, list: &[Layer]) -> Vec<scene::Node> {
+    fn nodes(&self, doc: &Document, list: &[Layer], at: [i32; 2]) -> Vec<scene::Node> {
         list.iter()
             .filter_map(|l| {
                 let body = if l.is_folder() {
-                    scene::Body::Group(self.nodes(doc, l.children()))
+                    let d = shift(l);
+                    scene::Body::Group(self.nodes(doc, l.children(), [at[0] + d[0], at[1] + d[1]]))
                 } else {
                     let (_, whole) = self.key(doc, l);
                     let leaf = self.leaves.get(&l.id)?;
-                    scene::Body::Leaf { raster: leaf.raster.clone(), x: whole[0] + leaf.offset[0], y: whole[1] + leaf.offset[1] }
+                    scene::Body::Leaf { raster: leaf.raster.clone(), x: at[0] + whole[0] + leaf.offset[0], y: at[1] + whole[1] + leaf.offset[1] }
                 };
                 Some(scene::Node::new(l, body))
             })

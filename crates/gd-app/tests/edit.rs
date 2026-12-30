@@ -352,7 +352,7 @@ fn copied_things_paste_as_they_are_and_foreign_pictures_as_pictures() {
     s.h.event(Event::PasteImage(px));
     s.steps(3);
     let id = s.tab().sel[0];
-    let Content::Image { asset } = s.doc().layer(id).unwrap().content else { panic!() };
+    let Content::Image { asset, .. } = s.doc().layer(id).unwrap().content else { panic!() };
     assert_eq!((s.doc().assets[&asset].width, s.doc().assets[&asset].height), (40, 30));
 }
 

@@ -210,7 +210,7 @@ impl App {
                         target = Some(Target::Fill);
                     }
                 }
-                Content::Image { asset } => {
+                Content::Image { asset, .. } => {
                     let name = self.tabs[self.cur].doc.assets.get(asset).map(|a| a.name.clone()).unwrap_or_default();
                     ui.add(egui::Label::new(RichText::new(name).color(pal(ui).sub)).truncate());
                     if self.enabled(Cmd::Sai) && button(ui, "sai2で開く").clicked() {

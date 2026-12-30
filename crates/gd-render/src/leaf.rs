@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use gd_core::{
-    Adjust, Asset, Content, Effects, Fill, Xf,
+    Adjust, Asset, Content, Effects, Fill, Slice, Xf,
     kurbo::{Affine, BezPath, Point, Rect, Shape as _},
 };
 use gd_text::Layout;
@@ -19,9 +19,17 @@ pub fn render(content: &Content, fx: &Effects, xf: &Xf, asset: Option<&Asset>, s
     let empty = || (Arc::new(Raster::new(0, 0, vec![])), [0, 0]);
     let m = xf.affine();
     match content {
-        Content::Image { .. } => {
+        Content::Image { nine, .. } => {
             let (Some(a), Some(src)) = (asset, source) else { return empty() };
-            image(a, src, fx, xf, m)
+            match nine {
+                Some(n) if a.width > 0 && a.height > 0 => {
+                    let grown = Arc::new(nine_patch(&src, &n.slice, n.width, n.height));
+                    // 効果と変形は、ふつうの絵と同じ道を通す
+                    let a = Asset { width: n.width, height: n.height, pixels: Arc::default(), name: String::new(), source: None, ..*a };
+                    image(&a, grown, fx, xf, m)
+                }
+                _ => image(a, src, fx, xf, m),
+            }
         }
         Content::Text(t) => {
             let Some(l) = layout else { return empty() };
@@ -227,29 +235,84 @@ fn resample(a: &Asset, src: &Raster, xf: &Xf, m: Affine) -> (Arc<Raster>, [i32; 
     (Arc::new(Raster::new(w, h, px)), [x0 as i32, y0 as i32])
 }
 
+/// 角の形を保って、別の大きさにする（9スライス）。
+pub fn nine_patch(src: &Raster, slice: &Slice, w: u32, h: u32) -> Raster {
+    let (sw, sh) = (src.width() as f64, src.height() as f64);
+    if src.width() == 0 || src.height() == 0 || w == 0 || h == 0 {
+        return Raster::new(0, 0, vec![]);
+    }
+    let s = slice.fit(sw, sh);
+    // 描く先の画素の中心が、元の絵のどこにあたるか。間の部分は、角の画素を混ぜないよう内側に留める
+    let axis = |len: u32, from: f64, a: f64, b: f64| -> Vec<f32> {
+        let to = len as f64;
+        let k = if a + b > to { to / (a + b) } else { 1.0 };
+        (0..len)
+            .map(|i| {
+                let v = i as f64 + 0.5;
+                let q = if v <= a * k {
+                    v / k
+                } else if v >= to - b * k {
+                    from - (to - v) / k
+                } else {
+                    let (lo, hi) = (a + 0.5, (from - b - 0.5).max(a + 0.5));
+                    (a + (v - a) / (to - a - b) * (from - a - b)).clamp(lo, hi)
+                };
+                (q - 0.5) as f32
+            })
+            .collect()
+    };
+    let (xs, ys) = (axis(w, sw, s.left, s.right), axis(h, sh, s.top, s.bottom));
+    let mut px = vec![0u8; w as usize * h as usize * 4];
+    px.par_chunks_mut(w as usize * 4).zip(&ys).for_each(|(row, &y)| {
+        for (o, &x) in row.chunks_exact_mut(4).zip(&xs) {
+            let c = src.sample(0, x, y);
+            (0..4).for_each(|i| o[i] = (c[i] * 255.0 + 0.5) as u8);
+        }
+    });
+    Raster::new(w, h, px)
+}
+
+/// 色合いの調整を、続けて掛けられる形にしたもの。
+#[derive(Clone, Copy, PartialEq)]
+pub struct Tone {
+    hue: [[f32; 3]; 3],
+    brightness: f32,
+    contrast: f32,
+    saturation: f32,
+}
+
+const LUMA: [f32; 3] = [0.213, 0.715, 0.072];
+
+impl Tone {
+    pub fn new(a: &Adjust) -> Self {
+        let (s, c) = (a.hue.to_radians().sin() as f32, a.hue.to_radians().cos() as f32);
+        let l = LUMA;
+        let hue = [
+            [l[0] + c * 0.787 - s * 0.213, l[1] - c * 0.715 - s * 0.715, l[2] - c * 0.072 + s * 0.928],
+            [l[0] - c * 0.213 + s * 0.143, l[1] + c * 0.285 + s * 0.140, l[2] - c * 0.072 - s * 0.283],
+            [l[0] - c * 0.213 - s * 0.787, l[1] - c * 0.715 + s * 0.715, l[2] + c * 0.928 + s * 0.072],
+        ];
+        Tone { hue, brightness: a.brightness as f32, contrast: a.contrast as f32, saturation: a.saturation as f32 }
+    }
+    pub fn apply(&self, v: [f32; 3]) -> [f32; 3] {
+        let g = LUMA[0] * v[0] + LUMA[1] * v[1] + LUMA[2] * v[2];
+        std::array::from_fn(|i| {
+            let h = self.hue[i][0] * v[0] + self.hue[i][1] * v[1] + self.hue[i][2] * v[2];
+            (((g + (h - g) * self.saturation) * self.brightness - 0.5) * self.contrast + 0.5).clamp(0.0, 1.0)
+        })
+    }
+}
+
 fn adjust(r: &Raster, a: &Adjust) -> Raster {
-    let (br, co, sa) = (a.brightness as f32, a.contrast as f32, a.saturation as f32);
-    // 色相の回転と彩度を、1つの行列にまとめる
-    let (s, c) = (a.hue.to_radians().sin() as f32, a.hue.to_radians().cos() as f32);
-    let l = [0.213f32, 0.715, 0.072];
-    let hue = [
-        [l[0] + c * 0.787 - s * 0.213, l[1] - c * 0.715 - s * 0.715, l[2] - c * 0.072 + s * 0.928],
-        [l[0] - c * 0.213 + s * 0.143, l[1] + c * 0.285 + s * 0.140, l[2] - c * 0.072 - s * 0.283],
-        [l[0] - c * 0.213 - s * 0.787, l[1] - c * 0.715 + s * 0.715, l[2] + c * 0.928 + s * 0.072],
-    ];
+    let tone = Tone::new(a);
     let mut px = r.pixels().to_vec();
     px.par_chunks_mut(4 * 4096).for_each(|row| {
         for p in row.chunks_exact_mut(4) {
             if p[3] == 0 {
                 continue;
             }
-            let v = [p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0];
-            let v: [f32; 3] = std::array::from_fn(|i| hue[i][0] * v[0] + hue[i][1] * v[1] + hue[i][2] * v[2]);
-            let g = l[0] * v[0] + l[1] * v[1] + l[2] * v[2];
-            for i in 0..3 {
-                let x = ((g + (v[i] - g) * sa) * br - 0.5) * co + 0.5;
-                p[i] = (x.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-            }
+            let v = tone.apply([p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0]);
+            (0..3).for_each(|i| p[i] = (v[i] * 255.0 + 0.5) as u8);
         }
     });
     Raster::new(r.width(), r.height(), px)

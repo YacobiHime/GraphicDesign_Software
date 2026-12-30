@@ -26,7 +26,10 @@ impl Layer {
                 Content::Image { .. } => (l.xf.sx, l.xf.sy) = (l.xf.sx * k, l.xf.sy * k),
                 Content::Text(t) => t.size *= k,
                 Content::Shape(s) => (s.w, s.h, s.radius) = (s.w * k, s.h * k, s.radius * k),
-                Content::Folder(_) => return,
+                Content::Folder(f) => {
+                    f.part.iter_mut().for_each(|p| p.scale(k));
+                    return;
+                }
             }
             let d = turn * ((Point::new(l.xf.x, l.xf.y) - c) * k).to_point();
             (l.xf.x, l.xf.y) = (c.x + d.x, c.y + d.y);

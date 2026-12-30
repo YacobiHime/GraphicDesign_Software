@@ -177,7 +177,7 @@ fn updating_keeps_what_the_user_added() {
     assert_eq!(names(doc.layer(root).unwrap().children()), ["背景", "枠", "キャラ", "  体", "  文字B", "  文字A", "  帽子", "手前"]);
     let l = doc.layer(body).expect("体は同じレイヤーのまま");
     assert_eq!((l.xf.x, l.effects.glow.is_some()), (30.0, true));
-    let Content::Image { asset } = l.content else { panic!() };
+    let Content::Image { asset, .. } = l.content else { panic!() };
     assert_eq!((doc.assets[&asset].origin, doc.assets[&asset].width, doc.assets[&asset].pixels[1]), ([2, 2], 12, 255));
     assert!(!doc.layer(find(&doc, "手前").unwrap()).unwrap().visible);
 }
@@ -191,7 +191,7 @@ fn sample(dir: &Path) -> (Document, PathBuf) {
     let source = Some(Source { path: art.clone(), layer: None });
     doc.assets.insert(a, Arc::new(Asset { name: "絵".into(), width: p.width, height: p.height, origin: [0, 0], source, pixels: p.pixels }));
     let id = doc.new_id();
-    doc.screens[0].layers.push(Layer::new(id, Content::Image { asset: a }));
+    doc.screens[0].layers.push(Layer::new(id, Content::Image { asset: a, nine: None }));
     let id = doc.new_id();
     let mut t = Layer::new(
         id,

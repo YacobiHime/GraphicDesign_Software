@@ -2,11 +2,12 @@
 
 use std::sync::Arc;
 
-use gd_core::{BlendMode, Color, Id, Layer};
+use gd_core::{Adjust, BlendMode, Color, Id, Layer, Part};
 use rayon::prelude::*;
 
 use crate::{
     blend::{self, Mix},
+    leaf::Tone,
     raster::Raster,
 };
 
@@ -28,6 +29,8 @@ pub(crate) struct Node {
     blend: BlendMode,
     ps_alpha: bool,
     clip: bool,
+    /// 部品の状態による、まとまり全体の色合い
+    tone: Option<Tone>,
     body: Body,
     bounds: Option<[i32; 4]>,
 }
@@ -55,7 +58,21 @@ impl Node {
             Body::Leaf { .. } => None,
             Body::Group(c) => c.iter().fold(None, |b, n| union(b, n.bounds)),
         };
-        Node { id: l.id, visible: l.visible && l.opacity > 0.0, opacity: l.opacity as f32, fill: l.fill as f32, blend: l.blend, ps_alpha: l.ps_alpha, clip: l.clip, body, bounds }
+        let look = l.part().and_then(Part::shown);
+        let opacity = l.opacity * look.map_or(1.0, |k| k.opacity);
+        Node {
+            id: l.id,
+            visible: l.visible && opacity > 0.0,
+            opacity: opacity as f32,
+            fill: l.fill as f32,
+            // 部品は、素材にした時と同じ見た目になるよう、中だけで重ねてから置く
+            blend: if l.blend == BlendMode::PassThrough && l.part().is_some() { BlendMode::Normal } else { l.blend },
+            ps_alpha: l.ps_alpha,
+            clip: l.clip,
+            tone: look.filter(|k| k.adjust != Adjust::default()).map(|k| Tone::new(&k.adjust)),
+            body,
+            bounds,
+        }
     }
 
     fn mix(&self, atop: bool) -> Mix {
@@ -68,7 +85,7 @@ impl Node {
             (Body::Group(a), Body::Group(b)) => a.len() == b.len(),
             _ => false,
         };
-        body && self.id == o.id && (self.visible, self.opacity, self.fill, self.blend, self.ps_alpha, self.clip) == (o.visible, o.opacity, o.fill, o.blend, o.ps_alpha, o.clip)
+        body && self.id == o.id && self.tone == o.tone && (self.visible, self.opacity, self.fill, self.blend, self.ps_alpha, self.clip) == (o.visible, o.opacity, o.fill, o.blend, o.ps_alpha, o.clip)
     }
 }
 
@@ -116,6 +133,12 @@ fn alone(n: &Node, a: Area) -> Buf {
             paint(c, a, &mut out);
             unmultiply(&mut out);
         }
+    }
+    if let Some(t) = &n.tone {
+        out.iter_mut().filter(|p| p[3] > 0.0).for_each(|p| {
+            let c = t.apply([p[0], p[1], p[2]]);
+            p[..3].copy_from_slice(&c);
+        });
     }
     out
 }
@@ -209,11 +232,25 @@ impl Scene {
     /// 1/2^levelに縮めた全体（一覧の見本に使う）
     pub fn flatten_at(&self, level: u32) -> Vec<u8> {
         let (w, h) = self.size_at(level);
-        let (w, h) = (w as usize, h as usize);
+        self.flat(level, 0, 0, w as usize, h as usize)
+    }
+    /// 範囲 [左, 上, 右, 下] だけを、`flatten`と同じ形にする。画面の外も取り出せる。
+    pub fn cut(&self, [x0, y0, x1, y1]: [i32; 4]) -> Vec<u8> {
+        self.flat(0, x0, y0, (x1 - x0).max(0) as usize, (y1 - y0).max(0) as usize)
+    }
+    /// 見えている物が占める範囲。縁取りや影も含む。
+    pub fn bounds(&self) -> Option<[i32; 4]> {
+        self.nodes.iter().filter(|n| n.visible).fold(None, |b, n| union(b, n.bounds))
+    }
+
+    fn flat(&self, level: u32, x: i32, y: i32, w: usize, h: usize) -> Vec<u8> {
         const BAND: usize = 64;
         let mut out = vec![0u8; w * h * 4];
+        if w == 0 {
+            return out;
+        }
         out.par_chunks_mut(w * 4 * BAND).enumerate().for_each(|(i, rows)| {
-            let mut buf = self.area(Area { level, x: 0, y: (i * BAND) as i32, w, h: rows.len() / (w * 4) });
+            let mut buf = self.area(Area { level, x, y: y + (i * BAND) as i32, w, h: rows.len() / (w * 4) });
             unmultiply(&mut buf);
             rows.chunks_exact_mut(4).zip(&buf).for_each(|(o, p)| o.copy_from_slice(&p.map(to_u8)));
         });

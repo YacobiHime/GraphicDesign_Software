@@ -1,0 +1,21 @@
+[package]
+name = "gd-export"
+description = "ゲーム向けの素材の書き出し（倍率・状態・layout.json・アトラス）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+etagere.workspace = true
+gd-core.workspace = true
+gd-io.workspace = true
+gd-render.workspace = true
+gd-text.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["preserve_order"] }
+
+[dev-dependencies]
+image.workspace = true
+tempfile = "3"
