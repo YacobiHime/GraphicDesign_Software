@@ -264,3 +264,34 @@ fn pictures_of_drawing() {
     s.h.get_all_by_label("トーンカーブ").last().unwrap().scroll_to_me();
     s.shot(&d, "d8-curves");
 }
+
+#[test]
+#[ignore = "人が見るための絵を作る"]
+fn pictures_of_links() {
+    let Some((mut s, d)) = begin() else { return };
+    s.steps(3);
+    s.run(Cmd::Practice);
+    s.run(Cmd::AddScreen);
+    s.tab().doc.screens[1].name = "設定画面".into();
+    let to = s.tab().screen;
+    let id = s.doc().screens[0].layers.iter().find(|l| l.export.as_deref() == Some("btn_start")).unwrap().id;
+    s.tab().select(vec![id]);
+    s.run(Cmd::LinkCopyTo(to));
+    s.shot(&d, "l1-copied");
+    s.tab().select(vec![id]);
+    s.run(Cmd::EnterPart);
+    let base = s.doc().layer(id).unwrap().children()[0].id;
+    s.tab().select(vec![base]);
+    s.tab().edit_sel("色", None, |l| *l.fill_mut().unwrap() = gd_core::Fill::Solid(gd_core::Color::hex(0xc23a6b)));
+    s.shot(&d, "l3-inside");
+    s.run(Cmd::LeavePart);
+    let copy = s.doc().screens[1].layers[0].id;
+    s.tab().select(vec![copy]);
+    s.app().toast = None;
+    s.app().practice = None;
+    s.shot(&d, "l2-changed");
+    let two: Vec<_> = s.doc().screens[0].layers.iter().filter(|l| l.part().is_some()).map(|l| l.id).take(2).collect();
+    s.tab().select(two);
+    s.app().set.dark = false;
+    s.shot(&d, "l4-several");
+}

@@ -274,8 +274,21 @@ impl Tab {
         if self.typing.is_none() {
             self.history.record(&self.doc, label, key);
         }
+        let before = self.doc.has_links().then(|| self.doc.clone());
         f(&mut self.doc);
+        before.into_iter().for_each(|b| self.sync(&b));
         self.tidy();
+    }
+    /// `before`から変えた所を、連動する写しへ移す。`edit`を通さずに変えた時に呼ぶ。
+    pub fn sync(&mut self, before: &Document) {
+        let inside: Vec<Id> = self.inside.into_iter().chain(self.inside.into_iter().flat_map(|i| self.doc.ancestors(i))).collect();
+        self.doc.sync(before, &inside);
+    }
+    /// `id`と連動している、ほかの部品。
+    pub fn linked(&self, id: Id) -> Vec<Id> {
+        let mut v = self.doc.linked_with(id);
+        v.retain(|&i| i != id);
+        v
     }
     /// 選んでいるものを1つずつ変える。
     pub fn edit_sel(&mut self, label: &str, key: Option<&str>, mut f: impl FnMut(&mut Layer)) {
@@ -293,6 +306,7 @@ impl Tab {
                 f(t);
             }
         });
+        let before = self.doc.clone();
         for (i, old) in ids.into_iter().zip(boxes) {
             let (Some((b, xf)), Some(l)) = (old, self.doc.layer(i).cloned()) else { continue };
             if let Some(now) = self.renderer.local_box(&self.doc, &l)
@@ -301,6 +315,7 @@ impl Tab {
                 l.xf.pin(now.origin(), xf.affine() * b.origin());
             }
         }
+        self.sync(&before);
     }
 
     /// なくなった物への参照を外す。

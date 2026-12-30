@@ -3,7 +3,7 @@
 use kurbo::{Point, Rect};
 use serde::{Deserialize, Serialize};
 
-use crate::{Adjust, BlendMode, Content, Document, Folder, Id, Layer};
+use crate::{Adjust, BlendMode, Content, Document, Folder, Id, Layer, Link};
 
 /// ボタンの状態。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -138,6 +138,9 @@ pub struct Part {
     pub slice: Option<Slice>,
     /// 素材にする時、文字を入れない（文字はゲーム側で重ねる）
     pub no_text: bool,
+    /// 連動する部品なら、その印
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link: Option<Link>,
 }
 
 impl Part {
@@ -171,6 +174,7 @@ impl Part {
             }
         }
         self.slice.iter_mut().for_each(|s| s.scale(k));
+        self.link.iter_mut().for_each(|l| l.scale *= k);
     }
 }
 

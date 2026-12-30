@@ -296,6 +296,10 @@ fn any_order_of_operations_holds_together() {
         TurnNode,
         DropNode,
         GoOn,
+        LinkCopy,
+        LinkCopy,
+        LinkSame,
+        Unlink,
     ];
     // `GD_SEEDS=100..160`のようにすると、ほかの並びも試せる
     let seeds = std::env::var("GD_SEEDS").ok().and_then(|v| v.split_once("..").map(|(a, b)| a.parse().unwrap()..b.parse().unwrap())).unwrap_or(1..9u64);
@@ -369,6 +373,7 @@ fn any_order_of_operations_holds_together() {
             names.dedup();
             assert_eq!(names.len(), n, "素材の名前が重なった: {seed} {log:?}");
             assert!(!t.doc.screens.is_empty());
+            assert_eq!(out_of_step(&t.doc), None, "連動する写しが食い違う: {seed} {log:?}");
         }
         let doc = s.doc().clone();
         for n in 0..doc.screens.len() {

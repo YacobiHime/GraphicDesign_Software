@@ -529,6 +529,7 @@ impl App {
                 }
             }
             if t.doc != before {
+                t.doc.match_twins();
                 t.history.record(&before, "元の絵の更新", None);
                 t.tidy();
                 let mut s = format!("「{}」の変更を反映しました", file_name(path));

@@ -85,7 +85,12 @@ pub fn practice(font: &str) -> Document {
     list.push(back);
     list.push(star);
     list.push(logo);
+    let ids: Vec<Id> = buttons.iter().map(|b| b.id).collect();
     list.extend(buttons);
     list.push(ver);
+    // 3つのボタンは、1つ直すと全部変わる
+    for i in 1..ids.len() {
+        d.link_to(ids[i], ids[0], kurbo::Vec2::new(0.0, i as f64 * 88.0));
+    }
     doc
 }

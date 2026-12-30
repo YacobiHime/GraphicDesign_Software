@@ -437,6 +437,9 @@ pub struct Layer {
     pub export: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mask: Option<Mask>,
+    /// 連動する部品の中で、対になる物どうしが持つ同じ番号
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub twin: Option<Id>,
     pub content: Content,
 }
 
@@ -465,6 +468,7 @@ impl Layer {
             effects: Effects::default(),
             export: None,
             mask: None,
+            twin: None,
             content,
         }
     }

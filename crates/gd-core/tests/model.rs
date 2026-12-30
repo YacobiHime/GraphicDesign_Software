@@ -161,7 +161,7 @@ fn parts_scale_with_their_looks_and_copies_get_new_names() {
     let id = d.make_part(&[a]).unwrap();
     let l = d.layer_mut(id).unwrap();
     l.export = Some("btn_start".into());
-    *l.part_mut().unwrap() = Part { state: State::Press, states: Some(States::default()), slice: Some(Slice::even(4.0)), no_text: false };
+    *l.part_mut().unwrap() = Part { state: State::Press, states: Some(States::default()), slice: Some(Slice::even(4.0)), no_text: false, ..Default::default() };
     l.transform(kurbo::Point::ZERO, 2.0, 0.0);
     let p = l.part().unwrap();
     assert_eq!((p.shown().unwrap().dy, p.slice.unwrap().left), (8.0, 8.0));

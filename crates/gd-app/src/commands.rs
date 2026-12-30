@@ -98,6 +98,12 @@ pub enum Cmd {
     SetState(State),
     EnterPart,
     LeavePart,
+    /// 連動する写しを、同じ画面・別の画面に置く
+    LinkCopy,
+    LinkCopyTo(Id),
+    /// 選んだ部品の見た目を揃えて、連動させる
+    LinkSame,
+    Unlink,
     Slice,
     MarkExport,
     ExportGame,
@@ -158,6 +164,9 @@ pub const COMMANDS: &[Info] = &[
     i(Cmd::MakePart, "部品にする", "", "スマートオブジェクト シンボル コンポーネント まとめる"),
     i(Cmd::MakeButton, "ボタンにする（4つの状態を作る）", "", "ホバー 重ねた時 押した時 使えない時 ゲーム UI hover press disabled"),
     i(Cmd::EnterPart, "部品の中を編集", "Enter", "開く スマートオブジェクト"),
+    i(Cmd::LinkCopy, "連動する写しを置く", "", "同じ部品 共有 シンボル インスタンス コンポーネント リンク まとめて直す 使い回す"),
+    i(Cmd::LinkSame, "見た目を揃えて連動させる", "", "同じ部品 共有 シンボル リンク 統一 まとめて直す"),
+    i(Cmd::Unlink, "連動をやめる", "", "同じ部品 共有 解除 切り離す リンク"),
     i(Cmd::LeavePart, "部品の編集を終わる", "Esc", "出る 戻る"),
     i(Cmd::SetState(State::Normal), "ボタン：通常の見た目を表示", "", "状態"),
     i(Cmd::SetState(State::Hover), "ボタン：重ねた時の見た目を表示", "", "状態 ホバー hover"),
@@ -275,15 +284,20 @@ pub const MENUS: &[(&str, &[Option<Cmd>])] = &[
     ("ファイル", &[Some(Cmd::New), Some(Cmd::Open), Some(Cmd::Home), None, Some(Cmd::Place), None, Some(Cmd::Save), Some(Cmd::SaveAs), Some(Cmd::CloseTab), None, Some(Cmd::Export), Some(Cmd::ExportSelected), Some(Cmd::ExportGame), None, Some(Cmd::Settings)]),
     ("編集", &[Some(Cmd::Undo), Some(Cmd::Redo), None, Some(Cmd::Cut), Some(Cmd::Copy), Some(Cmd::Paste), Some(Cmd::Duplicate), Some(Cmd::Delete), None, Some(Cmd::Transform), Some(Cmd::FlipH), Some(Cmd::FlipV), None, Some(Cmd::Restore), Some(Cmd::RestoreBit)]),
     ("レイヤー", &[Some(Cmd::Forward), Some(Cmd::Backward), Some(Cmd::Front), Some(Cmd::Back), None, Some(Cmd::Group), Some(Cmd::Ungroup), Some(Cmd::Clip), Some(Cmd::Lock), Some(Cmd::Visible), None, Some(Cmd::Sai), Some(Cmd::Reload), Some(Cmd::Split), None, Some(Cmd::AddScreen), Some(Cmd::DuplicateScreen), Some(Cmd::DeleteScreen)]),
-    ("部品", &[Some(Cmd::MakePart), Some(Cmd::MakeButton), None, Some(Cmd::EnterPart), Some(Cmd::LeavePart), None, Some(Cmd::Slice), Some(Cmd::DropStates), None, Some(Cmd::MarkExport), Some(Cmd::ExportGame)]),
+    ("部品", &[Some(Cmd::MakePart), Some(Cmd::MakeButton), None, Some(Cmd::EnterPart), Some(Cmd::LeavePart), None, Some(Cmd::LinkCopy), Some(Cmd::LinkSame), Some(Cmd::Unlink), None, Some(Cmd::Slice), Some(Cmd::DropStates), None, Some(Cmd::MarkExport), Some(Cmd::ExportGame)]),
     ("選択", &[Some(Cmd::SelectAll), Some(Cmd::Deselect), None, Some(Cmd::Tool(Tool::Region)), Some(Cmd::RegionKeep), Some(Cmd::RegionCut), Some(Cmd::RegionSplit)]),
     ("効果", &[Some(Cmd::AddStroke), Some(Cmd::Shadow), Some(Cmd::Glow), Some(Cmd::Gradient), Some(Cmd::Blur), Some(Cmd::Line), None, Some(Cmd::Vertical), Some(Cmd::Ruby), None, Some(Cmd::ResetAdjust), Some(Cmd::ResetCurves)]),
     ("表示", &[Some(Cmd::ZoomIn), Some(Cmd::ZoomOut), Some(Cmd::Fit), Some(Cmd::FitScreen), Some(Cmd::Actual), None, Some(Cmd::FlipView), Some(Cmd::ResetRotation), Some(Cmd::HidePanels), None, Some(Cmd::LayersSide), Some(Cmd::Look), Some(Cmd::Labels), Some(Cmd::Pro)]),
     ("ヘルプ", &[Some(Cmd::Find), Some(Cmd::Keys), Some(Cmd::Practice), None, Some(Cmd::Inspect)]),
 ];
 
+/// 連動する部品の写しができた時の知らせ
+const LINKED: &str = "連動する写しができました。1つ直すと、ほかも同じように変わります";
+
 /// コピーした物。絵の画素も一緒に持つので、別の作品にも貼れる。
 pub struct Clipboard {
+    /// コピーした作品
+    uid: u64,
     layers: Vec<Layer>,
     assets: BTreeMap<Id, Arc<Asset>>,
     /// 他のソフトへ渡した絵。貼る時に、他のソフトの絵と見分けるため
@@ -354,7 +368,15 @@ impl App {
             | Cmd::Align(_) => !t.sel.is_empty() && (c != Cmd::MakePart || one.is_none_or(|l| l.part().is_none())),
             Cmd::MakeButton => !t.sel.is_empty() && one.and_then(Layer::part).is_none_or(|p| p.states.is_none()),
             Cmd::DropStates | Cmd::SetState(_) => one.and_then(Layer::part).is_some_and(|p| p.states.is_some()),
-            Cmd::EnterPart => one.is_some_and(|l| l.part().is_some()),
+            Cmd::EnterPart | Cmd::LinkCopy | Cmd::LinkCopyTo(_) => one.is_some_and(|l| l.part().is_some()),
+            Cmd::LinkSame => {
+                // もう全部が連動しているなら、することがない
+                t.sel.len() > 1 && t.sel.iter().all(|&i| t.doc.is_part(i)) && {
+                    let now = t.doc.linked_with(t.sel[0]);
+                    !t.sel.iter().all(|i| now.contains(i))
+                }
+            }
+            Cmd::Unlink => one.is_some_and(|l| !t.linked(l.id).is_empty()),
             Cmd::LeavePart => t.inside.is_some(),
             Cmd::Slice => one.is_some() && !is_text,
             Cmd::AddStroke | Cmd::Shadow | Cmd::Glow | Cmd::Blur => !t.sel.is_empty(),
@@ -462,6 +484,7 @@ impl App {
             }
             Cmd::ExportGame => return self.dialog = Some(Dialog::Export(crate::dialogs::ExportState::game())),
             Cmd::MakePart | Cmd::MakeButton | Cmd::DropStates | Cmd::SetState(_) | Cmd::EnterPart | Cmd::LeavePart | Cmd::Slice | Cmd::MarkExport => return self.run_part(c),
+            Cmd::LinkCopy | Cmd::LinkCopyTo(_) | Cmd::LinkSame | Cmd::Unlink => return self.run_link(c),
             Cmd::RegionKeep | Cmd::RegionCut | Cmd::RegionSplit => return self.run_region(c),
             Cmd::RestoreBit => {
                 self.set_tool(Tool::Eraser);
@@ -534,6 +557,9 @@ impl App {
                     }
                 });
                 t.select(ids);
+                if t.sel.iter().any(|&i| !t.linked(i).is_empty()) {
+                    return self.say_with(LINKED.into(), "連動をやめる", Cmd::Unlink);
+                }
             }
             Cmd::Transform => {
                 self.tool = Tool::Select;
@@ -807,17 +833,21 @@ impl App {
             let img = eframe::egui::ColorImage::from_rgba_unmultiplied([image.0 as usize, image.1 as usize], &image.2);
             ctx.send_cmd(OutputCommand::CopyImage(img));
         }
-        self.clipboard = Some(Clipboard { layers, assets: self.tabs[self.cur].doc.assets.clone(), image });
+        self.clipboard = Some(Clipboard { uid: self.tabs[self.cur].uid, layers, assets: self.tabs[self.cur].doc.assets.clone(), image });
     }
 
     pub fn paste(&mut self) {
         let Some(c) = &self.clipboard else { return self.say("コピーしたものがありません".into()) };
         let t = &mut self.tabs[self.cur];
-        let at = t.anchor();
+        let (at, uid) = (t.anchor(), t.uid);
         let mut ids = vec![];
         let origin = t.doc.screen(at.screen).map_or(Vec2::ZERO, Screen::origin);
         t.edit("貼り付け", None, |d| {
-            for (n, l) in c.layers.iter().enumerate() {
+            let mut layers = c.layers.clone();
+            if c.uid != uid {
+                d.adopt_links(&mut layers);
+            }
+            for (n, l) in layers.iter().enumerate() {
                 let mut l = d.duplicate(l);
                 l.translate(Vec2::new(20.0, 20.0) - origin);
                 l.visit_mut(&mut |l| {
@@ -840,6 +870,9 @@ impl App {
             }
         });
         t.select(ids);
+        if t.sel.iter().any(|&i| !t.linked(i).is_empty()) {
+            self.say_with(LINKED.into(), "連動をやめる", Cmd::Unlink);
+        }
     }
 
     /// 他のソフトでコピーした絵を貼る。

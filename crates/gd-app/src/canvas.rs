@@ -855,6 +855,7 @@ impl App {
         }
         let t = &mut self.tabs[self.cur];
         if !label.is_empty() && t.doc != g.before {
+            t.sync(&g.before);
             t.history.record(&g.before, label, None);
             if label == "移動" {
                 self.practiced(2);
@@ -1073,6 +1074,7 @@ impl App {
             return;
         }
         if t.doc != ed.before {
+            t.doc.sync_words(ed.id, ed.fresh);
             t.history.record(&ed.before, if ed.fresh { "文字を追加" } else { "文字を書き換え" }, None);
             if !ed.fresh {
                 self.practiced(0);
@@ -1185,6 +1187,15 @@ impl App {
         {
             line(&c, Pen::new(1.5, p.acc.gamma_multiply(0.75)));
         }
+        // 一緒に変わる写しがどれか、点線で分かるようにする
+        let twins: Vec<Id> =
+            t.one().map(|l| l.id).into_iter().chain(t.inside.into_iter().flat_map(|i| t.doc.ancestors(i).into_iter().chain([i]))).flat_map(|i| t.linked(i)).collect();
+        for id in twins {
+            if let Some(mut c) = t.quad(&[id]).filter(|_| !t.is_hidden(id)).map(|c| c.map(|p| v.to_screen(p)).to_vec()) {
+                c.push(c[0]);
+                q.extend(Draw::dashed_line(&c, Pen::new(1.5, crate::parts::LINK), 5.0, 4.0));
+            }
+        }
         // 描く間は、枠がじゃまにならないようにする
         let framed = !typing && !matches!(self.tool, Tool::Brush | Tool::Pen);
         if framed {
@@ -1265,6 +1276,7 @@ impl App {
             } else if one.as_ref().is_some_and(|l| l.part().is_some()) {
                 &[
                     Some(EnterPart),
+                    Some(LinkCopy),
                     Some(MakeButton),
                     Some(Slice),
                     Some(MarkExport),
@@ -1328,7 +1340,9 @@ impl App {
                     Some(Delete),
                 ]
             };
-            run = self.menu_items(ui, list);
+            let first = self.enabled(LinkSame).then_some([Some(LinkSame), None]);
+            let list: Vec<Option<Cmd>> = first.into_iter().flatten().chain(list.iter().copied()).collect();
+            run = self.menu_items(ui, &list);
         });
         if let Some(c) = run {
             self.run(c, &res.ctx);
@@ -1398,6 +1412,9 @@ impl App {
                     };
                     match one.as_ref().map(|l| &l.content) {
                         None => {
+                            if self.enabled(Cmd::LinkSame) {
+                                b(ui, Cmd::LinkSame, "part", "見た目を揃えて連動", false);
+                            }
                             b(ui, Cmd::MakePart, "part", "部品にする", false);
                             b(ui, Cmd::Align(commands::Edge::Center), "ac", "左右の中央を揃える", false);
                             if t.sel.len() > 2 {

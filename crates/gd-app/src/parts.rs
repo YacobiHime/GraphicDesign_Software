@@ -2,7 +2,7 @@
 
 use eframe::egui::{self, Align2, Color32, ColorImage, Id as WId, Mesh, Order, Pos2, Rect as SRect, RichText, Sense, Shape as Draw, Stroke as Pen, TextureOptions, Ui, pos2, vec2};
 use gd_core::{
-    kurbo::{Point, Rect},
+    kurbo::{Point, Rect, Vec2},
     *,
 };
 use gd_render::Raster;
@@ -16,6 +16,8 @@ use crate::{
 
 /// 9スライスの線の色
 const GREEN: Color32 = Color32::from_rgb(57, 224, 140);
+/// 連動する写しを示す点線の色
+pub const LINK: Color32 = Color32::from_rgb(196, 112, 255);
 /// 線を引ける、枠の外の印までの距離
 const GRIP: f32 = 13.0;
 
@@ -106,6 +108,129 @@ impl App {
         }
         if let Some(m) = message {
             self.say(m);
+        }
+    }
+
+    pub fn run_link(&mut self, c: Cmd) {
+        let t = &mut self.tabs[self.cur];
+        // 選んだ順。揃える時は、最初に選んだ物が手本になる
+        let sel = t.sel.clone();
+        let Some(&id) = sel.first() else { return };
+        match c {
+            Cmd::LinkCopy | Cmd::LinkCopyTo(_) => {
+                let (Some(p), Some(b)) = (t.doc.place(id), t.bounds(id)) else { return };
+                let to = if let Cmd::LinkCopyTo(s) = c { s } else { p.screen };
+                let Some(s) = t.doc.screen(p.screen).map(Screen::rect) else { return };
+                // 同じ画面では、下に空きがあれば下に、なければ少しずらして置く
+                let d = if to != p.screen {
+                    Vec2::ZERO
+                } else if b.y1 + b.height() + 16.0 <= s.y1 {
+                    Vec2::new(0.0, (b.height() + 16.0).round())
+                } else {
+                    Vec2::new(20.0, 20.0)
+                };
+                let mut new = None;
+                t.edit("連動する写しを置く", None, |doc| {
+                    doc.share(id);
+                    let Some(l) = doc.layer(id).cloned() else { return };
+                    let mut n = doc.duplicate(&l);
+                    n.translate(d);
+                    new = Some(n.id);
+                    let at = if to == p.screen { Place { index: p.index + 1, ..p } } else { Place { screen: to, parent: None, index: usize::MAX } };
+                    doc.insert(at, n);
+                });
+                t.select(new.into_iter().collect());
+                if to != p.screen {
+                    t.view.fit = Some(None);
+                }
+                self.say_with("連動する写しを置きました。どれか1つの中を直すと、ほかも同じように変わります".into(), "中を編集", Cmd::EnterPart);
+            }
+            Cmd::LinkSame => {
+                let Some(from) = t.bounds(id).map(|b| b - t.origin(id)) else { return };
+                let others: Vec<(Id, Rect)> = sel[1..].iter().filter_map(|&i| Some((i, t.bounds(i)? - t.origin(i)))).collect();
+                let name = t.doc.layer(id).map(|l| t.doc.layer_name(l)).unwrap_or_default();
+                let before = t.doc.clone();
+                let mut n = 0;
+                for (i, b) in others {
+                    if !t.doc.link_to(i, id, (b.center() - from.center()).round()) {
+                        continue;
+                    }
+                    n += 1;
+                    // 伸ばせる部品なら、それぞれの大きさを保つ
+                    if t.doc.layer(i).and_then(Layer::part).is_some_and(|p| p.slice.is_some()) {
+                        t.stretch(i, b);
+                    }
+                }
+                if n == 0 {
+                    return self.say("連動させられません。部品の中に入っている部品とは、連動できません".into());
+                }
+                t.sync(&before);
+                t.history.record(&before, "見た目を揃えて連動", None);
+                t.tidy();
+                self.say_with(format!("「{name}」の見た目に、ほかの{n}個を合わせました。これからは、1つ直すと全部変わります"), "元に戻す", Cmd::Undo);
+            }
+            _ => {
+                t.edit("連動をやめる", None, |d| sel.iter().for_each(|&i| d.unshare(i)));
+                self.say("連動をやめました。この部品だけを直せます".into());
+            }
+        }
+    }
+
+    /// 連動の節。
+    fn link_props(&mut self, ui: &mut Ui, l: &Layer, run: &mut Option<Cmd>) {
+        let id = l.id;
+        let t = &self.tabs[self.cur];
+        let others = t.linked(id);
+        let here = t.doc.place(id).map(|p| p.screen);
+        let screens: Vec<(Id, String)> = t.doc.screens.iter().filter(|s| Some(s.id) != here).map(|s| (s.id, s.name.clone())).collect();
+        let list: Vec<(Id, String)> = others
+            .iter()
+            .filter_map(|&i| {
+                let s = t.doc.screen(t.doc.place(i)?.screen)?;
+                Some((i, format!("{}：{}", s.name, t.doc.layer_name(t.doc.layer(i)?))))
+            })
+            .collect();
+        let stop = section(ui, "連動", (!others.is_empty()).then_some("やめる"), |ui| {
+            if others.is_empty() {
+                note(ui, "写しを置くと、1つ直すだけで全部の見た目が変わります。場所・大きさ・文字は、それぞれで変えられます。");
+            } else {
+                ui.label(format!("ほかの{}か所も一緒に変わります", others.len()));
+                egui::ScrollArea::vertical().id_salt("linked").max_height(112.0).show(ui, |ui| {
+                    for (i, name) in list {
+                        if quiet(ui, &name).on_hover_text("ここへ移る").clicked() {
+                            let t = &mut self.tabs[self.cur];
+                            t.select(vec![i]);
+                            if Some(t.screen) != here {
+                                t.view.fit = Some(Some(t.screen));
+                            }
+                        }
+                    }
+                });
+                if let Some(k) = l.link()
+                    && check(ui, "文字の内容も同じにする", k.words)
+                {
+                    let on = !k.words;
+                    self.tabs[self.cur].edit("文字も連動させるか", None, |d| {
+                        d.layer_mut(id).and_then(Layer::part_mut).and_then(|p| p.link.as_mut()).into_iter().for_each(|l| l.words = on);
+                    });
+                }
+            }
+            if wide(ui, "連動する写しを置く").clicked() {
+                *run = Some(Cmd::LinkCopy);
+            }
+            if !screens.is_empty() {
+                ui.menu_button("ほかの画面の、同じ場所に置く", |ui| {
+                    for (s, name) in screens {
+                        if ui.button(name).clicked() {
+                            *run = Some(Cmd::LinkCopyTo(s));
+                            ui.close();
+                        }
+                    }
+                });
+            }
+        });
+        if stop {
+            *run = Some(Cmd::Unlink);
         }
     }
 
@@ -256,6 +381,7 @@ impl App {
         path.push(inside);
         let screen = t.doc.place(inside).and_then(|p| t.doc.screen(p.screen)).map(|s| s.name.clone()).unwrap_or_default();
         let names: Vec<(Id, String)> = path.iter().filter_map(|&i| Some((i, t.doc.layer_name(t.doc.layer(i)?)))).collect();
+        let others = path.iter().rev().map(|&i| t.linked(i).len()).find(|n| *n > 0).unwrap_or(0);
         let (mut go, mut out) = (None, false);
         egui::Area::new(WId::unique("trail")).order(Order::Middle).pivot(Align2::CENTER_TOP).fixed_pos(area.center_top() + vec2(0.0, 9.0)).show(ui.ctx(), |ui| {
             egui::Frame::popup(ui.style()).inner_margin(egui::Margin { left: 10, right: 5, top: 3, bottom: 3 }).corner_radius(8).show(ui, |ui| {
@@ -274,6 +400,9 @@ impl App {
                         }
                     }
                     ui.label("の中を編集中");
+                    if others > 0 {
+                        ui.label(RichText::new(format!("（ほかの{others}か所も変わります）")).color(LINK));
+                    }
                     if primary(ui, "終わる（Esc）").clicked() {
                         self.finish_typing();
                         self.tabs[self.cur].leave();
@@ -303,6 +432,7 @@ impl App {
                 *run = Some(Cmd::EnterPart);
             }
         });
+        self.link_props(ui, l, run);
         let drop = section(ui, "状態", p.states.is_some().then_some("なくす"), |ui| {
             if p.states.is_none() {
                 if wide(ui, "ボタンの4つの状態を作る").clicked() {

@@ -833,6 +833,12 @@ impl App {
                 if wide(ui, "ボタンにする").clicked() {
                     run = Some(Cmd::MakeButton);
                 }
+                if self.enabled(Cmd::LinkSame) {
+                    if wide(ui, "見た目を揃えて連動させる").clicked() {
+                        run = Some(Cmd::LinkSame);
+                    }
+                    note(ui, "最初に選んだ部品の見た目に、ほかを合わせます。その後は、1つ直すと全部変わります。文字はそのまま残ります。");
+                }
             });
         } else if let Some(l) = t.one().cloned() {
             self.props_of(ui, &l, &mut run);
@@ -1125,6 +1131,7 @@ impl App {
                 let to = kurbo::Rect::from_origin_size(b.origin(), (w.unwrap_or(b.width()), h.unwrap_or(b.height())));
                 let before = t.doc.clone();
                 t.stretch(id, to);
+                t.sync(&before);
                 t.history.record(&before, "大きさ", None);
                 return;
             }
@@ -1483,8 +1490,9 @@ impl App {
             let q = ui.painter().with_clip_rect(Rect::from_min_max(pos2(x, r.top()), pos2(right, r.bottom())).intersect(ui.clip_rect()));
             let g = q.layout_no_wrap(name.clone(), font(13.0), ink);
             q.galley(pos2(x, r.center().y - 1.0 - g.size().y), g, ink);
+            let linked = !self.tabs[self.cur].linked(id).is_empty();
             let info = match l.part() {
-                Some(_) => format!("部品　{:.0}%", l.opacity * 100.0),
+                Some(_) => format!("部品　{:.0}%{}", l.opacity * 100.0, if linked { "　連動" } else { "" }),
                 None => format!("{}　{:.0}%", l.blend.name(), l.opacity * 100.0),
             };
             q.text(pos2(x, r.center().y + 2.0), Align2::LEFT_TOP, info, font(11.5), ink.gamma_multiply(0.8));
@@ -1538,6 +1546,7 @@ impl App {
                 Some(Lock),
                 None,
                 Some(MakePart),
+                Some(LinkCopy),
                 Some(MakeButton),
                 Some(Slice),
                 Some(MarkExport),
@@ -1581,6 +1590,8 @@ impl App {
             }
         }
         if t.doc != before {
+            t.sync(&before);
+            t.tidy();
             t.history.record(&before, "レイヤーを並べ替え", None);
         }
         t.reveal = true;

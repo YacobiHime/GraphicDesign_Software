@@ -192,3 +192,59 @@ pub fn page(layers: Vec<Layer>) -> Document {
     d.screens[0].layers = layers;
     d
 }
+
+/// 連動する写しどうしが、同じ中身と見た目になっているか。違えば、その説明を返す。
+pub fn out_of_step(d: &Document) -> Option<String> {
+    fn compare(a: &Layer, b: &Layer, k: f64) -> Option<String> {
+        if a.children().len() != b.children().len() {
+            return Some(format!("数が違う {}:{} {}:{}", a.id, a.children().len(), b.id, b.children().len()));
+        }
+        a.children().iter().zip(b.children()).find_map(|(x, y)| {
+            let mut e = x.effects.clone();
+            e.scale(k);
+            let near = |p: f64, q: f64| (p - q).abs() < 1e-3 * p.abs().max(1.0);
+            let edges = e.strokes.len() == y.effects.strokes.len() && e.strokes.iter().zip(&y.effects.strokes).all(|(p, q)| p.color == q.color && near(p.width, q.width));
+            let look = x.fill_ref() == y.fill_ref()
+                && x.opacity == y.opacity
+                && x.visible == y.visible
+                && x.clip == y.clip
+                && x.paint() == y.paint()
+                && x.mask.is_some() == y.mask.is_some();
+            if x.twin.is_none() || x.twin != y.twin || !look || !edges || !near(e.blur, y.effects.blur) || x.link().map(|l| l.key) != y.link().map(|l| l.key) {
+                return Some(format!("見た目が違う（倍率{k}）\n{x:?}\n{y:?}"));
+            }
+            compare(x, y, k)
+        })
+    }
+    let mut all = vec![];
+    d.screens.iter().for_each(|s| s.layers.iter().for_each(|l| l.visit(&mut |l| all.extend(l.link().is_some().then_some(l.id)))));
+    all.into_iter().find_map(|i| {
+        let a = d.layer(i)?;
+        d.linked_with(i).into_iter().filter(|&j| j > i).find_map(|j| {
+            let b = d.layer(j)?;
+            compare(a, b, b.link()?.scale / a.link()?.scale)
+        })
+    })
+}
+/// 連動する写しどうしで、中の図形の並び方（互いの距離）が同じか。片方だけを伸ばした時は使えない。
+pub fn out_of_place(d: &Document) -> Option<String> {
+    let mut all = vec![];
+    d.screens.iter().for_each(|s| s.layers.iter().for_each(|l| l.visit(&mut |l| all.extend(l.link().is_some().then_some(l.id)))));
+    let spots = |id: Id| {
+        let mut v = vec![];
+        d.layer(id).unwrap().visit(&mut |l| {
+            if let Content::Shape(s) = &l.content {
+                v.extend([(0.0, 0.0), (s.w, 0.0), (s.w, s.h)].map(|p| l.xf.affine() * kurbo::Point::from(p)));
+            }
+        });
+        v
+    };
+    all.iter().find_map(|&i| {
+        d.linked_with(i).into_iter().filter(|&j| j > i).find_map(|j| {
+            let k = d.layer(j)?.link()?.scale / d.layer(i)?.link()?.scale;
+            let (a, b) = (spots(i), spots(j));
+            let bad = a.len() != b.len() || (1..a.len()).any(|n| ((a[n] - a[0]).hypot() * k - (b[n] - b[0]).hypot()).abs() > 0.02 * k.max(1.0));
+            bad.then(|| format!("並び方が違う {i} {j} 倍率{k}\n{a:?}\n{b:?}"))
+        })
+    })
+}
