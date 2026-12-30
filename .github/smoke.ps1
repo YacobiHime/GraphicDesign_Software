@@ -2,6 +2,9 @@
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force out | Out-Null
 Copy-Item target/release/gd-app.exe out/
+# 検査に使うPCには入っているが、使う人のPCにはないことがある
+$text = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes("$PWD/out/gd-app.exe"))
+if ($text -match '(?i)vcruntime\d+(_\d+)?\.dll') { throw "$($Matches[0]) がないPCでは起動できません" }
 Start-Process out/gd-app.exe -ArgumentList (Resolve-Path docs/images/editor.jpg)
 Start-Sleep 25
 $p = Get-Process gd-app -ErrorAction SilentlyContinue
