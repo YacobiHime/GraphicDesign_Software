@@ -72,7 +72,13 @@ impl Renderer {
                 let b = self.layout(l.id, t).bounds;
                 // 空の文字でも選べる幅を残す
                 let m = t.size * 0.1;
-                Some(if b.width() < m { b.inflate(m / 2.0, 0.0) } else if b.height() < m { b.inflate(0.0, m / 2.0) } else { b })
+                Some(if b.width() < m {
+                    b.inflate(m / 2.0, 0.0)
+                } else if b.height() < m {
+                    b.inflate(0.0, m / 2.0)
+                } else {
+                    b
+                })
             }
             Content::Shape(s) => Some(Rect::new(0.0, 0.0, s.w, s.h)),
             Content::Folder(_) => None,

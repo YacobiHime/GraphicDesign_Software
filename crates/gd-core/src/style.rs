@@ -52,7 +52,12 @@ impl<'de> Deserialize<'de> for Color {
 pub enum Fill {
     None,
     Solid(Color),
-    Gradient { a: Color, b: Color, #[serde(default)] angle: f64 },
+    Gradient {
+        a: Color,
+        b: Color,
+        #[serde(default)]
+        angle: f64,
+    },
 }
 
 impl Fill {

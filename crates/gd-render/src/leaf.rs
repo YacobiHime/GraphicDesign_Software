@@ -15,14 +15,7 @@ use crate::{effects, raster::Raster};
 const MAX: f64 = 16384.0;
 
 /// 画素と、その左上の位置を返す。
-pub fn render(
-    content: &Content,
-    fx: &Effects,
-    xf: &Xf,
-    asset: Option<&Asset>,
-    source: Option<Arc<Raster>>,
-    layout: Option<&Layout>,
-) -> (Arc<Raster>, [i32; 2]) {
+pub fn render(content: &Content, fx: &Effects, xf: &Xf, asset: Option<&Asset>, source: Option<Arc<Raster>>, layout: Option<&Layout>) -> (Arc<Raster>, [i32; 2]) {
     let empty = || (Arc::new(Raster::new(0, 0, vec![])), [0, 0]);
     let m = xf.affine();
     match content {
@@ -172,11 +165,7 @@ fn shifted(v: &[f32], w: usize, h: usize, x: f64, y: f64) -> f32 {
 
 fn image(a: &Asset, src: Arc<Raster>, fx: &Effects, xf: &Xf, m: Affine) -> (Arc<Raster>, [i32; 2]) {
     let plain = xf.rot == 0.0 && xf.sx == 1.0 && xf.sy == 1.0;
-    let (moved, at) = if plain {
-        (src, [a.origin[0] + xf.x as i32, a.origin[1] + xf.y as i32])
-    } else {
-        resample(a, &src, xf, m)
-    };
+    let (moved, at) = if plain { (src, [a.origin[0] + xf.x as i32, a.origin[1] + xf.y as i32]) } else { resample(a, &src, xf, m) };
     let adjusted = if fx.adjust == Adjust::default() { moved } else { Arc::new(adjust(&moved, &fx.adjust)) };
     let grow = fx.stroke_width();
     if grow <= 0.0 && fx.shadow.is_none() && fx.glow.is_none() {
@@ -265,4 +254,3 @@ fn adjust(r: &Raster, a: &Adjust) -> Raster {
     });
     Raster::new(r.width(), r.height(), px)
 }
-

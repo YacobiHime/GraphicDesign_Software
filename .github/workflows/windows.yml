@@ -1,0 +1,23 @@
+name: Windows
+
+on:
+  push:
+    branches: [main, "claude/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked -p gd-app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: target/release/gd-app.exe

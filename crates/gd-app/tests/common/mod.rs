@@ -167,7 +167,17 @@ pub fn shape(id: Id, x: f64, y: f64, w: f64, h: f64, c: u32) -> Layer {
     l
 }
 pub fn text(id: Id, x: f64, y: f64, size: f64, s: &str) -> Layer {
-    let t = Text { text: s.into(), font: "BIZ UDPGothic".into(), weight: 400, size, fill: Fill::Solid(Color::BLACK), align: Align::Start, vertical: false, line_height: 1.25, spacing: 0.0 };
+    let t = Text {
+        text: s.into(),
+        font: "BIZ UDPGothic".into(),
+        weight: 400,
+        size,
+        fill: Fill::Solid(Color::BLACK),
+        align: Align::Start,
+        vertical: false,
+        line_height: 1.25,
+        spacing: 0.0,
+    };
     let mut l = Layer::new(id, Content::Text(t));
     l.xf = Xf::at(x, y);
     l

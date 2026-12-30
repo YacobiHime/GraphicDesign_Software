@@ -6,8 +6,7 @@ use std::{
 };
 
 use eframe::egui::{
-    self, Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Painter, Pos2, Rect, Shadow, Shape, Stroke, TextStyle, Theme, Ui, Vec2,
-    vec2,
+    self, Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Painter, Pos2, Rect, Shadow, Shape, Stroke, TextStyle, Theme, Ui, Vec2, vec2,
 };
 use gd_core::kurbo::{self, BezPath, PathEl};
 use gd_text::Fonts;

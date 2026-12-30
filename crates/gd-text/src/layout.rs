@@ -195,8 +195,7 @@ pub fn layout(fonts: &Fonts, t: &Text) -> Layout {
             (s, l)
         })
         .collect();
-    let runs: Vec<Vec<Run>> =
-        sources.iter().map(|(_, l)| if faces.is_empty() { vec![] } else { itemize(fonts, t, l, &mut faces, &mut seen) }).collect();
+    let runs: Vec<Vec<Run>> = sources.iter().map(|(_, l)| if faces.is_empty() { vec![] } else { itemize(fonts, t, l, &mut faces, &mut seen) }).collect();
     let parsed: Vec<Option<Face>> = faces.iter().map(Loaded::face).collect();
 
     for (n, ((start, line), runs)) in sources.iter().zip(runs).enumerate() {
@@ -238,7 +237,11 @@ pub fn layout(fonts: &Fonts, t: &Text) -> Layout {
                         Mode::Combined => Affine::translate((0.0, pen)) * base * Affine::translate((inner, 0.0)) * Affine::translate(g.offset),
                     };
                     face.outline_glyph(g.id, &mut Pen { path: &mut path, m });
-                    if run.mode == Mode::Combined { inner += g.advance } else { pen += g.advance * k }
+                    if run.mode == Mode::Combined {
+                        inner += g.advance
+                    } else {
+                        pen += g.advance * k
+                    }
                     i += 1;
                 }
                 if run.mode == Mode::Combined {

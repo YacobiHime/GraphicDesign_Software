@@ -35,13 +35,33 @@ pub enum Opened {
 }
 
 pub enum Msg {
-    Read { files: Vec<(PathBuf, Done<Opened>)>, how: How },
-    Saved { uid: u64, path: PathBuf, result: Done<()> },
+    Read {
+        files: Vec<(PathBuf, Done<Opened>)>,
+        how: How,
+    },
+    Saved {
+        uid: u64,
+        path: PathBuf,
+        result: Done<()>,
+    },
     BackedUp,
-    Exported { dir: PathBuf, result: Done<usize> },
+    Exported {
+        dir: PathBuf,
+        result: Done<usize>,
+    },
     Changed(PathBuf),
-    Reread { path: PathBuf, picture: Option<Done<Picture>>, psd: Option<Done<PsdFile>>, asked: bool },
-    Split { uid: u64, id: Id, path: PathBuf, psd: Done<PsdFile> },
+    Reread {
+        path: PathBuf,
+        picture: Option<Done<Picture>>,
+        psd: Option<Done<PsdFile>>,
+        asked: bool,
+    },
+    Split {
+        uid: u64,
+        id: Id,
+        path: PathBuf,
+        psd: Done<PsdFile>,
+    },
     Inspected(Vec<String>),
     Preview(PathBuf, Option<Picture>),
     /// 部品が思わぬ止まり方をした
@@ -723,6 +743,15 @@ pub fn find_sai() -> Option<PathBuf> {
     if let Some(h) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
         roots.extend(["Desktop", "Downloads", "Documents", "OneDrive\\Desktop", "OneDrive\\デスクトップ"].iter().map(|d| h.join(d)));
     }
-    let look = |d: &Path| fs::read_dir(d).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().to_lowercase().contains("sai")).map(|e| e.path()).filter(|p| p.is_dir()).collect::<Vec<_>>();
+    let look = |d: &Path| {
+        fs::read_dir(d)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().to_lowercase().contains("sai"))
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect::<Vec<_>>()
+    };
     roots.iter().flat_map(|r| look(r)).flat_map(|d| look(&d).into_iter().chain([d])).map(|d| d.join("sai2.exe")).find(|p| p.is_file())
 }

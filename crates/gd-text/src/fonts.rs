@@ -2,7 +2,7 @@
 
 use std::{
     collections::HashMap,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
@@ -58,14 +58,44 @@ pub struct Fonts {
     db: Database,
     families: Vec<Family>,
     by_name: HashMap<String, usize>,
-    data: Mutex<HashMap<ID, Arc<Vec<u8>>>>,
+    data: Mutex<Cache>,
     /// 指定の書体に字がない時に、順に試すファミリー
     fallback: Vec<usize>,
 }
 
+/// 読み込んだファイルの控え。書体選びの見本で全部の書体を読むので、上限を決めておく。
+#[derive(Default)]
+struct Cache {
+    /// 後ろほど最近使った物
+    files: Vec<(Key, Arc<Vec<u8>>)>,
+    /// 代わりの書体を探した結果
+    found: HashMap<(char, u16), Option<usize>>,
+}
+#[derive(Clone, PartialEq)]
+enum Key {
+    File(PathBuf),
+    Face(ID),
+}
+const KEEP: usize = 300 << 20;
+
+impl Cache {
+    fn get(&mut self, key: &Key, read: impl FnOnce() -> Option<Vec<u8>>) -> Option<Arc<Vec<u8>>> {
+        let item = match self.files.iter().position(|(k, _)| k == key) {
+            Some(i) => self.files.remove(i),
+            None => (key.clone(), Arc::new(read()?)),
+        };
+        let data = item.1.clone();
+        self.files.push(item);
+        let mut total: usize = self.files.iter().map(|(_, d)| d.len()).sum();
+        while total > KEEP && self.files.len() > 1 {
+            total -= self.files.remove(0).1.len();
+        }
+        Some(data)
+    }
+}
+
 /// 代わりに使う書体の優先順
-const PREFERRED: &[&str] =
-    &["BIZ UDPGothic", "Yu Gothic UI", "Yu Gothic", "Meiryo", "Noto Sans JP", "Noto Sans CJK JP", "Hiragino Sans", "IPAPGothic", "MS PGothic"];
+const PREFERRED: &[&str] = &["BIZ UDPGothic", "Yu Gothic UI", "Yu Gothic", "Meiryo", "Noto Sans JP", "Noto Sans CJK JP", "Hiragino Sans", "IPAPGothic", "MS PGothic"];
 
 impl Fonts {
     /// PCの書体をすべて調べる。数が多いと時間がかかるので、別スレッドで呼ぶ。
@@ -135,7 +165,7 @@ impl Fonts {
                 fallback.push(i);
             }
         }
-        for n in ["Segoe UI Symbol", "Segoe UI", "Arial", "DejaVu Sans"] {
+        for n in ["Segoe UI Symbol", "Segoe UI Emoji", "Segoe UI", "Arial", "DejaVu Sans"] {
             fallback.extend(by_name.get(&n.to_lowercase()));
         }
         fallback.dedup();
@@ -164,16 +194,11 @@ impl Fonts {
         let info = f.faces.iter().min_by_key(|i| (i.weight.abs_diff(weight), i.weight < weight && weight >= 600))?;
         let (source, index) = self.db.face_source(info.id)?;
         let mut cache = self.data.lock().unwrap_or_else(|e| e.into_inner());
-        let data = match cache.get(&info.id) {
-            Some(d) => d.clone(),
-            None => {
-                let bytes = match &source {
-                    Source::Binary(b) => b.as_ref().as_ref().to_vec(),
-                    Source::File(p) | Source::SharedFile(p, _) => std::fs::read(p).ok()?,
-                };
-                cache.entry(info.id).or_insert(Arc::new(bytes)).clone()
-            }
-        };
+        let data = match &source {
+            Source::File(p) | Source::SharedFile(p, _) => cache.get(&Key::File(p.clone()), || std::fs::read(p).ok()),
+            Source::Binary(b) => cache.get(&Key::Face(info.id), || Some(b.as_ref().as_ref().to_vec())),
+        }?;
+        drop(cache);
         let weight = info.range.map(|(a, b)| weight.clamp(a, b));
         Some(Loaded { data, index, weight: weight.map(f32::from), key: (info.id, weight.unwrap_or(0)) })
     }
@@ -188,6 +213,13 @@ impl Fonts {
 
     /// `c`を持つ、代わりの書体。
     pub(crate) fn substitute(&self, c: char, weight: u16) -> Option<Loaded> {
-        self.fallback.iter().filter_map(|&i| self.load(i, weight)).find(|l| l.has(c))
+        let cache = || self.data.lock().unwrap_or_else(|e| e.into_inner());
+        let known = cache().found.get(&(c, weight)).copied();
+        let i = known.unwrap_or_else(|| {
+            let i = self.fallback.iter().copied().find(|&i| self.load(i, weight).is_some_and(|l| l.has(c)));
+            cache().found.insert((c, weight), i);
+            i
+        });
+        self.load(i?, weight)
     }
 }

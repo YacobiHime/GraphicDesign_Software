@@ -264,7 +264,11 @@ impl Tab {
         self.sel = ids;
         self.target = match self.one() {
             Some(l) if l.fill_ref().is_none() || self.target.get(l).is_none() => {
-                if l.fill_ref().is_some() || l.effects.strokes.is_empty() { Target::Fill } else { Target::Stroke(0) }
+                if l.fill_ref().is_some() || l.effects.strokes.is_empty() {
+                    Target::Fill
+                } else {
+                    Target::Stroke(0)
+                }
             }
             _ => self.target,
         };
@@ -400,7 +404,14 @@ impl Hsv {
         let v = r.max(g).max(b);
         let d = v - r.min(g).min(b);
         if d > 0.0 {
-            self.h = 60.0 * if v == r { ((g - b) / d).rem_euclid(6.0) } else if v == g { (b - r) / d + 2.0 } else { (r - g) / d + 4.0 };
+            self.h = 60.0
+                * if v == r {
+                    ((g - b) / d).rem_euclid(6.0)
+                } else if v == g {
+                    (b - r) / d + 2.0
+                } else {
+                    (r - g) / d + 4.0
+                };
         }
         if v > 0.0 {
             self.s = d / v;

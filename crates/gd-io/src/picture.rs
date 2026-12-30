@@ -1,12 +1,6 @@
 //! 1枚の絵の読み書き。
 
-use std::{
-    io::Cursor,
-    path::Path,
-    sync::Arc,
-    thread::sleep,
-    time::Duration,
-};
+use std::{io::Cursor, path::Path, sync::Arc, thread::sleep, time::Duration};
 
 use image::{
     ExtendedColorType, ImageEncoder, ImageReader,

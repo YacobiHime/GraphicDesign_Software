@@ -26,9 +26,7 @@ pub(crate) fn row(m: Mix, dst: &mut [[f32; 4]], src: &[[f32; 4]]) {
         Screen => each(m, dst, src, |b, s| b + s - b * s),
         Overlay => each(m, dst, src, |b, s| hard(s, b)),
         HardLight => each(m, dst, src, hard),
-        SoftLight => each(m, dst, src, |b, s| {
-            if s <= 0.5 { b - (1.0 - 2.0 * s) * b * (1.0 - b) } else { b + (2.0 * s - 1.0) * (b.sqrt() - b) }
-        }),
+        SoftLight => each(m, dst, src, |b, s| if s <= 0.5 { b - (1.0 - 2.0 * s) * b * (1.0 - b) } else { b + (2.0 * s - 1.0) * (b.sqrt() - b) }),
         PinLight => each(m, dst, src, |b, s| if s <= 0.5 { b.min(2.0 * s) } else { b.max(2.0 * s - 1.0) }),
         Darken => each(m, dst, src, f32::min),
         Lighten => each(m, dst, src, f32::max),
@@ -47,9 +45,7 @@ pub(crate) fn row(m: Mix, dst: &mut [[f32; 4]], src: &[[f32; 4]]) {
         ColorDodge => filled(m, dst, src, |b, s, f| dodge(b, f * s)),
         ColorBurn => filled(m, dst, src, |b, s, f| burn(b, f * (1.0 - s))),
         VividLight => filled(m, dst, src, |b, s, f| if s <= 0.5 { burn(b, f * (1.0 - 2.0 * s)) } else { dodge(b, f * (2.0 * s - 1.0)) }),
-        HardMix => filled(m, dst, src, |b, s, f| {
-            if f >= 0.999 { if b + s >= 1.0 { 1.0 } else { 0.0 } } else { ((b + f * s - f) / (1.0 - f)).clamp(0.0, 1.0) }
-        }),
+        HardMix => filled(m, dst, src, |b, s, f| if f >= 0.999 { if b + s >= 1.0 { 1.0 } else { 0.0 } } else { ((b + f * s - f) / (1.0 - f)).clamp(0.0, 1.0) }),
         Difference => filled(m, dst, src, |b, s, f| (b - f * s).abs()),
     }
 }

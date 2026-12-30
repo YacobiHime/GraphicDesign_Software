@@ -55,17 +55,7 @@ impl Node {
             Body::Leaf { .. } => None,
             Body::Group(c) => c.iter().fold(None, |b, n| union(b, n.bounds)),
         };
-        Node {
-            id: l.id,
-            visible: l.visible && l.opacity > 0.0,
-            opacity: l.opacity as f32,
-            fill: l.fill as f32,
-            blend: l.blend,
-            ps_alpha: l.ps_alpha,
-            clip: l.clip,
-            body,
-            bounds,
-        }
+        Node { id: l.id, visible: l.visible && l.opacity > 0.0, opacity: l.opacity as f32, fill: l.fill as f32, blend: l.blend, ps_alpha: l.ps_alpha, clip: l.clip, body, bounds }
     }
 
     fn mix(&self, atop: bool) -> Mix {
@@ -78,9 +68,7 @@ impl Node {
             (Body::Group(a), Body::Group(b)) => a.len() == b.len(),
             _ => false,
         };
-        body && self.id == o.id
-            && (self.visible, self.opacity, self.fill, self.blend, self.ps_alpha, self.clip)
-                == (o.visible, o.opacity, o.fill, o.blend, o.ps_alpha, o.clip)
+        body && self.id == o.id && (self.visible, self.opacity, self.fill, self.blend, self.ps_alpha, self.clip) == (o.visible, o.opacity, o.fill, o.blend, o.ps_alpha, o.clip)
     }
 }
 

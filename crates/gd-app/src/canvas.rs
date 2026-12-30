@@ -1,8 +1,8 @@
 //! キャンバス。押す・引く・選ぶ、の動きと、枠やつまみの表示。
 
 use eframe::egui::{
-    self, Align2, Color32, CursorIcon, Event, EventFilter, IMEPurpose, Id as WId, Key, Modifiers, Order, PointerButton, Pos2, Rect as SRect, Sense, Shape as Draw, Stroke as Pen, StrokeKind, Ui,
-    output::IMEOutput, pos2, vec2,
+    self, Align2, Color32, CursorIcon, Event, EventFilter, IMEPurpose, Id as WId, Key, Modifiers, Order, PointerButton, Pos2, Rect as SRect, Sense, Shape as Draw, Stroke as Pen,
+    StrokeKind, Ui, output::IMEOutput, pos2, vec2,
 };
 use gd_core::{
     kurbo::{Affine, Point, Rect, Vec2},
@@ -15,7 +15,7 @@ use crate::{
     state::{SHAPES, Tool},
     textedit::{Next, TextEditing, text_of},
     theme::{bold, font, pal},
-    widgets::{twice, Tip, icon_text, sized_icon, tip},
+    widgets::{Tip, icon_text, sized_icon, tip, twice},
 };
 
 pub fn canvas_id() -> WId {
@@ -32,15 +32,43 @@ pub struct Drag {
 }
 
 enum Kind {
-    Pan { x: f64, y: f64 },
-    Spin { rot: f64, angle: f64 },
-    Move { ids: Vec<Id>, box0: Rect, others: Vec<Rect>, click: Option<Id> },
+    Pan {
+        x: f64,
+        y: f64,
+    },
+    Spin {
+        rot: f64,
+        angle: f64,
+    },
+    Move {
+        ids: Vec<Id>,
+        box0: Rect,
+        others: Vec<Rect>,
+        click: Option<Id>,
+    },
     /// `at`はつまみの場所（0〜1）
-    Resize { ids: Vec<Id>, at: (f64, f64), grab: Vec2 },
-    Turn { ids: Vec<Id>, center: Point, angle: f64, rot: f64 },
-    Band { keep: Vec<Id>, else_select: Option<Id>, area: Option<Rect> },
-    Shape { id: Option<Id> },
-    Screen { id: Option<Id> },
+    Resize {
+        ids: Vec<Id>,
+        at: (f64, f64),
+        grab: Vec2,
+    },
+    Turn {
+        ids: Vec<Id>,
+        center: Point,
+        angle: f64,
+        rot: f64,
+    },
+    Band {
+        keep: Vec<Id>,
+        else_select: Option<Id>,
+        area: Option<Rect>,
+    },
+    Shape {
+        id: Option<Id>,
+    },
+    Screen {
+        id: Option<Id>,
+    },
     Caret,
 }
 
@@ -331,7 +359,9 @@ impl App {
         // どの道具でも、Ctrlを押しながら引けば動かせる（sai2と同じ）
         if ctrl {
             let t = &mut self.tabs[self.cur];
-            if m.shift && let Some(id) = t.hit(d) {
+            if m.shift
+                && let Some(id) = t.hit(d)
+            {
                 t.select(vec![id]);
             }
             return self.start_move(pos, d, None);
@@ -397,14 +427,21 @@ impl App {
         };
         if m.shift {
             let mut s = t.sel.clone();
-            if s.contains(&id) { s.retain(|&i| i != id) } else { s.push(id) }
+            if s.contains(&id) {
+                s.retain(|&i| i != id)
+            } else {
+                s.push(id)
+            }
             return t.select(s);
         }
         let in_folder = t.doc.ancestors(id).iter().any(|a| t.sel.contains(a));
         let was = t.sel.contains(&id) || in_folder;
         if !was {
             // 画面いっぱいの絵は、1回選んでからでないと動かない。背景をうっかり動かさないため
-            let full = t.bounds(id).zip(t.doc.place(id).and_then(|p| t.doc.screen(p.screen))).is_some_and(|(b, s)| b.width() >= s.width as f64 * FULL && b.height() >= s.height as f64 * FULL);
+            let full = t
+                .bounds(id)
+                .zip(t.doc.place(id).and_then(|p| t.doc.screen(p.screen)))
+                .is_some_and(|(b, s)| b.width() >= s.width as f64 * FULL && b.height() >= s.height as f64 * FULL);
             t.select(vec![id]);
             if full {
                 return self.begin(pos, d, Kind::Band { keep: vec![], else_select: Some(id), area: None });
@@ -498,7 +535,13 @@ impl App {
                 let to = *rot + turned;
                 // まっすぐに近い角度では、ぴったり止まる
                 let near = (to / 90.0).round() * 90.0;
-                let to = if m.shift { (to / 15.0).round() * 15.0 } else if (to - near).abs() < 2.0 { near } else { to.round() };
+                let to = if m.shift {
+                    (to / 15.0).round() * 15.0
+                } else if (to - near).abs() < 2.0 {
+                    near
+                } else {
+                    to.round()
+                };
                 t.doc = g.before.clone();
                 for &i in ids.iter() {
                     let o = t.doc.place(i).and_then(|p| t.doc.screen(p.screen)).map_or(Vec2::ZERO, Screen::origin);
@@ -573,13 +616,25 @@ impl App {
             Kind::Band { keep, else_select, area } => {
                 let Some(a) = area else { return };
                 let mut ids = vec![];
-                t.doc.screens.iter().for_each(|s| s.layers.iter().for_each(|l| l.visit(&mut |l| if !l.is_folder() { ids.push(l.id) })));
+                t.doc.screens.iter().for_each(|s| {
+                    s.layers.iter().for_each(|l| {
+                        l.visit(&mut |l| {
+                            if !l.is_folder() {
+                                ids.push(l.id)
+                            }
+                        })
+                    })
+                });
                 ids.retain(|&i| {
                     let full = t.doc.place(i).and_then(|p| t.doc.screen(p.screen)).map_or(0.0, |s| s.width as f64 * FULL);
                     !t.is_locked(i) && !t.is_hidden(i) && t.bounds(i).is_some_and(|b| b.width() < full && b.x0 < a.x1 && b.x1 > a.x0 && b.y0 < a.y1 && b.y1 > a.y0)
                 });
                 let mut all = keep;
-                ids.into_iter().for_each(|i| if !all.contains(&i) { all.push(i) });
+                ids.into_iter().for_each(|i| {
+                    if !all.contains(&i) {
+                        all.push(i)
+                    }
+                });
                 if all.is_empty() {
                     all.extend(else_select);
                 }
@@ -846,7 +901,13 @@ impl App {
         q.add(Draw::closed_line(corners(b), Pen::new(1.5, p.acc)));
         if text.text.is_empty() {
             let c = lay.caret(0);
-            q.text(at(c.p0.x + text.size * 0.12, (c.p0.y + c.p1.y) / 2.0), Align2::LEFT_CENTER, "文字を入力", font((text.size * v.zoom / v.ppp * 0.6).clamp(12.0, 60.0) as f32), Color32::from_gray(150));
+            q.text(
+                at(c.p0.x + text.size * 0.12, (c.p0.y + c.p1.y) / 2.0),
+                Align2::LEFT_CENTER,
+                "文字を入力",
+                font((text.size * v.zoom / v.ppp * 0.6).clamp(12.0, 60.0) as f32),
+                Color32::from_gray(150),
+            );
         }
         if let Some(r) = &ed.preedit {
             // 変換中の文字には下線（縦書きは右側の線）を引き、選んでいる文節は太くする
@@ -955,11 +1016,64 @@ impl App {
             let list: &[Option<Cmd>] = if self.tabs[self.cur].sel.is_empty() {
                 &[Some(Paste), Some(Place), None, Some(Fit)]
             } else if one.as_ref().is_some_and(|l| matches!(l.content, Content::Text(_))) {
-                &[Some(EditText), Some(Vertical), None, Some(Duplicate), Some(Copy), Some(Paste), None, Some(Forward), Some(Backward), None, Some(Group), Some(Clip), Some(Lock), None, Some(ExportSelected), None, Some(Delete)]
+                &[
+                    Some(EditText),
+                    Some(Vertical),
+                    None,
+                    Some(Duplicate),
+                    Some(Copy),
+                    Some(Paste),
+                    None,
+                    Some(Forward),
+                    Some(Backward),
+                    None,
+                    Some(Group),
+                    Some(Clip),
+                    Some(Lock),
+                    None,
+                    Some(ExportSelected),
+                    None,
+                    Some(Delete),
+                ]
             } else if one.as_ref().is_some_and(|l| self.source_of(l).is_some()) {
-                &[Some(Sai), Some(Reload), Some(Split), None, Some(Duplicate), Some(Copy), Some(Paste), None, Some(Forward), Some(Backward), None, Some(Group), Some(Clip), Some(Lock), None, Some(ExportSelected), None, Some(Delete)]
+                &[
+                    Some(Sai),
+                    Some(Reload),
+                    Some(Split),
+                    None,
+                    Some(Duplicate),
+                    Some(Copy),
+                    Some(Paste),
+                    None,
+                    Some(Forward),
+                    Some(Backward),
+                    None,
+                    Some(Group),
+                    Some(Clip),
+                    Some(Lock),
+                    None,
+                    Some(ExportSelected),
+                    None,
+                    Some(Delete),
+                ]
             } else {
-                &[Some(Duplicate), Some(Copy), Some(Paste), None, Some(Forward), Some(Backward), None, Some(Group), Some(Ungroup), Some(Clip), Some(Lock), None, Some(ExportSelected), None, Some(Delete)]
+                &[
+                    Some(Duplicate),
+                    Some(Copy),
+                    Some(Paste),
+                    None,
+                    Some(Forward),
+                    Some(Backward),
+                    None,
+                    Some(Group),
+                    Some(Ungroup),
+                    Some(Clip),
+                    Some(Lock),
+                    None,
+                    Some(ExportSelected),
+                    None,
+                    Some(Delete),
+                ]
             };
             run = self.menu_items(ui, list);
         });
@@ -980,7 +1094,13 @@ impl App {
         // 一番じゃまにならない場所を選ぶ
         let mut others = vec![];
         t.doc.screens.iter().for_each(|s| {
-            s.layers.iter().for_each(|l| l.visit(&mut |l| if !l.is_folder() && l.visible && !ids.contains(&l.id) { others.push((l.id, s.width as f64 * FULL)) }));
+            s.layers.iter().for_each(|l| {
+                l.visit(&mut |l| {
+                    if !l.is_folder() && l.visible && !ids.contains(&l.id) {
+                        others.push((l.id, s.width as f64 * FULL))
+                    }
+                })
+            });
         });
         let v = t.view;
         let mut boxes: Vec<SRect> = others

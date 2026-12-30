@@ -66,3 +66,35 @@ fn pictures_of_the_main_screens() {
     s.run(Cmd::Inspect);
     s.shot(&d, "11-inspect");
 }
+
+/// 手で試すための、レイヤーのあるPSD。
+#[test]
+#[ignore = "人が試すための絵を作る"]
+fn sample_psd() {
+    use ag_psd::psd as raw;
+    let Some(dir) = std::env::var_os("GD_SHOTS") else { return };
+    let (w, h) = (1200u32, 900u32);
+    let paint = |f: &dyn Fn(f32, f32) -> Option<[u8; 3]>| -> Vec<u8> {
+        (0..h).flat_map(|y| (0..w).flat_map(move |x| f(x as f32, y as f32).map_or([0; 4], |c| [c[0], c[1], c[2], 255]))).collect()
+    };
+    let ball = |x: f32, y: f32, cx: f32, cy: f32, rx: f32, ry: f32| ((x - cx) / rx).powi(2) + ((y - cy) / ry).powi(2) < 1.0;
+    let list = [
+        ("空", paint(&|_, y| Some([120 + (y / 9.0) as u8, 190, 235]))),
+        ("髪", paint(&|x, y| (ball(x, y, 600.0, 430.0, 230.0, 250.0) || ball(x, y, 600.0, 640.0, 250.0, 260.0)).then_some([74, 58, 120]))),
+        ("服", paint(&|x, y| ball(x, y, 600.0, 900.0, 260.0, 230.0).then_some([245, 245, 250]))),
+        ("肌", paint(&|x, y| ball(x, y, 600.0, 470.0, 165.0, 185.0).then_some([255, 226, 208]))),
+        ("目", paint(&|x, y| (ball(x, y, 535.0, 480.0, 24.0, 38.0) || ball(x, y, 665.0, 480.0, 24.0, 38.0)).then_some([60, 90, 170]))),
+    ];
+    let px = |data: Vec<u8>| raw::PixelData { width: w, height: h, data, ..Default::default() };
+    let mut merged = vec![0u8; (w * h * 4) as usize];
+    for (_, l) in &list {
+        merged.chunks_exact_mut(4).zip(l.chunks_exact(4)).filter(|(_, s)| s[3] > 0).for_each(|(d, s)| d.copy_from_slice(s));
+    }
+    let children = list.map(|(n, data)| {
+        let mut l = raw::Layer { left: Some(0.0), top: Some(0.0), right: Some(w as f64), bottom: Some(h as f64), image_data: Some(px(data)), ..Default::default() };
+        l.additional_info.name = Some(n.into());
+        l
+    });
+    let p = raw::Psd { width: w as f64, height: h as f64, children: Some(children.into()), image_data: Some(px(merged)), ..Default::default() };
+    std::fs::write(std::path::Path::new(&dir).join("立ち絵.psd"), ag_psd::write_psd(&p, &raw::WriteOptions::default())).unwrap();
+}

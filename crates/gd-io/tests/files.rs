@@ -134,14 +134,22 @@ fn updating_keeps_what_the_user_added() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("a.psd");
     let red = [255, 0, 0, 255];
-    write(&path, vec![layer("背景", 0, 0, 20, 20, red), folder("キャラ", vec![layer("体", 0, 0, 10, 10, red), layer("髪", 0, 0, 5, 5, red)]), layer("手前", 0, 0, 5, 5, red)], pixels(20, 20, red));
+    write(
+        &path,
+        vec![layer("背景", 0, 0, 20, 20, red), folder("キャラ", vec![layer("体", 0, 0, 10, 10, red), layer("髪", 0, 0, 5, 5, red)]), layer("手前", 0, 0, 5, 5, red)],
+        pixels(20, 20, red),
+    );
     let mut doc = Document::new("画面", 100, 100, None);
     let f = open_psd(&path).unwrap().to_folder(&mut doc, &path);
     let root = f.id;
     doc.screens[0].layers.push(f);
     let find = |doc: &Document, name: &str| {
         let mut id = None;
-        doc.layer(root).unwrap().visit(&mut |l| if l.name == name { id = Some(l.id) });
+        doc.layer(root).unwrap().visit(&mut |l| {
+            if l.name == name {
+                id = Some(l.id)
+            }
+        });
         id
     };
     let body = find(&doc, "体").unwrap();

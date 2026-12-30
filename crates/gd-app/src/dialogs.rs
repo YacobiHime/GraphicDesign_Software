@@ -17,11 +17,17 @@ use crate::{
 pub enum Dialog {
     New(NewDoc),
     Export(ExportState),
-    Find { query: String, at: usize },
+    Find {
+        query: String,
+        at: usize,
+    },
     Keys,
     Settings,
     Inspect(Inspect),
-    Message { title: String, text: String },
+    Message {
+        title: String,
+        text: String,
+    },
     /// 保存していない作品を閉じる
     CloseTab(u64),
     Quit,
@@ -406,9 +412,17 @@ impl App {
     pub fn outputs(&self, skip: &[Id]) -> Vec<(Id, PathBuf, (u32, u32))> {
         let Some(t) = self.tab() else { return vec![] };
         let x = &self.set.export;
-        let dir = x.dir.clone().or_else(|| t.path.as_ref().and_then(|p| p.parent()).map(PathBuf::from)).or_else(|| gd_io::sources(&t.doc).first().and_then(|p| p.parent()).map(PathBuf::from)).or_else(pictures_dir).unwrap_or_default();
+        let dir = x
+            .dir
+            .clone()
+            .or_else(|| t.path.as_ref().and_then(|p| p.parent()).map(PathBuf::from))
+            .or_else(|| gd_io::sources(&t.doc).first().and_then(|p| p.parent()).map(PathBuf::from))
+            .or_else(pictures_dir)
+            .unwrap_or_default();
         let ext = if x.format == Format::Jpeg { "jpg" } else { "png" };
-        let clean = |s: &str| -> String { s.chars().map(|c| if "\\/:*?\"<>|".contains(c) || c.is_control() { '_' } else { c }).collect::<String>().trim().trim_end_matches('.').to_owned() };
+        let clean = |s: &str| -> String {
+            s.chars().map(|c| if "\\/:*?\"<>|".contains(c) || c.is_control() { '_' } else { c }).collect::<String>().trim().trim_end_matches('.').to_owned()
+        };
         let sources = gd_io::sources(&t.doc);
         let mut used: Vec<PathBuf> = vec![];
         t.doc
@@ -481,7 +495,14 @@ impl App {
                         if seg(ui, &[("PNG", ""), ("JPEG", "")], (x.format == Format::Jpeg) as usize, None).is_some() {
                             x.format = if x.format == Format::Png { Format::Jpeg } else { Format::Png };
                         }
-                        note(ui, if x.format == Format::Png { "きれいなまま残ります。透明も使えます。ゲームの素材はこちら。" } else { "ファイルが小さくなります。透明な所は白になります。" });
+                        note(
+                            ui,
+                            if x.format == Format::Png {
+                                "きれいなまま残ります。透明も使えます。ゲームの素材はこちら。"
+                            } else {
+                                "ファイルが小さくなります。透明な所は白になります。"
+                            },
+                        );
                     });
                     ui.end_row();
                     ui.label("大きさ");
@@ -560,7 +581,17 @@ impl App {
                         let c = pal(ui);
                         let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), 31.0), Sense::click());
                         let on = n == *at;
-                        ui.painter().rect_filled(r, 4.0, if on { c.accbg } else if res.hovered() { c.hover } else { Color32::TRANSPARENT });
+                        ui.painter().rect_filled(
+                            r,
+                            4.0,
+                            if on {
+                                c.accbg
+                            } else if res.hovered() {
+                                c.hover
+                            } else {
+                                Color32::TRANSPARENT
+                            },
+                        );
                         let dim = if self.enabled(i.cmd) { 1.0 } else { 0.6 };
                         ui.painter().text(r.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, i.name, font(13.0), if on { c.accink } else { c.ink }.gamma_multiply(dim));
                         ui.painter().text(r.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, i.key, font(12.0), if on { c.accink } else { c.sub });

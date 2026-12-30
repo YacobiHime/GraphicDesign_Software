@@ -20,10 +20,7 @@ use std::{
 };
 
 use eframe::egui::{self, Popup, Ui, ViewportCommand};
-use gd_core::{
-    Color, Document, Id,
-    kurbo::Point,
-};
+use gd_core::{Color, Document, Id, kurbo::Point};
 use gd_io::{EXTENSION, Picture};
 use gd_text::Fonts;
 
@@ -302,13 +299,21 @@ impl App {
             let editing = |a: &Self| !a.home && !a.tabs.is_empty();
             egui::Panel::top("options").exact_size(44.0).frame(frame(p.panel, edge)).show(ui, |ui| self.option_bar(ui));
             if !self.hidden && editing(self) {
-                egui::Panel::left("tools").exact_size(if self.set.labels { 78.0 } else { 48.0 }).resizable(false).frame(frame(p.panel, egui::Margin::same(6))).show(ui, |ui| self.tool_bar(ui));
+                egui::Panel::left("tools")
+                    .exact_size(if self.set.labels { 78.0 } else { 48.0 })
+                    .resizable(false)
+                    .frame(frame(p.panel, egui::Margin::same(6)))
+                    .show(ui, |ui| self.tool_bar(ui));
                 let left = self.set.layers_left;
                 if left && editing(self) {
                     egui::Panel::left("layers").exact_size(272.0).resizable(false).frame(frame(p.panel, egui::Margin::ZERO)).show(ui, |ui| self.column(ui, &[2]));
                 }
                 if editing(self) {
-                    egui::Panel::right("side").exact_size(panels::RIGHT).resizable(false).frame(frame(p.panel, egui::Margin::ZERO)).show(ui, |ui| self.column(ui, if left { &[0, 1] } else { &[0, 1, 2] }));
+                    egui::Panel::right("side")
+                        .exact_size(panels::RIGHT)
+                        .resizable(false)
+                        .frame(frame(p.panel, egui::Margin::ZERO))
+                        .show(ui, |ui| self.column(ui, if left { &[0, 1] } else { &[0, 1, 2] }));
                 }
             }
             if editing(self) {
@@ -335,7 +340,8 @@ impl App {
     }
 
     fn home_keys(&mut self, ctx: &egui::Context) {
-        let keys: Vec<_> = ctx.input(|i| i.events.iter().filter_map(|e| if let egui::Event::Key { key, pressed: true, modifiers, .. } = e { Some((*key, *modifiers)) } else { None }).collect());
+        let keys: Vec<_> =
+            ctx.input(|i| i.events.iter().filter_map(|e| if let egui::Event::Key { key, pressed: true, modifiers, .. } = e { Some((*key, *modifiers)) } else { None }).collect());
         for (k, m) in keys {
             if let Some(c) = commands::by_key(k, m).filter(|c| self.enabled(*c)) {
                 self.run(c, ctx);

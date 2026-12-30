@@ -267,7 +267,13 @@ impl Refresh {
         let mut out = Refresh::default();
         let mut folders: Vec<Id> = vec![];
         for s in &doc.screens {
-            s.layers.iter().for_each(|l| l.visit(&mut |l| if matches!(&l.content, Content::Folder(f) if f.psd.as_deref() == Some(path)) { folders.push(l.id) }));
+            s.layers.iter().for_each(|l| {
+                l.visit(&mut |l| {
+                    if matches!(&l.content, Content::Folder(f) if f.psd.as_deref() == Some(path)) {
+                        folders.push(l.id)
+                    }
+                })
+            });
         }
         for id in folders {
             let Some(before) = doc.layer(id).map(|l| l.children().to_vec()) else { continue };
@@ -278,10 +284,16 @@ impl Refresh {
             fn names(l: &[PsdLayer], f: &mut impl FnMut(&PsdLayer)) {
                 l.iter().for_each(|l| {
                     f(l);
-                    if let Kind::Folder { children, .. } = &l.kind { names(children, f) }
+                    if let Kind::Folder { children, .. } = &l.kind {
+                        names(children, f)
+                    }
                 });
             }
-            names(&new.layers, &mut |l| if !known.contains(&l.key) { out.added.push(l.name.clone()) });
+            names(&new.layers, &mut |l| {
+                if !known.contains(&l.key) {
+                    out.added.push(l.name.clone())
+                }
+            });
             out.removed.extend(old.into_values().map(|l| l.name));
             for (below, layer) in own {
                 put_back(&mut children, below.as_ref(), layer, doc);
@@ -359,7 +371,13 @@ fn put_back(list: &mut Vec<Layer>, below: Option<&std::result::Result<String, St
 pub(crate) fn sources(doc: &Document) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = doc.used_assets().values().filter_map(|a| Some(a.source.as_ref()?.path.clone())).collect();
     for s in &doc.screens {
-        s.layers.iter().for_each(|l| l.visit(&mut |l| if let Content::Folder(f) = &l.content { v.extend(f.psd.clone()) }));
+        s.layers.iter().for_each(|l| {
+            l.visit(&mut |l| {
+                if let Content::Folder(f) = &l.content {
+                    v.extend(f.psd.clone())
+                }
+            })
+        });
     }
     v.sort();
     v.dedup();

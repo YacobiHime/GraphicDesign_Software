@@ -188,12 +188,14 @@ pub const COMMANDS: &[Info] = &[
 pub fn fold(s: &str) -> String {
     s.chars()
         .filter(|c| !c.is_whitespace())
-        .flat_map(|c| match c {
-            'ぁ'..='ん' => char::from_u32(c as u32 + 0x60).unwrap_or(c),
-            '！'..='～' => char::from_u32(c as u32 - 0xfee0).unwrap_or(c),
-            c => c,
-        }
-        .to_lowercase())
+        .flat_map(|c| {
+            match c {
+                'ぁ'..='ん' => char::from_u32(c as u32 + 0x60).unwrap_or(c),
+                '！'..='～' => char::from_u32(c as u32 - 0xfee0).unwrap_or(c),
+                c => c,
+            }
+            .to_lowercase()
+        })
         .collect()
 }
 
@@ -282,14 +284,29 @@ impl App {
         match c {
             Cmd::Undo => t.history.can_undo() || t.typing.is_some(),
             Cmd::Redo => t.history.can_redo(),
-            Cmd::Cut | Cmd::Copy | Cmd::Duplicate | Cmd::Delete | Cmd::Forward | Cmd::Backward | Cmd::Front | Cmd::Back | Cmd::Group | Cmd::Clip | Cmd::Lock | Cmd::Visible | Cmd::ExportSelected | Cmd::Align(_) => !t.sel.is_empty(),
+            Cmd::Cut
+            | Cmd::Copy
+            | Cmd::Duplicate
+            | Cmd::Delete
+            | Cmd::Forward
+            | Cmd::Backward
+            | Cmd::Front
+            | Cmd::Back
+            | Cmd::Group
+            | Cmd::Clip
+            | Cmd::Lock
+            | Cmd::Visible
+            | Cmd::ExportSelected
+            | Cmd::Align(_) => !t.sel.is_empty(),
             Cmd::AddStroke | Cmd::Shadow | Cmd::Glow | Cmd::Style(_) | Cmd::FlipH | Cmd::FlipV => t.sel.iter().any(|&i| t.doc.layer(i).is_some_and(|l| !l.is_folder())),
             Cmd::Gradient => t.sel.iter().any(|&i| t.doc.layer(i).is_some_and(|l| l.fill_ref().is_some())),
             Cmd::ResetAdjust => one.is_some_and(|l| l.effects.adjust != Adjust::default()),
             Cmd::Ungroup => one.is_some_and(Layer::is_folder),
             Cmd::EditText | Cmd::Vertical => is_text,
             Cmd::Sai | Cmd::Reload => source.is_some(),
-            Cmd::Split => one.is_some_and(|l| !l.is_folder()) && source.is_some_and(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("psd") || e.eq_ignore_ascii_case("psb"))),
+            Cmd::Split => {
+                one.is_some_and(|l| !l.is_folder()) && source.is_some_and(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("psd") || e.eq_ignore_ascii_case("psb")))
+            }
             Cmd::Spread(_) => t.sel.len() > 2,
             Cmd::DeleteScreen => t.doc.screens.len() > 1,
             _ => true,
@@ -316,7 +333,23 @@ impl App {
         // 文字を打ちながら変えられる見た目の命令だけは、打つのを続けられる
         let keeps_typing = matches!(
             c,
-            Cmd::AddStroke | Cmd::RemoveStroke(_) | Cmd::Shadow | Cmd::Glow | Cmd::Gradient | Cmd::Vertical | Cmd::Style(_) | Cmd::ZoomIn | Cmd::ZoomOut | Cmd::Fit | Cmd::FitScreen | Cmd::Actual | Cmd::FlipView | Cmd::ResetRotation | Cmd::Look | Cmd::Labels | Cmd::Pro
+            Cmd::AddStroke
+                | Cmd::RemoveStroke(_)
+                | Cmd::Shadow
+                | Cmd::Glow
+                | Cmd::Gradient
+                | Cmd::Vertical
+                | Cmd::Style(_)
+                | Cmd::ZoomIn
+                | Cmd::ZoomOut
+                | Cmd::Fit
+                | Cmd::FitScreen
+                | Cmd::Actual
+                | Cmd::FlipView
+                | Cmd::ResetRotation
+                | Cmd::Look
+                | Cmd::Labels
+                | Cmd::Pro
         );
         if !keeps_typing {
             self.finish_typing();
@@ -508,12 +541,16 @@ impl App {
             Cmd::FlipH | Cmd::FlipV => {
                 let horizontal = c == Cmd::FlipH;
                 let mut leaves = vec![];
-                sel.iter().filter_map(|&i| t.doc.layer(i)).for_each(|l| l.visit(&mut |l| if !l.is_folder() { leaves.push(l.id) }));
+                sel.iter().filter_map(|&i| t.doc.layer(i)).for_each(|l| {
+                    l.visit(&mut |l| {
+                        if !l.is_folder() {
+                            leaves.push(l.id)
+                        }
+                    })
+                });
                 let Some(all) = t.bounds_of(&sel) else { return };
-                let centers: Vec<(Id, Point, Vec2)> = leaves
-                    .iter()
-                    .filter_map(|&i| Some((i, t.renderer.local_box(&t.doc, t.doc.layer(i)?)?.center(), t.doc.screen(t.doc.place(i)?.screen)?.origin())))
-                    .collect();
+                let centers: Vec<(Id, Point, Vec2)> =
+                    leaves.iter().filter_map(|&i| Some((i, t.renderer.local_box(&t.doc, t.doc.layer(i)?)?.center(), t.doc.screen(t.doc.place(i)?.screen)?.origin()))).collect();
                 t.edit("反転", None, |d| {
                     for (i, c, o) in centers {
                         let Some(l) = d.layer_mut(i) else { continue };

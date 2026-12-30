@@ -3,7 +3,7 @@
 use std::ops::RangeInclusive;
 
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, CursorIcon, Id, Mesh, Pos2, Rect, Response, RichText, Sense, Stroke, StrokeKind, TextEdit, Ui, WidgetInfo, WidgetText, Role, vec2,
+    self, Align2, Color32, CornerRadius, CursorIcon, Id, Mesh, Pos2, Rect, Response, RichText, Role, Sense, Stroke, StrokeKind, TextEdit, Ui, WidgetInfo, WidgetText, vec2,
 };
 use gd_core::Fill;
 
@@ -69,7 +69,13 @@ pub fn tool_button(ui: &mut Ui, name: &str, on: bool, label: bool, t: Tip) -> Re
     let p = pal(ui);
     let h = if label { 45.0 } else { 36.0 };
     let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
-    let (bg, ink) = if on { (p.accbg, p.accink) } else if res.hovered() { (p.hover, p.ink) } else { (Color32::TRANSPARENT, p.ink) };
+    let (bg, ink) = if on {
+        (p.accbg, p.accink)
+    } else if res.hovered() {
+        (p.hover, p.ink)
+    } else {
+        (Color32::TRANSPARENT, p.ink)
+    };
     ui.painter().rect_filled(r, 4.0, bg);
     let at = if label { r.center_top() + vec2(0.0, 16.0) } else { r.center() };
     icon(ui.painter(), name, at, 21.0, ink);
@@ -85,7 +91,13 @@ pub fn icon_text(ui: &mut Ui, name: &str, text: &str, main: bool) -> Response {
     let ink = if main { Color32::WHITE } else { p.ink };
     let g = ui.painter().layout_no_wrap(text.into(), font(13.0), ink);
     let (r, res) = ui.allocate_exact_size(vec2(g.size().x + 43.0, 29.0), Sense::click());
-    let bg = if main { if res.hovered() { theme_lighter(PRIMARY) } else { PRIMARY } } else if res.hovered() { p.hover } else { Color32::TRANSPARENT };
+    let bg = if main {
+        if res.hovered() { theme_lighter(PRIMARY) } else { PRIMARY }
+    } else if res.hovered() {
+        p.hover
+    } else {
+        Color32::TRANSPARENT
+    };
     ui.painter().rect_filled(r, 4.0, bg);
     icon(ui.painter(), name, r.left_center() + vec2(18.0, 0.0), 18.0, ink);
     ui.painter().galley(r.left_center() + vec2(33.0, -g.size().y / 2.0), g, ink);
@@ -137,7 +149,13 @@ pub fn seg(ui: &mut Ui, items: &[(&str, &str)], current: usize, width: Option<f3
         let name = if name.is_empty() { s } else { name };
         let res = named(ui.interact(r, base.id.with(i), Sense::click()), ui, i == current, name);
         let ink = if i == current { p.accink } else { p.ink };
-        let bg = if i == current { p.accbg } else if res.hovered() { p.hover } else { Color32::TRANSPARENT };
+        let bg = if i == current {
+            p.accbg
+        } else if res.hovered() {
+            p.hover
+        } else {
+            Color32::TRANSPARENT
+        };
         ui.painter().rect_filled(r.shrink2(vec2(1.0, 0.0)), 4.0, bg);
         match s.strip_prefix(':') {
             Some(i) => icon(ui.painter(), i, r.center(), 17.0, ink),
@@ -234,7 +252,11 @@ impl<'a> Bar<'a> {
 
 pub fn parse_number(s: &str) -> Option<f64> {
     // 日本語入力のまま打った全角の数字も受け付ける
-    let s: String = s.chars().map(|c| if ('！'..='～').contains(&c) { char::from_u32(c as u32 - 0xfee0).unwrap_or(c) } else { c }).filter(|c| c.is_ascii_digit() || ".-".contains(*c)).collect();
+    let s: String = s
+        .chars()
+        .map(|c| if ('！'..='～').contains(&c) { char::from_u32(c as u32 - 0xfee0).unwrap_or(c) } else { c })
+        .filter(|c| c.is_ascii_digit() || ".-".contains(*c))
+        .collect();
     s.parse().ok()
 }
 

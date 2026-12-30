@@ -1,8 +1,8 @@
 //! キャンバスのまわりのパネル。
 
 use eframe::egui::{
-    self, Align as EAlign, Align2, Color32, ColorImage, ComboBox, Layout, Mesh, Popup, PopupCloseBehavior, Rect, RichText, ScrollArea, Sense, Stroke as Pen, StrokeKind, TextEdit, TextureOptions, Ui, UiBuilder,
-    pos2, vec2,
+    self, Align as EAlign, Align2, Color32, ColorImage, ComboBox, Layout, Mesh, Popup, PopupCloseBehavior, Rect, RichText, ScrollArea, Sense, Stroke as Pen, StrokeKind, TextEdit,
+    TextureOptions, Ui, UiBuilder, pos2, vec2,
 };
 use gd_core::*;
 use gd_render::Renderer;
@@ -64,7 +64,13 @@ impl App {
                 Cmd::Visible if one.is_some_and(|l| !l.visible) => "表示する",
                 Cmd::Visible => "隠す",
                 Cmd::Clip if one.is_some_and(|l| l.clip) => "クリッピングを外す",
-                Cmd::Vertical => if one.is_some_and(|l| matches!(&l.content, Content::Text(t) if t.vertical)) { "横書きにする" } else { "縦書きにする" },
+                Cmd::Vertical => {
+                    if one.is_some_and(|l| matches!(&l.content, Content::Text(t) if t.vertical)) {
+                        "横書きにする"
+                    } else {
+                        "縦書きにする"
+                    }
+                }
                 _ => i.name,
             };
             let b = egui::Button::new(name).shortcut_text(RichText::new(i.key).small().weak()).min_size(vec2(230.0, 24.0));
@@ -106,7 +112,14 @@ impl App {
             ui.painter().text(r.left_center() + vec2(32.0, 0.0), Align2::LEFT_CENTER, "機能を探す", font(13.0), p.sub);
             ui.painter().text(r.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, "Ctrl+K", font(11.5), p.sub);
             res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "機能を探す"));
-            if tip(res, Tip { name: "機能を探す", help: "「フチ」「アートボード」など、他のソフトの呼び名でも見つかります", key: "Ctrl+K", ..Default::default() }).clicked() {
+            if tip(
+                res,
+                Tip {
+                    name: "機能を探す", help: "「フチ」「アートボード」など、他のソフトの呼び名でも見つかります", key: "Ctrl+K", ..Default::default()
+                },
+            )
+            .clicked()
+            {
                 run = Some(Cmd::Find);
             }
             if !self.tabs.is_empty() {
@@ -226,7 +239,8 @@ impl App {
         let many = self.tabs[self.cur].sel.len() > 1;
         ui.spacing_mut().item_spacing.x = 1.0;
         for (c, i, name) in ALIGNS {
-            if icon_button(ui, i, false, Tip { name, help: if many { "選んだものどうしを揃えます" } else { "画面を基準に揃えます" }, ..Default::default() }).clicked() {
+            if icon_button(ui, i, false, Tip { name, help: if many { "選んだものどうしを揃えます" } else { "画面を基準に揃えます" }, ..Default::default() }).clicked()
+            {
                 *run = Some(c);
             }
         }
@@ -250,7 +264,11 @@ impl App {
             let t = &mut self.tabs[self.cur];
             let ids = t.sel.clone();
             let boxes: Vec<_> = ids.iter().map(|&i| t.doc.layer(i).cloned().and_then(|l| Some((t.renderer.local_box(&t.doc, &l)?, l.xf)))).collect();
-            t.edit_sel("文字揃え", None, |l| if let Content::Text(t) = &mut l.content { t.align = all[n] });
+            t.edit_sel("文字揃え", None, |l| {
+                if let Content::Text(t) = &mut l.content {
+                    t.align = all[n]
+                }
+            });
             for (i, b) in ids.into_iter().zip(boxes) {
                 let (Some((b, xf)), Some(l)) = (b, t.doc.layer(i).cloned()) else { continue };
                 if let Some(now) = t.renderer.local_box(&t.doc, &l) {
@@ -262,7 +280,11 @@ impl App {
 
     /// 選んでいる文字をまとめて変える。
     fn set_text(&mut self, label: &str, key: Option<&str>, mut f: impl FnMut(&mut Text)) {
-        self.tabs[self.cur].edit_sel(label, key, |l| if let Content::Text(t) = &mut l.content { f(t) });
+        self.tabs[self.cur].edit_sel(label, key, |l| {
+            if let Content::Text(t) = &mut l.content {
+                f(t)
+            }
+        });
     }
 
     // ---- 書体
@@ -294,7 +316,8 @@ impl App {
             }
             ui.data_mut(|d| d.insert_temp(sid, q.clone()));
             let q = commands::fold(&q);
-            let list: Vec<&gd_text::Family> = fonts.families().iter().filter(|f| q.is_empty() || commands::fold(&f.label).contains(&q) || commands::fold(&f.name).contains(&q)).collect();
+            let list: Vec<&gd_text::Family> =
+                fonts.families().iter().filter(|f| q.is_empty() || commands::fold(&f.label).contains(&q) || commands::fold(&f.name).contains(&q)).collect();
             if list.is_empty() {
                 note(ui, "見つかりませんでした");
             }
@@ -305,12 +328,27 @@ impl App {
                     let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
                     let on = f.name == name;
                     let p = pal(ui);
-                    ui.painter().rect_filled(r, 3.0, if on { p.accbg } else if res.hovered() { p.hover } else { Color32::TRANSPARENT });
+                    ui.painter().rect_filled(
+                        r,
+                        3.0,
+                        if on {
+                            p.accbg
+                        } else if res.hovered() {
+                            p.hover
+                        } else {
+                            Color32::TRANSPARENT
+                        },
+                    );
                     ui.painter().text(r.left_top() + vec2(8.0, 3.0), Align2::LEFT_TOP, &f.label, font(11.5), p.sub);
                     res.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &f.label));
                     match self.font_sample(ui, f, &mut left) {
                         Some((tex, size)) => {
-                            ui.painter().image(tex, Rect::from_min_size(r.left_bottom() + vec2(8.0, -4.0 - size.y), size), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                            ui.painter().image(
+                                tex,
+                                Rect::from_min_size(r.left_bottom() + vec2(8.0, -4.0 - size.y), size),
+                                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                                Color32::WHITE,
+                            );
                         }
                         None => ui.ctx().request_repaint(),
                     }
@@ -392,7 +430,17 @@ impl App {
                     let name = if t.is_modified() || t.typing.is_some() { format!("{} *", t.name) } else { t.name.clone() };
                     let g = ui.painter().layout_no_wrap(name.clone(), font(13.0), if on { p.ink } else { p.sub });
                     let (r, res) = ui.allocate_exact_size(vec2(g.size().x + 42.0, 30.0), Sense::click());
-                    ui.painter().rect_filled(r, 0.0, if on { p.panel } else if res.hovered() { p.hover } else { p.head });
+                    ui.painter().rect_filled(
+                        r,
+                        0.0,
+                        if on {
+                            p.panel
+                        } else if res.hovered() {
+                            p.hover
+                        } else {
+                            p.head
+                        },
+                    );
                     ui.painter().galley(r.left_center() + vec2(13.0, -g.size().y / 2.0), g, p.ink);
                     res.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &name));
                     let x = Rect::from_center_size(r.right_center() - vec2(14.0, 0.0), vec2(20.0, 20.0));
@@ -428,7 +476,9 @@ impl App {
                 Tool::Select => match t.one().map(|l| &l.content) {
                     None if t.sel.is_empty() => &[("クリック", "選ぶ"), ("ダブルクリック", "文字を書き換える"), ("スペース＋ドラッグ", "表示を動かす"), ("ホイール", "拡大・縮小")],
                     None => &[("ドラッグ", "まとめて動かす"), ("Shift＋クリック", "足す・外す"), ("Ctrl+G", "フォルダにまとめる")],
-                    Some(Content::Text(_)) => &[("ダブルクリック", "文字を書き換える"), ("ドラッグ", "動かす"), ("角をドラッグ", "大きさを変える"), ("Shift＋クリック", "一緒に選ぶ")],
+                    Some(Content::Text(_)) => {
+                        &[("ダブルクリック", "文字を書き換える"), ("ドラッグ", "動かす"), ("角をドラッグ", "大きさを変える"), ("Shift＋クリック", "一緒に選ぶ")]
+                    }
                     Some(Content::Folder(_)) => &[("ドラッグ", "フォルダごと動かす"), ("クリック", "中のものを選ぶ"), ("Ctrl+Shift+G", "まとまりを解除")],
                     Some(_) => &[("ドラッグ", "動かす"), ("角をドラッグ", "大きさを変える"), ("Alt＋ドラッグ", "複製"), ("Shift＋クリック", "一緒に選ぶ")],
                 },
@@ -465,7 +515,8 @@ impl App {
                 if icon_button(ui, "minus", false, Tip { name: "縮小", key: "Ctrl+-", ..Default::default() }).clicked() {
                     run = Some(Cmd::ZoomOut);
                 }
-                if icon_button(ui, "flip", v.flip, Tip { name: "表示を左右反転", help: "絵は変えずに、見え方だけを裏返します", key: "H", ..Default::default() }).clicked() {
+                if icon_button(ui, "flip", v.flip, Tip { name: "表示を左右反転", help: "絵は変えずに、見え方だけを裏返します", key: "H", ..Default::default() }).clicked()
+                {
                     run = Some(Cmd::FlipView);
                 }
                 if v.rot != 0.0 || ui.available_width() > 420.0 {
@@ -589,7 +640,11 @@ impl App {
         if t.one().is_some_and(|l| target.get(l).is_some()) {
             t.edit_sel("色", Some(&format!("color{target:?}")), |l| target.set(l, c));
         } else if t.sel.len() > 1 {
-            t.edit_sel("色", Some("color"), |l| if let Some(f) = l.fill_mut() { *f = Fill::Solid(c) });
+            t.edit_sel("色", Some("color"), |l| {
+                if let Some(f) = l.fill_mut() {
+                    *f = Fill::Solid(c)
+                }
+            });
         }
         self.color = c;
     }
@@ -691,10 +746,10 @@ impl App {
                 self.apply_color(c);
             }
             ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+            ui.spacing_mut().interact_size.y = 15.0;
             let w = (ui.available_width() - 20.0) / 6.0;
             for row in SWATCHES.chunks(6) {
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().interact_size.y = 15.0;
                     for &v in row {
                         let c = Color::hex(v);
                         let (r, res) = ui.allocate_exact_size(vec2(w, 15.0), Sense::click());
@@ -774,7 +829,14 @@ impl App {
                 let to = if s.background.is_some() { None } else { Some(Color::WHITE) };
                 t.edit("画面の背景", None, |d| d.screen_mut(s.id).into_iter().for_each(|s| s.background = to));
             }
-            note(ui, if s.background.is_some() { "「塗り」の道具で、画面の何もない所をクリックしても変えられます。" } else { "PNGで書き出すと、何もない所は透明になります。" });
+            note(
+                ui,
+                if s.background.is_some() {
+                    "「塗り」の道具で、画面の何もない所をクリックしても変えられます。"
+                } else {
+                    "PNGで書き出すと、何もない所は透明になります。"
+                },
+            );
         });
         section(ui, "絵を入れる", None, |ui| {
             if wide(ui, "絵を配置…").clicked() {
@@ -832,7 +894,14 @@ impl App {
         if let Some(path) = self.source_of(l) {
             section(ui, "sai2とのつながり", None, |ui| {
                 ui.add(egui::Label::new(RichText::new(crate::jobs::file_name(&path)).font(bold(12.5))).truncate()).on_hover_text(path.display().to_string());
-                note(ui, if path.exists() { "上書き保存すると、自動でここに反映されます。" } else { "元のファイルが見つかりません。作品の中の写しで表示しています。" });
+                note(
+                    ui,
+                    if path.exists() {
+                        "上書き保存すると、自動でここに反映されます。"
+                    } else {
+                        "元のファイルが見つかりません。作品の中の写しで表示しています。"
+                    },
+                );
                 if wide(ui, "sai2で開く").clicked() {
                     *run = Some(Cmd::Sai);
                 }
@@ -869,14 +938,22 @@ impl App {
                         && let Fill::Gradient { angle, .. } = f
                         && let Some(v) = Bar::new("向き", -180.0..=180.0, "°").show(ui, *angle)
                     {
-                        t.edit_sel("グラデーションの向き", Some("angle"), |l| if let Some(Fill::Gradient { angle, .. }) = l.fill_mut() { *angle = v });
+                        t.edit_sel("グラデーションの向き", Some("angle"), |l| {
+                            if let Some(Fill::Gradient { angle, .. }) = l.fill_mut() {
+                                *angle = v
+                            }
+                        });
                     }
                 }
                 if let Content::Shape(s) = &l.content
                     && s.kind == ShapeKind::Rect
                     && let Some(v) = Bar::new("角の丸み", 0.0..=(s.w.min(s.h) / 2.0).max(1.0).round(), "px").show(ui, s.radius.min(s.w.min(s.h) / 2.0))
                 {
-                    t.edit_sel("角の丸み", Some("radius"), |l| if let Content::Shape(s) = &mut l.content { s.radius = v });
+                    t.edit_sel("角の丸み", Some("radius"), |l| {
+                        if let Content::Shape(s) = &mut l.content {
+                            s.radius = v
+                        }
+                    });
                 }
                 for (i, s) in l.effects.strokes.iter().enumerate() {
                     ui.horizontal(|ui| {
@@ -1032,7 +1109,12 @@ impl App {
                     let (r, res) = ui.allocate_exact_size(vec2(w, 60.0), Sense::click());
                     ui.painter().rect(r, 5.0, p.field, Pen::new(1.0, if res.hovered() { p.acc } else { p.field }), StrokeKind::Inside);
                     let tex = self.style_sample(ui, i, text);
-                    ui.painter().image(tex, Rect::from_center_size(r.center_top() + vec2(0.0, 24.0), vec2(72.0, 44.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                    ui.painter().image(
+                        tex,
+                        Rect::from_center_size(r.center_top() + vec2(0.0, 24.0), vec2(72.0, 44.0)),
+                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
                     ui.painter().text(r.center_bottom() - vec2(0.0, 2.0), Align2::CENTER_BOTTOM, s.name, font(12.0), p.ink);
                     let name = format!("スタイル {}", s.name);
                     res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
@@ -1127,7 +1209,11 @@ impl App {
                 (Cmd::Delete, "trash", "削除"),
             ];
             for (c, i, name) in items {
-                if ui.add_enabled_ui(self.enabled(c), |ui| icon_button(ui, i, false, Tip { name, key: commands::info(c).map_or("", |i| i.key), ..Default::default() })).inner.clicked() {
+                if ui
+                    .add_enabled_ui(self.enabled(c), |ui| icon_button(ui, i, false, Tip { name, key: commands::info(c).map_or("", |i| i.key), ..Default::default() }))
+                    .inner
+                    .clicked()
+                {
                     run = Some(c);
                 }
             }
@@ -1211,7 +1297,13 @@ impl App {
                     }
                 }
                 // 端まで引いたら、一覧を送る
-                let edge = if at.y < clip.top() + 20.0 { 6.0 } else if at.y > clip.bottom() - 20.0 { -6.0 } else { 0.0 };
+                let edge = if at.y < clip.top() + 20.0 {
+                    6.0
+                } else if at.y > clip.bottom() - 20.0 {
+                    -6.0
+                } else {
+                    0.0
+                };
                 if edge != 0.0 {
                     ui.scroll_with_delta(vec2(0.0, edge));
                     ui.ctx().request_repaint();
@@ -1252,7 +1344,13 @@ impl App {
         let name = t.doc.layer_name(&l);
         let res = ui.interact(r, ui.scope_id().with(("layer", id)), Sense::click_and_drag());
         res.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, format!("レイヤー {name}")));
-        let bg = if on { p.accbg } else if res.hovered() { p.hover } else { p.panel };
+        let bg = if on {
+            p.accbg
+        } else if res.hovered() {
+            p.hover
+        } else {
+            p.panel
+        };
         ui.painter().rect_filled(r, 0.0, bg);
         ui.painter().hline(r.x_range(), r.bottom(), Pen::new(1.0, p.line));
         let ink = if on { p.accink } else { p.ink };
@@ -1349,7 +1447,29 @@ impl App {
         }
         res.context_menu(|ui| {
             use Cmd::*;
-            let list = [Some(Duplicate), Some(Copy), Some(Paste), None, Some(Forward), Some(Backward), Some(Front), Some(Back), None, Some(Group), Some(Ungroup), Some(Clip), Some(Lock), None, Some(Sai), Some(Reload), Some(Split), None, Some(ExportSelected), None, Some(Delete)];
+            let list = [
+                Some(Duplicate),
+                Some(Copy),
+                Some(Paste),
+                None,
+                Some(Forward),
+                Some(Backward),
+                Some(Front),
+                Some(Back),
+                None,
+                Some(Group),
+                Some(Ungroup),
+                Some(Clip),
+                Some(Lock),
+                None,
+                Some(Sai),
+                Some(Reload),
+                Some(Split),
+                None,
+                Some(ExportSelected),
+                None,
+                Some(Delete),
+            ];
             if let Some(c) = self.menu_items(ui, &list) {
                 *run = Some(c);
             }
@@ -1479,7 +1599,6 @@ impl App {
         let text = if self.home || self.tabs.is_empty() { "ここで離すと、絵を開きます" } else { "ここで離すと、今の画面に置きます" };
         q.text(r.center(), Align2::CENTER_CENTER, text, bold(20.0), Color32::WHITE);
     }
-
 }
 
 const HEAD: f32 = 31.0;

@@ -348,9 +348,7 @@ fn find_mut<'a>(list: &'a mut [Layer], id: Id) -> Option<&'a mut Layer> {
     None
 }
 fn place_in(list: &[Layer], id: Id, screen: Id, parent: Option<Id>) -> Option<Place> {
-    list.iter().enumerate().find_map(|(index, l)| {
-        if l.id == id { Some(Place { screen, parent, index }) } else { place_in(l.children(), id, screen, Some(l.id)) }
-    })
+    list.iter().enumerate().find_map(|(index, l)| if l.id == id { Some(Place { screen, parent, index }) } else { place_in(l.children(), id, screen, Some(l.id)) })
 }
 
 impl Document {
