@@ -1,13 +1,14 @@
 //! 作品ファイル。中身はzipなので、ふつうの解凍ソフトでも絵を取り出せる。
 
 use std::{
+    any::Any,
     collections::{BTreeMap, HashMap},
     io::{Cursor, Read, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
-use gd_core::{Asset, Content, Document};
+use gd_core::{Cells, Content, Document};
 use serde::{Deserialize, Serialize};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
@@ -15,7 +16,8 @@ use crate::{Error, Picture, Result, file_error, picture, psd};
 
 /// 仮の拡張子。名前が決まったら変える
 pub const EXTENSION: &str = "gda";
-const VERSION: u32 = 1;
+/// 2から、描いた絵とマスクが入る
+const VERSION: u32 = 2;
 
 #[derive(Serialize, Deserialize)]
 struct Header {
@@ -23,7 +25,19 @@ struct Header {
     /// 元の絵の場所を、作品ファイルから見た道筋でも覚えておく。フォルダごと移しても見つけられる
     #[serde(default)]
     links: BTreeMap<PathBuf, PathBuf>,
+    /// 描いた絵とマスクの、置き場所
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    drawn: BTreeMap<String, Drawn>,
     document: Document,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct Drawn {
+    /// PNGの範囲 [左, 上, 右, 下]。なければPNGもない
+    area: Option<[i32; 4]>,
+    /// 範囲の外の濃さ
+    #[serde(default)]
+    base: u8,
 }
 
 /// 保存。変わっていない絵は、前に作ったPNGを使い回す。
@@ -32,16 +46,17 @@ pub struct Saver {
     cache: Arc<Mutex<HashMap<usize, Cached>>>,
 }
 /// 画素そのものも持ち続ける。番地が使い回されて、別の絵と取り違えるのを防ぐ
-type Cached = (Arc<Vec<u8>>, Arc<Vec<u8>>);
+type Cached = (Arc<dyn Any + Send + Sync>, Arc<Vec<u8>>);
 
 impl Saver {
-    fn png(&self, a: &Asset) -> Result<Arc<Vec<u8>>> {
-        let key = Arc::as_ptr(&a.pixels) as usize;
+    fn png<T: Any + Send + Sync>(&self, src: &Arc<T>, live: &mut Vec<usize>, make: impl Fn() -> Result<Vec<u8>>) -> Result<Arc<Vec<u8>>> {
+        let key = Arc::as_ptr(src) as usize;
+        live.push(key);
         if let Some((_, p)) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
             return Ok(p.clone());
         }
-        let p = Arc::new(picture::png(a.width, a.height, &a.pixels, true)?);
-        self.cache.lock().unwrap_or_else(|e| e.into_inner()).insert(key, (a.pixels.clone(), p.clone()));
+        let p = Arc::new(make()?);
+        self.cache.lock().unwrap_or_else(|e| e.into_inner()).insert(key, (src.clone(), p.clone()));
         Ok(p)
     }
 
@@ -64,20 +79,49 @@ impl Saver {
         if let Some((w, h, px)) = preview {
             put("preview.png", plain, &picture::png(w, h, px, true)?)?;
         }
+        let mut live = vec![];
         for (id, a) in &doc.assets {
             // 透明なだけのレイヤーは、画素を持たない
             if a.width > 0 && a.height > 0 {
-                put(&format!("assets/{id}.png"), plain, &self.png(a)?)?;
+                put(&format!("assets/{id}.png"), plain, &self.png(&a.pixels, &mut live, || picture::png(a.width, a.height, &a.pixels, true))?)?;
+            }
+        }
+        let mut drawn = BTreeMap::new();
+        let size = |a: [i32; 4]| ((a[2] - a[0]) as u32, (a[3] - a[1]) as u32);
+        let mut layers = vec![];
+        doc.screens.iter().flat_map(|s| &s.layers).for_each(|l| l.visit(&mut |l| layers.push((l.id, l.paint().cloned(), l.mask.clone()))));
+        for (id, paint, mask) in layers {
+            if let Some(px) = paint {
+                let (name, area) = (format!("paint/{id}.png"), px.ink());
+                if let Some(a) = area {
+                    let (w, h) = size(a);
+                    put(&name, plain, &self.png(&px, &mut live, || picture::png(w, h, &px.flat(a), true))?)?;
+                }
+                drawn.insert(name, Drawn { area, base: 0 });
+            }
+            if let Some(m) = mask {
+                let (name, area) = (format!("mask/{id}.png"), m.hide.ink());
+                if let Some(a) = area {
+                    let (w, h) = size(a);
+                    put(&name, plain, &self.png(&m.hide, &mut live, || picture::png_gray(w, h, &m.hide.flat(a)))?)?;
+                }
+                drawn.insert(name, Drawn { area, base: m.hide.base() });
             }
         }
         // 使わなくなった絵の控えを手放す
-        let live: Vec<usize> = doc.assets.values().map(|a| Arc::as_ptr(&a.pixels) as usize).collect();
         self.cache.lock().unwrap_or_else(|e| e.into_inner()).retain(|k, _| live.contains(k));
 
-        let json = serde_json::to_vec_pretty(&Header { version: VERSION, links, document: doc }).map_err(|e| fail(e.to_string()))?;
+        let json = serde_json::to_vec_pretty(&Header { version: VERSION, links, drawn, document: doc }).map_err(|e| fail(e.to_string()))?;
         put("document.json", packed, &json)?;
         let bytes = zip.finish().map_err(|e| fail(e.to_string()))?.into_inner();
         picture::write_whole(path, &bytes)
+    }
+}
+
+fn cells<const N: usize>(d: Drawn, px: &[u8]) -> Cells<N> {
+    match d.area {
+        Some([x, y, x1, y1]) => Cells::from_flat(d.base, x, y, (x1 - x) as u32, (y1 - y) as u32, px),
+        None => Cells::new(d.base),
     }
 }
 
@@ -115,6 +159,39 @@ pub fn load(path: &Path) -> Result<Loaded> {
             n.pixels = Arc::new(img.into_raw());
         }
         *a = Arc::new(n);
+    }
+    let mut trouble = None;
+    for l in doc.screens.iter_mut().flat_map(|s| &mut s.layers) {
+        l.visit_mut(&mut |l| {
+            let id = l.id;
+            let mut read = |name: String, gray: bool| -> std::result::Result<Option<(Drawn, Vec<u8>)>, String> {
+                let Some(d) = h.drawn.get(&name) else { return Ok(None) };
+                let Some(a) = d.area else { return Ok(Some((*d, vec![]))) };
+                let img = image::load_from_memory(&get(&name)?).map_err(|e| e.to_string())?;
+                let fits = |v: u32, a: i32, b: i32| a.abs() < 1 << 28 && b.abs() < 1 << 28 && v as i32 == b - a;
+                if !fits(img.width(), a[0], a[2]) || !fits(img.height(), a[1], a[3]) {
+                    return Err("描いた絵の大きさが合いません".into());
+                }
+                Ok(Some((*d, if gray { img.into_luma8().into_raw() } else { img.into_rgba8().into_raw() })))
+            };
+            if let Content::Paint { px } = &mut l.content {
+                match read(format!("paint/{id}.png"), false) {
+                    Ok(Some((d, v))) => *px = Arc::new(cells(d, &v)),
+                    Ok(None) => {}
+                    Err(e) => trouble = Some(e),
+                }
+            }
+            if let Some(m) = &mut l.mask {
+                match read(format!("mask/{id}.png"), true) {
+                    Ok(Some((d, v))) => m.hide = Arc::new(cells(d, &v)),
+                    Ok(None) => {}
+                    Err(e) => trouble = Some(e),
+                }
+            }
+        });
+    }
+    if let Some(e) = trouble {
+        return Err(broken(e));
     }
     // 元の絵が動いていたら、作品ファイルから見た道筋で探す
     let dir = path.parent().unwrap_or(Path::new(""));

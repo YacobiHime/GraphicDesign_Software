@@ -28,7 +28,7 @@ fn main() {
     let mut text = |s: &str, font: &str, style: usize, x: f64, y: f64, vertical: bool| {
         let id = d.new_id();
         let fill = STYLES[style].fill.unwrap_or(Fill::Solid(Color::WHITE));
-        let t = Text { text: s.into(), font: font.into(), weight: 700, size: 300.0, fill, align: Align::Start, vertical, line_height: 1.15, spacing: 0.0 };
+        let t = Text { text: s.into(), font: font.into(), weight: 700, size: 300.0, fill, align: Align::Start, vertical, line_height: 1.15, spacing: 0.0, ruby: vec![] };
         let mut l = Layer::new(id, Content::Text(t));
         (l.xf, l.effects) = (Xf::at(x, y), (STYLES[style].effects)(300.0 / 80.0));
         d.screens[0].layers.push(l);
@@ -59,6 +59,37 @@ fn main() {
         use rayon::prelude::*;
         tiles.par_iter().for_each(|&(x, y)| drop(s.tile(2, x, y)));
         println!("{name}を動かして、画面分{}枚を描き直す {:?}", tiles.len(), t.elapsed());
+    }
+    // 描いた絵を足して、ブラシで描く速さを測る
+    let id = d.new_id();
+    d.screens[0].layers.push(Layer::new(id, Content::Paint { px: Arc::default() }));
+    let mut before = r.scenes(&d).remove(0);
+    before.tile(2, 0, 0);
+    let mut trace = brush::Trace::new(kurbo::Affine::IDENTITY, 0.0, 0.3, [0, 0, 4000, 4000]);
+    let blank = Arc::new(Cells::<4>::new(0));
+    let (mut now, mut worst, t) = ((*blank).clone(), 0.0f64, Instant::now());
+    for i in 0..120 {
+        let t = Instant::now();
+        let a = i as f64 * 0.11;
+        trace.push(brush::Tip { at: kurbo::Point::new(2000.0 + a.cos() * a * 110.0, 2000.0 + a.sin() * a * 110.0), size: 40.0, flow: 1.0 });
+        trace.apply(&blank, &mut now, brush::paint(Color::WHITE, 1.0));
+        d.layer_mut(id).unwrap().content = Content::Paint { px: Arc::new(now.clone()) };
+        let s = r.scenes(&d).remove(0);
+        if let Some(c) = s.changed(&before) {
+            use rayon::prelude::*;
+            let tiles: Vec<(u32, u32)> = gd_core::cells_in(c.map(|v| v / 8)).map(|(y, x)| (x as u32, y as u32)).collect();
+            tiles.par_iter().for_each(|&(x, y)| drop(s.tile(2, x / 2, y / 2)));
+        }
+        before = s;
+        worst = worst.max(t.elapsed().as_secs_f64());
+    }
+    println!("ブラシの1コマ 平均{:?} 最も遅い時{:.1}ms", t.elapsed() / 120, worst * 1000.0);
+    for (name, blur) in [("弱い", 8.0), ("強い", 200.0)] {
+        let t = Instant::now();
+        let id = d.screens[0].layers[0].id;
+        d.layer_mut(id).unwrap().effects.blur = blur;
+        r.scenes(&d);
+        println!("4000x4000の絵の{name}ぼかし {:?}", t.elapsed());
     }
     let img = image::RgbaImage::from_raw(4000, 4000, px).unwrap();
     image::imageops::resize(&img, 1400, 1400, image::imageops::Triangle).save(format!("{out}/speed.png")).unwrap();

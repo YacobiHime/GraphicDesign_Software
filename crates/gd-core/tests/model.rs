@@ -2,7 +2,7 @@ use gd_core::*;
 
 fn shape(d: &mut Document) -> Id {
     let id = d.new_id();
-    let s = Shape { kind: ShapeKind::Rect, w: 10.0, h: 10.0, radius: 0.0, fill: Fill::Solid(Color::WHITE) };
+    let s = Shape { kind: ShapeKind::Rect, w: 10.0, h: 10.0, radius: 0.0, fill: Fill::Solid(Color::WHITE), ..Default::default() };
     d.screens[0].layers.push(Layer::new(id, Content::Shape(s)));
     id
 }
@@ -90,7 +90,7 @@ fn turning_a_folder_moves_everything_around_its_center() {
     let mut d = Document::new("画面", 100, 100, None);
     let mut add = |x: f64| {
         let id = d.new_id();
-        let mut l = Layer::new(id, Content::Shape(Shape { kind: ShapeKind::Rect, w: 10.0, h: 10.0, radius: 2.0, fill: Fill::None }));
+        let mut l = Layer::new(id, Content::Shape(Shape { kind: ShapeKind::Rect, w: 10.0, h: 10.0, radius: 2.0, fill: Fill::None, ..Default::default() }));
         l.xf = Xf::at(x, 0.0);
         l.effects.strokes.push(Stroke { color: Color::WHITE, width: 3.0, corner: Corner::Round });
         d.screens[0].layers.push(l);
@@ -200,4 +200,116 @@ fn old_files_without_parts_still_load() {
     strip(&mut v);
     assert!(!v.to_string().contains("part"));
     assert_eq!(serde_json::from_value::<Document>(v).unwrap(), d);
+}
+
+fn text(s: &str) -> Text {
+    Text { text: s.into(), font: "".into(), weight: 400, size: 40.0, fill: Fill::None, align: Align::Start, vertical: false, line_height: 1.0, spacing: 0.0, ruby: vec![] }
+}
+
+#[test]
+fn ruby_follows_its_letters() {
+    let mut t = text("今夜は月夜です");
+    let range = |t: &Text, s: &str| t.text.find(s).map(|i| (i, i + s.len())).unwrap();
+    let (a, b) = range(&t, "月夜");
+    t.set_ruby(a, b, "つきよ");
+    let (a, b) = range(&t, "今夜");
+    t.set_ruby(a, b, "こんや");
+    assert_eq!(t.ruby.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), ["こんや", "つきよ"]);
+    let write = |t: &mut Text, s: &str| {
+        let old = std::mem::replace(&mut t.text, s.into());
+        t.follow(&old);
+        t.ruby.iter().map(|r| (t.text[r.start..r.end].to_owned(), r.text.clone())).collect::<Vec<_>>()
+    };
+    let (kon, tsuki) = (("今夜".to_owned(), "こんや".to_owned()), ("月夜".to_owned(), "つきよ".to_owned()));
+    assert_eq!(write(&mut t, "今夜はきれいな月夜です"), [kon.clone(), tsuki.clone()]);
+    assert_eq!(write(&mut t, "ああ今夜はきれいな月夜です"), [kon.clone(), tsuki.clone()]);
+    assert_eq!(write(&mut t, "ああ今夜は\n月夜です"), [kon.clone(), tsuki.clone()]);
+    // 漢字のすぐ後ろに足した文字には、ルビは広がらない
+    assert_eq!(write(&mut t, "ああ今夜は\n月夜空です"), [kon, tsuki.clone()]);
+    // 消した文字のルビは、一緒になくなる
+    assert_eq!(write(&mut t, "ああ\n月夜空です"), [tsuki]);
+    assert_eq!(write(&mut t, "ああ\n夜空です"), [("夜".to_owned(), "つきよ".to_owned())]);
+    assert_eq!(write(&mut t, ""), []);
+    assert_eq!(text("月夜の魔法使い、時々").kanji().iter().map(|r| r.len() / 3).collect::<Vec<_>>(), [2, 3, 2]);
+}
+
+#[test]
+fn pen_lines_stretch_with_their_box() {
+    let mut s = Shape { fill: Fill::Solid(Color::WHITE), line: Some(4.0), ..Default::default() };
+    let nodes = [Node { after: [0.0, -50.0], ..Node::corner((10.0, 100.0).into()) }, Node { before: [0.0, -50.0], ..Node::corner((110.0, 100.0).into()) }];
+    let at = s.set_nodes(&nodes, false);
+    // 曲線のふくらみまで箱に入る
+    assert_eq!((at.x, s.w), (10.0, 100.0));
+    assert!((s.h - 37.5).abs() < 0.01 && (at.y - 62.5).abs() < 0.01, "{at:?} {}", s.h);
+    let back = s.nodes();
+    assert!((back[1].at[0] - 100.0).abs() < 1e-9 && (back[0].after[1] + 50.0).abs() < 1e-9);
+    s.w = 200.0;
+    assert!((s.path().bounding_box().width() - 200.0).abs() < 1e-6);
+    // 真横の線でも壊れない
+    s.set_nodes(&[Node::corner((0.0, 5.0).into()), Node::corner((80.0, 5.0).into())], false);
+    assert_eq!((s.w, s.h), (80.0, 1.0));
+    assert!((s.outline().bounding_box().height() - 4.0).abs() < 0.1);
+    use gd_core::kurbo::Shape as _;
+    let json = serde_json::to_string(&s).unwrap();
+    assert_eq!(serde_json::from_str::<Shape>(&json).unwrap(), s);
+}
+
+#[test]
+fn masks_go_with_their_layer() {
+    let mut d = Document::new("", 500, 500, None);
+    let near = |a: kurbo::Point, b: (f64, f64)| assert!((a.x - b.0).abs() < 1e-6 && (a.y - b.1).abs() < 1e-6, "{a:?} {b:?}");
+    let id = d.new_id();
+    let mut l = Layer::new(id, Content::Text(text("あ")));
+    l.xf = Xf::at(100.0, 50.0);
+    l.mask = Some(l.new_mask());
+    near(l.mask_affine().unwrap() * kurbo::Point::new(40.0, 0.0), (140.0, 50.0));
+    // 文字を大きくすると、消した所も一緒に大きくなる
+    let Content::Text(t) = &mut l.content else { unreachable!() };
+    t.size *= 2.0;
+    near(l.mask_affine().unwrap() * kurbo::Point::new(40.0, 0.0), (180.0, 50.0));
+    l.transform((100.0, 50.0).into(), 0.5, 90.0);
+    near(l.mask_affine().unwrap() * kurbo::Point::new(40.0, 0.0), (100.0, 90.0));
+    d.screens[0].layers.push(l);
+    // フォルダは自分の位置を持たないので、マスクの側が動く
+    let f = d.group(&[id]).unwrap();
+    let l = d.layer_mut(f).unwrap();
+    l.mask = Some(l.new_mask());
+    l.translate((10.0, 20.0).into());
+    near(l.mask_affine().unwrap() * kurbo::Point::new(1.0, 1.0), (11.0, 21.0));
+    l.transform((10.0, 20.0).into(), 3.0, 0.0);
+    near(l.mask_affine().unwrap() * kurbo::Point::new(1.0, 1.0), (13.0, 23.0));
+}
+
+#[test]
+fn curves_do_not_overshoot() {
+    let straight = curve_steps(&[], 256);
+    assert!((straight[128] - 128.0 / 255.0).abs() < 1e-6);
+    let c = curve_steps(&[[0.0, 0.0], [0.25, 0.1], [0.3, 0.9], [1.0, 1.0]], 256);
+    assert!(c.windows(2).all(|w| w[0] <= w[1]), "明るい所が暗くなってはいけない");
+    assert!((c[0], c[255]) == (0.0, 1.0));
+    // 点をちょうど通る
+    let c = curve_steps(&[[0.0, 0.2], [0.5, 0.7], [1.0, 0.8]], 257);
+    assert!((c[128] - 0.7).abs() < 1e-6 && (c[0] - 0.2).abs() < 1e-6);
+}
+
+#[test]
+fn drawing_shares_what_did_not_change() {
+    let mut d = Document::new("", 2000, 2000, None);
+    let id = d.new_id();
+    let full = Cells::<4>::from_flat(0, 0, 0, 1280, 1280, &[1, 2, 3, 255].repeat(1280 * 1280));
+    d.screens[0].layers.push(Layer::new(id, Content::Paint { px: std::sync::Arc::new(full) }));
+    let mut h = History::new();
+    let before = d.clone();
+    h.record(&d, "描く", None);
+    if let Content::Paint { px } = &mut d.layer_mut(id).unwrap().content {
+        std::sync::Arc::make_mut(px).edit([0, 0, 10, 10], |_, _, r| r.fill(9));
+    }
+    assert_ne!(d, before);
+    // 1筆で増えるのは、触ったます1つ分だけ
+    assert_eq!(d.bytes_apart(&before), 128 * 128 * 4);
+    let after = d.clone();
+    h.undo(&mut d);
+    assert_eq!(d, before);
+    h.redo(&mut d);
+    assert_eq!(d, after);
 }

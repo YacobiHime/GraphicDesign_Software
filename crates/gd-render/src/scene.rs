@@ -2,13 +2,14 @@
 
 use std::sync::Arc;
 
-use gd_core::{Adjust, BlendMode, Color, Id, Layer, Part};
+use gd_core::{BlendMode, Color, Curves, Id, Layer, Part, union};
 use rayon::prelude::*;
 
 use crate::{
     blend::{self, Mix},
-    leaf::Tone,
+    leaf::{Tone, Veil},
     raster::Raster,
+    warp::meet,
 };
 
 /// 画面表示で一度に合成する四角の大きさ
@@ -29,10 +30,32 @@ pub(crate) struct Node {
     blend: BlendMode,
     ps_alpha: bool,
     clip: bool,
-    /// 部品の状態による、まとまり全体の色合い
-    tone: Option<Tone>,
+    /// 色合いの調整と、部品の状態による色合い
+    tones: Vec<Tone>,
+    veil: Option<Veil>,
+    /// マスクで隠す割合。隠した所を薄く見せる時は、1より小さい
+    hide: f32,
     body: Body,
+    /// 縁取りなどのために、まとまりを1枚の絵にした物
+    baked: Option<Baked>,
     bounds: Option<[i32; 4]>,
+}
+
+#[derive(Clone)]
+pub(crate) struct Baked {
+    pub raster: Arc<Raster>,
+    pub at: [i32; 2],
+}
+
+/// 1行分の、読むための置き場
+struct Line {
+    px: Vec<[f32; 4]>,
+    hide: Vec<f32>,
+}
+impl Line {
+    fn new(w: usize) -> Self {
+        Line { px: vec![[0.0; 4]; w], hide: vec![0.0; w] }
+    }
 }
 
 /// 1枚の画面を、いつでも重ねられる状態にしたもの。画素は共有しているので、写しは軽い。
@@ -44,33 +67,65 @@ pub struct Scene {
     pub(crate) nodes: Vec<Node>,
 }
 
-fn union(a: Option<[i32; 4]>, b: Option<[i32; 4]>) -> Option<[i32; 4]> {
+fn placed(r: &Raster, x: i32, y: i32) -> Option<[i32; 4]> {
+    let a = r.area();
+    (r.width() > 0).then(|| [a[0] + x, a[1] + y, a[2] + x, a[3] + y])
+}
+
+/// 前の状態との違い
+enum Change {
+    None,
+    /// この範囲だけ
+    Part(Option<[i32; 4]>),
+    All,
+}
+
+/// `b`を`d`だけずらすと`a`になるか。
+pub(crate) fn veil_moved(a: &Option<Veil>, b: &Option<Veil>, d: &mut Option<[i32; 2]>) -> bool {
     match (a, b) {
-        (Some(a), Some(b)) => Some([a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]),
-        (a, b) => a.or(b),
+        (Some(a), Some(b)) => {
+            let v = [a.x - b.x, a.y - b.y];
+            let whole = v.map(|v| v.round() as i32);
+            Arc::ptr_eq(&a.px, &b.px) && v == whole.map(|v| v as f32) && *d.get_or_insert(whole) == whole
+        }
+        (None, None) => true,
+        _ => false,
     }
 }
 
 impl Node {
-    pub fn new(l: &Layer, body: Body) -> Self {
-        let bounds = match &body {
-            Body::Leaf { raster, x, y } if raster.width() > 0 => Some([*x, *y, x + raster.width() as i32, y + raster.height() as i32]),
-            Body::Leaf { .. } => None,
-            Body::Group(c) => c.iter().fold(None, |b, n| union(b, n.bounds)),
+    pub fn new(l: &Layer, body: Body, veil: Option<Veil>, baked: Option<Baked>, ghost: Option<Id>) -> Self {
+        let ghost = ghost == Some(l.id) && veil.is_some();
+        let bounds = match (&body, &baked) {
+            (_, Some(b)) => placed(&b.raster, b.at[0], b.at[1]),
+            (Body::Leaf { raster, x, y }, _) => placed(raster, *x, *y),
+            (Body::Group(c), _) => c.iter().fold(None, |b, n| union(b, n.bounds)),
+        };
+        let window = veil.as_ref().filter(|_| !ghost).and_then(Veil::window);
+        let bounds = match (bounds, window) {
+            (Some(b), Some(w)) => Some(meet(b, w)).filter(|b| b[0] < b[2] && b[1] < b[3]),
+            (b, _) => b,
         };
         let look = l.part().and_then(Part::shown);
         let opacity = l.opacity * look.map_or(1.0, |k| k.opacity);
+        // 縁取りなどがあれば、色合いは絵を作る時に済んでいる
+        let own = if l.effects.has_edge() { None } else { Tone::of(&l.effects.adjust, &l.effects.curves) };
+        let tones: Vec<Tone> = own.into_iter().chain(look.and_then(|k| Tone::of(&k.adjust, &Curves::default()))).collect();
+        // 部品と、まとめて加工したフォルダは、中だけで重ねてから置く
+        let alone = l.part().is_some() || !tones.is_empty() || baked.is_some();
         Node {
             id: l.id,
             visible: l.visible && opacity > 0.0,
             opacity: opacity as f32,
             fill: l.fill as f32,
-            // 部品は、素材にした時と同じ見た目になるよう、中だけで重ねてから置く
-            blend: if l.blend == BlendMode::PassThrough && l.part().is_some() { BlendMode::Normal } else { l.blend },
+            blend: if l.blend == BlendMode::PassThrough && alone { BlendMode::Normal } else { l.blend },
             ps_alpha: l.ps_alpha,
             clip: l.clip,
-            tone: look.filter(|k| k.adjust != Adjust::default()).map(|k| Tone::new(&k.adjust)),
+            tones,
+            veil,
+            hide: if ghost { 0.65 } else { 1.0 },
             body,
+            baked,
             bounds,
         }
     }
@@ -78,16 +133,67 @@ impl Node {
     fn mix(&self, atop: bool) -> Mix {
         Mix { mode: self.blend, opacity: self.opacity, fill: self.fill, ps_alpha: self.ps_alpha, atop }
     }
-    /// 同じ見た目になるか（中身の木は別に比べる）
-    fn same(&self, o: &Node) -> bool {
-        let body = match (&self.body, &o.body) {
-            (Body::Leaf { raster: a, x, y }, Body::Leaf { raster: b, x: bx, y: by }) => Arc::ptr_eq(a, b) && x == bx && y == by,
-            (Body::Group(a), Body::Group(b)) => a.len() == b.len(),
+    fn raster(&self) -> Option<(&Arc<Raster>, i32, i32)> {
+        match (&self.baked, &self.body) {
+            (Some(b), _) => Some((&b.raster, b.at[0], b.at[1])),
+            (_, Body::Leaf { raster, x, y }) => Some((raster, *x, *y)),
+            _ => None,
+        }
+    }
+    /// 前の状態`o`との違い（中身の木は別に比べる）
+    fn change(&self, o: &Node) -> Change {
+        let look = self.id == o.id
+            && self.hide == o.hide
+            && self.tones == o.tones
+            && (self.visible, self.opacity, self.fill, self.blend, self.ps_alpha, self.clip) == (o.visible, o.opacity, o.fill, o.blend, o.ps_alpha, o.clip);
+        let (mut same, mut area) = (true, None);
+        let px = match (self.raster(), o.raster()) {
+            (None, None) => matches!((&self.body, &o.body), (Body::Group(a), Body::Group(b)) if a.len() == b.len()),
+            (Some((a, x, y)), Some((b, bx, by))) if (x, y) == (bx, by) => {
+                Arc::ptr_eq(a, b)
+                    || a.diff(b).is_some_and(|d| {
+                        same = false;
+                        area = d.map(|d| [d[0] + x, d[1] + y, d[2] + x, d[3] + y]);
+                        true
+                    })
+            }
             _ => false,
         };
-        body && self.id == o.id
-            && self.tone == o.tone
-            && (self.visible, self.opacity, self.fill, self.blend, self.ps_alpha, self.clip) == (o.visible, o.opacity, o.fill, o.blend, o.ps_alpha, o.clip)
+        let veil = match (&self.veil, &o.veil) {
+            (None, None) => true,
+            (Some(a), Some(b)) if (a.x, a.y) == (b.x, b.y) && a.px.full().base() == b.px.full().base() => {
+                if !Arc::ptr_eq(&a.px, &b.px) {
+                    same = false;
+                    let d = a.px.full().diff(b.px.full()).map(|d| d.map(|v| v as f32));
+                    area = union(area, d.map(|d| [(d[0] + a.x).floor() as i32, (d[1] + a.y).floor() as i32, (d[2] + a.x).ceil() as i32, (d[3] + a.y).ceil() as i32]));
+                }
+                true
+            }
+            _ => false,
+        };
+        match (look && px && veil, same) {
+            (true, true) => Change::None,
+            (true, false) => Change::Part(area),
+            _ => Change::All,
+        }
+    }
+    /// `o`を`d`だけずらすと同じになるか。`d`がまだ決まっていなければ、ここで決める。
+    pub(crate) fn same_moved(&self, o: &Node, d: &mut Option<[i32; 2]>) -> bool {
+        let px = match (self.raster(), o.raster()) {
+            (Some((a, x, y)), Some((b, bx, by))) => Arc::ptr_eq(a, b) && *d.get_or_insert([x - bx, y - by]) == [x - bx, y - by],
+            (None, None) => true,
+            _ => false,
+        };
+        let veil = veil_moved(&self.veil, &o.veil, d);
+        let look =
+            self.tones == o.tones && (self.visible, self.opacity, self.fill, self.blend, self.ps_alpha, self.clip) == (o.visible, o.opacity, o.fill, o.blend, o.ps_alpha, o.clip);
+        look && px
+            && veil
+            && match (&self.body, &o.body) {
+                (Body::Group(a), Body::Group(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.same_moved(b, d)),
+                (Body::Leaf { .. }, Body::Leaf { .. }) => true,
+                _ => false,
+            }
     }
 }
 
@@ -118,6 +224,28 @@ fn read(raster: &Raster, x: i32, y: i32, a: Area, row: usize, out: &mut [[f32; 4
     raster.row(a.level, a.x as f32 - x as f32 / k, (a.y + row as i32) as f32 - y as f32 / k, out);
 }
 
+impl Veil {
+    /// `row`行目の、隠す濃さ
+    fn read(&self, a: Area, row: usize, out: &mut [f32]) {
+        let k = (1u32 << a.level) as f32;
+        self.px.row(a.level, a.x as f32 - self.x / k, (a.y + row as i32) as f32 - self.y / k, out);
+    }
+}
+
+/// 読んだ1行に、色合いとマスクを掛ける。
+fn finish(n: &Node, a: Area, row: usize, px: &mut [[f32; 4]], hide: &mut [f32]) {
+    if let Some(v) = &n.veil {
+        v.read(a, row, hide);
+        px.iter_mut().zip(hide.iter()).for_each(|(p, h)| p[3] *= 1.0 - h * n.hide);
+    }
+    for t in &n.tones {
+        px.iter_mut().filter(|p| p[3] > 0.0).for_each(|p| {
+            let c = t.apply([p[0], p[1], p[2]]);
+            p[..3].copy_from_slice(&c);
+        });
+    }
+}
+
 fn unmultiply(buf: &mut [[f32; 4]]) {
     for p in buf {
         if p[3] > 0.0 {
@@ -129,24 +257,23 @@ fn unmultiply(buf: &mut [[f32; 4]]) {
 /// ノードの中身だけを、不透明度と合成モードを掛けずに取り出す（アルファを掛けていない色）。
 fn alone(n: &Node, a: Area) -> Buf {
     let mut out = vec![[0.0; 4]; a.w * a.h];
-    match &n.body {
-        Body::Leaf { raster, x, y } => out.chunks_exact_mut(a.w).enumerate().for_each(|(r, o)| read(raster, *x, *y, a, r, o)),
-        Body::Group(c) => {
-            paint(c, a, &mut out);
-            unmultiply(&mut out);
-        }
+    let raster = n.raster();
+    if let (None, Body::Group(c)) = (raster, &n.body) {
+        paint(c, a, &mut out);
+        unmultiply(&mut out);
     }
-    if let Some(t) = &n.tone {
-        out.iter_mut().filter(|p| p[3] > 0.0).for_each(|p| {
-            let c = t.apply([p[0], p[1], p[2]]);
-            p[..3].copy_from_slice(&c);
-        });
+    let mut hide = vec![0.0; a.w];
+    for (r, o) in out.chunks_exact_mut(a.w).enumerate() {
+        if let Some((raster, x, y)) = raster {
+            read(raster, x, y, a, r, o);
+        }
+        finish(n, a, r, o, &mut hide);
     }
     out
 }
 
 fn paint(nodes: &[Node], a: Area, dst: &mut Buf) {
-    let mut line = vec![[0.0; 4]; a.w];
+    let mut line = Line::new(a.w);
     let mut i = 0;
     while i < nodes.len() {
         let n = &nodes[i];
@@ -158,25 +285,32 @@ fn paint(nodes: &[Node], a: Area, dst: &mut Buf) {
         }
         let clips: Vec<&Node> = clips.iter().filter(|c| c.visible && a.touches(c.bounds)).collect();
         if clips.is_empty() {
-            match &n.body {
-                Body::Leaf { raster, x, y } => {
+            match (n.raster(), &n.body) {
+                (Some((raster, x, y)), _) => {
                     for (r, d) in dst.chunks_exact_mut(a.w).enumerate() {
-                        read(raster, *x, *y, a, r, &mut line);
-                        blend::row(n.mix(false), d, &line);
+                        read(raster, x, y, a, r, &mut line.px);
+                        finish(n, a, r, &mut line.px, &mut line.hide);
+                        blend::row(n.mix(false), d, &line.px);
                     }
                 }
-                Body::Group(c) if n.blend == BlendMode::PassThrough => {
-                    if n.opacity >= 1.0 {
+                (_, Body::Group(c)) if n.blend == BlendMode::PassThrough => {
+                    if n.opacity >= 1.0 && n.veil.is_none() {
                         paint(c, a, dst);
                     } else {
                         let before = dst.clone();
                         paint(c, a, dst);
-                        for (d, b) in dst.iter_mut().zip(&before) {
-                            (0..4).for_each(|i| d[i] = b[i] + (d[i] - b[i]) * n.opacity);
+                        for (r, (d, b)) in dst.chunks_exact_mut(a.w).zip(before.chunks_exact(a.w)).enumerate() {
+                            match &n.veil {
+                                Some(v) => v.read(a, r, &mut line.hide),
+                                None => line.hide.fill(0.0),
+                            }
+                            for ((d, b), h) in d.iter_mut().zip(b).zip(&line.hide) {
+                                (0..4).for_each(|i| d[i] = b[i] + (d[i] - b[i]) * n.opacity * (1.0 - h * n.hide));
+                            }
                         }
                     }
                 }
-                Body::Group(_) => blend::row(n.mix(false), dst, &alone(n, a)),
+                _ => blend::row(n.mix(false), dst, &alone(n, a)),
             }
             continue;
         }
@@ -216,9 +350,13 @@ impl Scene {
     pub fn ready(&self, level: u32) {
         fn walk(nodes: &[Node], level: u32) {
             for n in nodes.iter().filter(|n| n.visible) {
-                match &n.body {
-                    Body::Group(c) => walk(c, level),
-                    Body::Leaf { raster, .. } => raster.ready(level),
+                if let Some(v) = &n.veil {
+                    v.px.ready(level);
+                }
+                match (n.raster(), &n.body) {
+                    (Some((r, ..)), _) => r.ready(level),
+                    (_, Body::Group(c)) => walk(c, level),
+                    _ => {}
                 }
             }
         }
@@ -314,15 +452,21 @@ impl Scene {
         let (mut a, mut b) = (vec![], vec![]);
         flat(&old.nodes, &mut a);
         flat(&self.nodes, &mut b);
-        let head = a.iter().zip(&b).take_while(|(a, b)| a.same(b)).count();
-        let tail = a[head..].iter().rev().zip(b[head..].iter().rev()).take_while(|(a, b)| a.same(b)).count();
+        let same = |(a, b): &(&&Node, &&Node)| matches!(b.change(a), Change::None);
+        let head = a.iter().zip(&b).take_while(same).count();
+        let tail = a[head..].iter().rev().zip(b[head..].iter().rev()).take_while(same).count();
         let (a, b) = (&a[head..a.len() - tail], &b[head..b.len() - tail]);
         if a.is_empty() && b.is_empty() {
             return None;
         }
         // 数が同じなら、変わった物だけを見る。離れた2つを動かした時に範囲が広がらない
         let bounds = if a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.id == b.id) {
-            a.iter().zip(b).filter(|(a, b)| !a.same(b)).fold(None, |r, (a, b)| union(r, union(a.bounds, b.bounds)))
+            a.iter().zip(b).fold(None, |r, (a, b)| match b.change(a) {
+                Change::None => r,
+                // ブラシで描いた時は、描いた所だけ
+                Change::Part(p) => union(r, p),
+                Change::All => union(r, union(a.bounds, b.bounds)),
+            })
         } else {
             a.iter().chain(b).fold(None, |r, n| union(r, n.bounds))
         };

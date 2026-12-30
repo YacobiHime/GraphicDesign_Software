@@ -75,6 +75,16 @@ pub struct TextInfo {
     pub vertical: bool,
     /// 画面での範囲 [左, 上, 幅, 高さ]
     pub rect: [f64; 4],
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ruby: Vec<RubyInfo>,
+}
+
+/// ふりがな。位置と長さは、本文の文字数で数える。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RubyInfo {
+    pub start: usize,
+    pub length: usize,
+    pub text: String,
 }
 
 impl LayoutFile {
@@ -160,6 +170,11 @@ pub(crate) fn describe(doc: &Document, name: &str, list: &[(&Item, Cut)]) -> Lay
                         .into(),
                         vertical: t.vertical,
                         rect: [b.x0, b.y0, b.width(), b.height()].map(round),
+                        ruby: (t.ruby.iter())
+                            .filter_map(|r| {
+                                Some(RubyInfo { start: t.text.get(..r.start)?.chars().count(), length: t.text.get(r.start..r.end)?.chars().count(), text: r.text.clone() })
+                            })
+                            .collect(),
                     })
                 })
                 .collect();

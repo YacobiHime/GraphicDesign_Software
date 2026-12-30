@@ -8,7 +8,7 @@ use std::{
 
 use eframe::egui::{Pos2, Vec2, pos2};
 use gd_core::{
-    kurbo::{Affine, Point, Rect},
+    kurbo::{Affine, BezPath, Point, Rect},
     *,
 };
 use gd_io::Format;
@@ -21,8 +21,12 @@ use crate::{textedit::TextEditing, tiles::Tiles};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tool {
     Select,
+    Region,
     Text,
     Shape,
+    Pen,
+    Brush,
+    Eraser,
     Fill,
     Drop,
     Screen,
@@ -42,9 +46,13 @@ pub struct ToolInfo {
 #[rustfmt::skip]
 pub const TOOLS: &[Option<ToolInfo>] = &[
     Some(ToolInfo { tool: Tool::Select, icon: "select", name: "選択", key: "V", help: "クリックで選び、ドラッグで動かす。角をドラッグすると大きさが変わる。", also: "sai2の「移動」、Photoshopの「移動ツール」" }),
+    Some(ToolInfo { tool: Tool::Region, icon: "region", name: "範囲選択", key: "M", help: "ドラッグで囲む。囲んだ部分だけを残したり、消したりできる。", also: "sai2の「選択範囲」「投げ縄」、Photoshopの「選択ツール」「切り抜き」" }),
     Some(ToolInfo { tool: Tool::Text, icon: "text", name: "文字", key: "T", help: "クリックした場所に文字を置く。置いた文字は後から何度でも書き換えられる。", also: "sai2の「文字」" }),
     Some(ToolInfo { tool: Tool::Shape, icon: "shape", name: "図形", key: "U", help: "ドラッグで四角や丸を描く。Shiftで正方形・正円。", also: "sai2の「図形」" }),
+    Some(ToolInfo { tool: Tool::Pen, icon: "pen", name: "ペン", key: "P", help: "クリックで点を置き、ドラッグで曲線にする。描いた後も、点を動かして直せる。", also: "sai2の「ペン入れレイヤー」、Illustrator・Photoshopの「ペンツール」" }),
     None,
+    Some(ToolInfo { tool: Tool::Brush, icon: "brush", name: "ブラシ", key: "B", help: "手で描く。描く場所がなければ、描画レイヤーが自動でできる。", also: "sai2の「ペン」「エアブラシ」（Nキーでも選べる）" }),
+    Some(ToolInfo { tool: Tool::Eraser, icon: "eraser", name: "消しゴム", key: "E", help: "絵や文字の一部を消す。隠すだけなので、後から元に戻せる。", also: "sai2の「消しゴム」、Photoshopの「レイヤーマスク」" }),
     Some(ToolInfo { tool: Tool::Fill, icon: "fill", name: "塗り", key: "G", help: "クリックした文字や図形を、今の色で塗る。", also: "sai2の「バケツ」" }),
     Some(ToolInfo { tool: Tool::Drop, icon: "drop", name: "スポイト", key: "I", help: "クリックした場所の色を取る。文字や図形の道具なら、右クリックでも取れる。", also: "sai2の「スポイト」" }),
     None,
@@ -181,6 +189,22 @@ impl View {
     }
 }
 
+/// 「範囲選択」で囲んだ所。
+#[derive(Clone)]
+pub struct Region {
+    /// 作業台の座標
+    pub path: BezPath,
+}
+
+/// ペンで描きかけの線。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Drawing {
+    /// 1つ目の点だけを置いた所。作業台の座標で持ち、まだレイヤーにはしない
+    First(Node),
+    /// 続きを描いているレイヤー
+    On(Id),
+}
+
 pub struct Tab {
     pub uid: u64,
     pub name: String,
@@ -197,8 +221,13 @@ pub struct Tab {
     pub target: Target,
     pub view: View,
     pub typing: Option<TextEditing>,
+    pub region: Option<Region>,
+    pub drawing: Option<Drawing>,
+    /// ペンの線で選んでいる点
+    pub node: Option<usize>,
     pub renderer: Renderer,
-    shown: Option<Document>,
+    /// 今見せている作品と、隠した所を薄く見せているレイヤー
+    shown: Option<(Document, Option<Id>)>,
     pub scenes: Vec<(Id, Scene)>,
     pub tiles: Tiles,
     /// 最後に自動で控えた内容
@@ -226,6 +255,9 @@ impl Tab {
             target: Target::Fill,
             view: View::default(),
             typing: None,
+            region: None,
+            drawing: None,
+            node: None,
             renderer: Renderer::new(fonts),
             shown: None,
             scenes: vec![],
@@ -308,6 +340,9 @@ impl Tab {
             self.go_inside(self.doc.part_around(id));
         }
         self.reveal = self.sel != ids;
+        if self.reveal {
+            self.node = None;
+        }
         self.sel = ids;
         self.target = match self.one() {
             Some(l) if l.fill_ref().is_none() || self.target.get(l).is_none() => {
@@ -419,33 +454,44 @@ impl Tab {
 
     /// 作業台の座標の点に見えている、一番上のレイヤー。
     pub fn hit(&mut self, p: Point) -> Option<Id> {
-        fn go(r: &mut Renderer, d: &Document, list: &[Layer], p: Point) -> Option<Id> {
+        // 細い線は、少し離れた所を押しても選べるようにする
+        let slack = 4.0 * self.view.ppp / self.view.zoom;
+        let touch = |r: &mut Renderer, d: &Document, l: &Layer, p: Point| {
+            let thin = matches!(&l.content, Content::Shape(s) if s.line.is_some());
+            r.hit(d, l, p)
+                || (thin
+                    && [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0), (0.7, 0.7), (-0.7, 0.7), (0.7, -0.7), (-0.7, -0.7)]
+                        .iter()
+                        .any(|&(x, y)| r.hit(d, l, p + kurbo::Vec2::new(x, y) * slack)))
+        };
+        type Touch<'a> = &'a dyn Fn(&mut Renderer, &Document, &Layer, Point) -> bool;
+        fn go(r: &mut Renderer, d: &Document, list: &[Layer], p: Point, touch: Touch) -> Option<Id> {
             for (i, l) in list.iter().enumerate().rev() {
-                if !l.visible || l.locked {
+                if !l.visible || l.locked || (l.is_folder() && r.hidden(l, p)) {
                     continue;
                 }
                 if l.is_folder() {
                     let [dx, dy] = gd_render::shift(l).map(f64::from);
-                    if let Some(id) = go(r, d, l.children(), p - gd_core::kurbo::Vec2::new(dx, dy)) {
+                    if let Some(id) = go(r, d, l.children(), p - kurbo::Vec2::new(dx, dy), touch) {
                         return Some(id);
                     }
                     continue;
                 }
                 // クリッピングした物は、下地から外れた所には見えていない
                 let base = l.clip.then(|| list[..i].iter().rev().find(|b| !b.clip)).flatten();
-                if r.hit(d, l, p) && base.is_none_or(|b| b.is_folder() || r.hit(d, b, p)) {
+                if touch(r, d, l, p) && base.is_none_or(|b| b.is_folder() || r.hit(d, b, p)) {
                     return Some(l.id);
                 }
             }
             None
         }
         let s = self.doc.screens.iter().rev().find(|s| s.rect().contains(p))?;
-        go(&mut self.renderer, &self.doc, &s.layers, p - s.origin())
+        go(&mut self.renderer, &self.doc, &s.layers, p - s.origin(), &touch)
     }
 
     /// 変わった所だけを描き直す準備をする。
     pub fn refresh(&mut self) {
-        if self.shown.as_ref() == Some(&self.doc) {
+        if self.shown.as_ref().is_some_and(|(d, g)| d == &self.doc && *g == self.renderer.ghost) {
             return;
         }
         let new: Vec<(Id, Scene)> = self.doc.screens.iter().map(|s| s.id).zip(self.renderer.scenes(&self.doc)).collect();
@@ -456,7 +502,7 @@ impl Tab {
             }
         }
         self.scenes = new;
-        self.shown = Some(self.doc.clone());
+        self.shown = Some((self.doc.clone(), self.renderer.ghost));
     }
     pub fn scene(&self, screen: Id) -> Option<&Scene> {
         self.scenes.iter().find(|(i, _)| *i == screen).map(|(_, s)| s)
@@ -473,13 +519,26 @@ impl Tab {
     /// 新しい物を入れる場所。選んでいる物のすぐ上。
     pub fn anchor(&self) -> Place {
         match self.sel.last().and_then(|&i| self.doc.place(i)) {
-            Some(p) if p.screen == self.screen => Place { index: p.index + 1, ..p },
+            Some(p) if p.screen == self.screen => self.above(p),
             _ => {
                 // 部品の中を編集している間は、その中に入れる
                 let parent = self.inside.filter(|&i| self.sel.is_empty() && self.doc.place(i).is_some_and(|p| p.screen == self.screen));
                 Place { screen: self.screen, parent, index: usize::MAX }
             }
         }
+    }
+    /// すぐ上の場所。クリッピングした物があれば、間に割り込まないよう、その上にする。
+    pub fn above(&self, p: Place) -> Place {
+        let list = match p.parent {
+            Some(i) => self.doc.layer(i).map(Layer::children),
+            None => self.doc.screen(p.screen).map(|s| &s.layers[..]),
+        };
+        let clipped = list.unwrap_or_default().iter().skip(p.index + 1).take_while(|l| l.clip).count();
+        Place { index: p.index + 1 + clipped, ..p }
+    }
+    /// 作業台の座標での、レイヤーのある画面の原点。
+    pub fn origin(&self, id: Id) -> kurbo::Vec2 {
+        self.doc.place(id).and_then(|p| self.doc.screen(p.screen)).map_or(kurbo::Vec2::ZERO, Screen::origin)
     }
     /// 新しいレイヤーを足して選ぶ。
     pub fn add(&mut self, label: &str, content: Content, set: impl FnOnce(&mut Layer)) -> Id {
@@ -538,6 +597,45 @@ impl Hsv {
     }
 }
 
+/// ブラシ・消しゴムの設定。
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BrushSet {
+    /// 作品の画素で数えた直径
+    pub size: f64,
+    /// 以下は0〜100
+    pub opacity: f64,
+    /// 縁のぼかし
+    pub soft: f64,
+    /// 手ブレを抑える強さ
+    pub steady: f64,
+    /// 筆圧で太さ・濃さを変える
+    pub by_size: bool,
+    pub by_flow: bool,
+}
+impl Default for BrushSet {
+    fn default() -> Self {
+        BrushSet { size: 14.0, opacity: 100.0, soft: 0.0, steady: 30.0, by_size: true, by_flow: false }
+    }
+}
+impl BrushSet {
+    /// 1段だけ大きさを変える。細い時は細かく、太い時は大きく動かす。
+    pub fn step(&mut self, up: bool) {
+        let s = self.size.round();
+        let unit = |s: f64| {
+            if s < 10.0 {
+                1.0
+            } else if s < 40.0 {
+                3.0
+            } else {
+                10.0
+            }
+        };
+        self.size = if up { s + unit(s) } else { s - unit(s - 0.5) }.clamp(1.0, BRUSH_MAX);
+    }
+}
+pub const BRUSH_MAX: f64 = 300.0;
+
 /// 次に開いた時も覚えておく設定。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -557,6 +655,19 @@ pub struct Settings {
     /// 作品ごとの、素材の書き出し先
     pub game_dirs: Vec<(PathBuf, PathBuf)>,
     pub backup_minutes: u32,
+    pub brush: BrushSet,
+    pub air: BrushSet,
+    pub eraser: BrushSet,
+    /// ブラシで「ふんわり」を選んでいるか
+    pub use_air: bool,
+    /// 範囲選択の形（0:四角 1:丸 2:自由）と、縁のぼかし
+    pub region_shape: usize,
+    pub region_soft: f64,
+    /// ペンの線の太さ。塗る形を描く時は使わない
+    pub line_width: f64,
+    pub line_fill: bool,
+    /// 筆圧を、WinTabという古い方式で受け取る
+    pub wintab: bool,
     /// 窓を最大化して使っているか。次に開く時も同じにする
     pub maximized: bool,
 }
@@ -574,6 +685,15 @@ impl Default for Settings {
             game: Default::default(),
             game_dirs: vec![],
             backup_minutes: 3,
+            brush: BrushSet::default(),
+            air: BrushSet { size: 80.0, opacity: 60.0, soft: 100.0, steady: 0.0, by_size: false, by_flow: true },
+            eraser: BrushSet { size: 40.0, steady: 0.0, ..Default::default() },
+            use_air: false,
+            region_shape: 0,
+            region_soft: 0.0,
+            line_width: 6.0,
+            line_fill: false,
+            wintab: false,
             maximized: true,
         }
     }

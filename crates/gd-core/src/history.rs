@@ -7,6 +7,8 @@ use crate::Document;
 struct Entry {
     label: String,
     doc: Document,
+    /// 1つ前の控えと共有していない画素の量
+    bytes: usize,
 }
 
 #[derive(Default)]
@@ -20,6 +22,8 @@ pub struct History {
 }
 
 const LIMIT: usize = 200;
+/// 控えの画素の上限。大きなブラシで塗り続けても、メモリーを使い切らないようにする
+const BYTES: usize = 1 << 30;
 
 impl History {
     pub fn new() -> Self {
@@ -36,8 +40,9 @@ impl History {
         }
         self.key = key.map(str::to_owned);
         self.redo.clear();
-        self.undo.push(Entry { label: label.to_owned(), doc: before.clone() });
-        if self.undo.len() > LIMIT {
+        let bytes = self.undo.last().map_or(0, |e| before.bytes_apart(&e.doc));
+        self.undo.push(Entry { label: label.to_owned(), doc: before.clone(), bytes });
+        while self.undo.len() > LIMIT || (self.undo.len() > 5 && self.undo[1..].iter().map(|e| e.bytes).sum::<usize>() > BYTES) {
             self.undo.remove(0);
             self.saved = self.saved.and_then(|s| s.checked_sub(1));
         }
@@ -51,14 +56,14 @@ impl History {
     pub fn undo(&mut self, doc: &mut Document) -> Option<String> {
         self.key = None;
         let e = self.undo.pop()?;
-        self.redo.push(Entry { label: e.label.clone(), doc: std::mem::replace(doc, e.doc) });
+        self.redo.push(Entry { label: e.label.clone(), bytes: e.bytes, doc: std::mem::replace(doc, e.doc) });
         Some(e.label)
     }
 
     pub fn redo(&mut self, doc: &mut Document) -> Option<String> {
         self.key = None;
         let e = self.redo.pop()?;
-        self.undo.push(Entry { label: e.label.clone(), doc: std::mem::replace(doc, e.doc) });
+        self.undo.push(Entry { label: e.label.clone(), bytes: e.bytes, doc: std::mem::replace(doc, e.doc) });
         Some(e.label)
     }
 

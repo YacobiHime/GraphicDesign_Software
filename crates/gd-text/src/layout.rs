@@ -16,12 +16,20 @@ use crate::fonts::{Fonts, Loaded};
 
 /// 仮想ボディの上端から並び線まで。書体ごとの差で行がずれないよう、固定にする
 const ASCENT: f64 = 0.88;
+/// 本文に対する、ルビの大きさ
+const RUBY: f64 = 0.5;
+/// ルビを付けた時に空ける、行の間隔（本文の大きさの何倍か）
+const RUBY_PITCH: f64 = 1.55;
+/// ルビが隣の文字の上へはみ出してよい幅
+const HANG: f64 = 0.25;
 
 pub struct Layout {
     pub outline: BezPath,
     /// 文字の箱（縁取りは含まない）
     pub bounds: Rect,
     pub lines: Vec<Line>,
+    /// 行の始まりから、次の行の始まりまで
+    pitch: f64,
     pub vertical: bool,
     /// 指定の書体がPCになく、別の書体で代えた
     pub substituted: bool,
@@ -66,7 +74,7 @@ fn upright(c: char) -> bool {
     matches!(c as u32, 0x1100..=0x11FF | 0x2010..=0x2027 | 0x2030..=0x205E | 0x2460..=0x24FF | 0x2500..=0x27BF | 0x2E80..)
 }
 
-fn itemize(fonts: &Fonts, t: &Text, line: &str, faces: &mut Vec<Loaded>, seen: &mut HashMap<char, usize>) -> Vec<Run> {
+fn itemize(fonts: &Fonts, weight: u16, vertical: bool, line: &str, faces: &mut Vec<Loaded>, seen: &mut HashMap<char, usize>) -> Vec<Run> {
     let mut runs: Vec<Run> = vec![];
     let mut push = |range: Range<usize>, font: usize, mode: Mode| match runs.last_mut() {
         Some(r) if r.font == font && r.mode == mode && mode != Mode::Combined => r.range.end = range.end,
@@ -82,7 +90,7 @@ fn itemize(fonts: &Fonts, t: &Text, line: &str, faces: &mut Vec<Loaded>, seen: &
             if c.is_whitespace() || faces[0].has(c) {
                 return 0;
             }
-            match fonts.substitute(c, t.weight) {
+            match fonts.substitute(c, weight) {
                 None => 0,
                 Some(l) => faces.iter().position(|f| f.key == l.key).unwrap_or_else(|| {
                     faces.push(l);
@@ -91,7 +99,7 @@ fn itemize(fonts: &Fonts, t: &Text, line: &str, faces: &mut Vec<Loaded>, seen: &
             }
         });
         let mut end = i + g.len();
-        let mode = if !t.vertical {
+        let mode = if !vertical {
             Mode::Horizontal
         } else if let Some(n) = combined(line, i) {
             end = i + n;
@@ -178,10 +186,121 @@ fn shape(face: &Face, text: &str, vertical: bool) -> Vec<Glyph> {
         .collect()
 }
 
+/// 切り離せない文字のまとまり。
+struct Unit {
+    range: Range<usize>,
+    /// 行に沿った位置は、まとまりの始まりから数える
+    path: BezPath,
+    /// 中にある文字の、終わりの境目
+    marks: Vec<usize>,
+    advance: f64,
+    /// ルビに合わせて、前と後ろに空ける幅
+    room: [f64; 2],
+}
+
+/// 文字をまとまりごとに組む。`across`は、横書きなら仮想ボディの上端、縦書きなら列の中心。
+fn units(faces: &[Option<Face>], runs: &[Run], line: &str, start: usize, size: f64, across: f64) -> Vec<Unit> {
+    let mut out = vec![];
+    for run in runs {
+        let Some(face) = &faces[run.font] else { continue };
+        let k = size / face.units_per_em() as f64;
+        let text = &line[run.range.clone()];
+        let glyphs = shape(face, text, run.mode == Mode::Upright);
+        let start = start + run.range.start;
+        // 書体の座標（上向き）を、行の始まりに置く変換
+        let flip = Affine::scale_non_uniform(k, -k);
+        let base = match run.mode {
+            Mode::Horizontal => Affine::translate((0.0, across + ASCENT * size)) * flip,
+            Mode::Upright => Affine::translate((across, 0.0)) * flip,
+            // 欧文の高さの中ほどを、列の中心に合わせて右へ倒す
+            Mode::Rotated => Affine::translate((across - 0.36 * size, 0.0)) * Affine::rotate(std::f64::consts::FRAC_PI_2) * flip,
+            Mode::Combined => {
+                let w: f64 = glyphs.iter().map(|g| g.advance * k).sum();
+                let fit = (size / w.max(1e-6)).min(1.0);
+                Affine::translate((across - w * fit / 2.0, ASCENT * size)) * Affine::scale_non_uniform(fit, 1.0) * flip
+            }
+        };
+        if run.mode == Mode::Combined {
+            // 縦中横は、まとめて1文字分
+            let (mut path, mut pen) = (BezPath::new(), 0.0);
+            for g in &glyphs {
+                face.outline_glyph(g.id, &mut Pen { path: &mut path, m: base * Affine::translate((pen, 0.0)) * Affine::translate(g.offset) });
+                pen += g.advance;
+            }
+            out.push(Unit { range: start..start + text.len(), path, marks: vec![start + text.len()], advance: size, room: [0.0; 2] });
+            continue;
+        }
+        for same in glyphs.chunk_by(|a, b| a.cluster == b.cluster) {
+            let cluster = same[0].cluster;
+            let end = glyphs.iter().map(|g| g.cluster).filter(|&c| c > cluster).min().unwrap_or(text.len());
+            let (mut path, mut pen) = (BezPath::new(), 0.0);
+            for g in same {
+                let at = if run.mode == Mode::Horizontal { (pen, 0.0) } else { (0.0, pen) };
+                face.outline_glyph(g.id, &mut Pen { path: &mut path, m: Affine::translate(at) * base * Affine::translate(g.offset) });
+                pen += g.advance * k;
+            }
+            let marks = text[cluster..end].grapheme_indices(true).map(|(j, g)| start + cluster + j + g.len()).collect();
+            out.push(Unit { range: start + cluster..start + end, path, marks, advance: pen, room: [0.0; 2] });
+        }
+    }
+    out
+}
+
+/// 行に付けるルビ。
+struct Above {
+    units: Vec<Unit>,
+    /// 付ける相手の、行の中での順番
+    over: Range<usize>,
+    /// 相手の始まりより前へはみ出す幅
+    hang: f64,
+}
+
+/// ルビと本文の長さを合わせる。短いルビは均等に割り付け、長いルビは隣へ少しはみ出させ、
+/// それでも足りなければ本文の方を広げる。
+fn fit(line: &str, start: usize, body: &mut [Unit], list: &mut [Above], gap: f64, size: f64) {
+    let taken: Vec<Range<usize>> = list.iter().map(|r| r.over.clone()).collect();
+    for r in list {
+        let over = r.over.clone();
+        let base = body[over.clone()].iter().map(|u| u.advance).sum::<f64>() + gap * (over.len() - 1) as f64;
+        let ruby: f64 = r.units.iter().map(|u| u.advance).sum();
+        // 端に1、間に2の割合で空ける
+        let spread = |list: &mut [Unit], extra: f64| {
+            let e = extra / (list.len() * 2) as f64;
+            list.iter_mut().for_each(|u| u.room = [e, e]);
+        };
+        if ruby <= base {
+            // 英数字は、間を空けずにまとめて中央へ置く
+            if r.units.iter().any(|u| u.range.len() == 1 || u.marks.len() > 1) {
+                let e = (base - ruby) / 2.0;
+                if let Some(u) = r.units.first_mut() {
+                    u.room[0] = e;
+                }
+            } else {
+                spread(&mut r.units, base - ruby);
+            }
+            continue;
+        }
+        // 隣が漢字か、別のルビが付いた文字なら、はみ出さない
+        let room = |i: Option<usize>| {
+            let Some(u) = i.and_then(|i| body.get(i).map(|u| (i, u))) else { return HANG * size };
+            let c = line[u.1.range.start - start..].chars().next().unwrap_or(' ');
+            if taken.iter().any(|t| t.contains(&u.0)) || matches!(c as u32, 0x3400..=0x9fff | 0xf900..=0xfaff | 0x20000..) { 0.0 } else { HANG * size }
+        };
+        let (a, b) = (room(over.start.checked_sub(1)), room(Some(over.end)));
+        let more = ruby - base;
+        let mut left = (more / 2.0).min(a);
+        let right = (more - left).min(b);
+        left = (more - right).min(a);
+        r.hang = left;
+        spread(&mut body[over], (more - left - right).max(0.0));
+    }
+}
+
 pub fn layout(fonts: &Fonts, t: &Text) -> Layout {
     let (primary, substituted) = fonts.primary(&t.font, t.weight);
-    let lh = t.size * t.line_height;
-    let mut out = Layout { outline: BezPath::new(), bounds: Rect::ZERO, lines: vec![], vertical: t.vertical, substituted };
+    let (lh, gap, small) = (t.size * t.line_height, t.spacing * t.size, t.size * RUBY);
+    let pitch = if t.ruby.is_empty() { lh } else { lh.max(t.size * RUBY_PITCH) };
+    let mut out = Layout { outline: BezPath::new(), bounds: Rect::ZERO, lines: vec![], pitch, vertical: t.vertical, substituted };
     let mut faces: Vec<Loaded> = primary.into_iter().collect();
     let mut seen = HashMap::new();
 
@@ -195,77 +314,58 @@ pub fn layout(fonts: &Fonts, t: &Text) -> Layout {
             (s, l)
         })
         .collect();
-    let runs: Vec<Vec<Run>> = sources.iter().map(|(_, l)| if faces.is_empty() { vec![] } else { itemize(fonts, t, l, &mut faces, &mut seen) }).collect();
+    let mut read = |line: &str| if faces.is_empty() { vec![] } else { itemize(fonts, t.weight, t.vertical, line, &mut faces, &mut seen) };
+    let runs: Vec<Vec<Run>> = sources.iter().map(|(_, l)| read(l)).collect();
+    let ruby_runs: Vec<Vec<Run>> = t.ruby.iter().map(|r| read(&r.text)).collect();
     let parsed: Vec<Option<Face>> = faces.iter().map(Loaded::face).collect();
+    let along = |v: f64| Affine::translate(if t.vertical { (0.0, v) } else { (v, 0.0) });
 
     for (n, ((start, line), runs)) in sources.iter().zip(runs).enumerate() {
         // 横書きは行の上端のy、縦書きは列の右端のx
-        let pos = if t.vertical { -(n as f64) * lh } else { n as f64 * lh };
+        let pos = if t.vertical { -(n as f64) * pitch } else { n as f64 * pitch };
+        let (body_at, ruby_at) =
+            if t.vertical { (pos - lh / 2.0, pos - lh / 2.0 + (t.size + small) / 2.0) } else { (pos + (lh - t.size) / 2.0, pos + (lh - t.size) / 2.0 - small) };
+        let mut body = units(&parsed, &runs, line, *start, t.size, body_at);
+        let mut above: Vec<Above> = (t.ruby.iter().zip(&ruby_runs))
+            .filter_map(|(r, runs)| {
+                let from = body.iter().position(|u| u.range.start == r.start)?;
+                let len = body[from..].iter().take_while(|u| u.range.end <= r.end).count();
+                let units = units(&parsed, runs, &r.text, 0, small, ruby_at);
+                (len > 0 && !units.is_empty()).then_some(Above { units, over: from..from + len, hang: 0.0 })
+            })
+            .collect();
+        fit(line, *start, &mut body, &mut above, gap, t.size);
+
         let mut path = BezPath::new();
         let mut stops = vec![(*start, 0.0)];
-        let mut pen = 0.0;
-        for run in runs {
-            let Some(face) = &parsed[run.font] else { continue };
-            let k = t.size / face.units_per_em() as f64;
-            let text = &line[run.range.clone()];
-            let glyphs = shape(face, text, run.mode == Mode::Upright);
-            // 行に沿って`pen`進んだ所に、書体の座標（上向き）を置く変換
-            let center = pos - lh / 2.0;
-            let flip = Affine::scale_non_uniform(k, -k);
-            let base = match run.mode {
-                Mode::Horizontal => Affine::translate((0.0, pos + (lh - t.size) / 2.0 + ASCENT * t.size)) * flip,
-                Mode::Upright => Affine::translate((center, 0.0)) * flip,
-                // 欧文の高さの中ほどを、列の中心に合わせて右へ倒す
-                Mode::Rotated => Affine::translate((center - 0.36 * t.size, 0.0)) * Affine::rotate(std::f64::consts::FRAC_PI_2) * flip,
-                Mode::Combined => {
-                    let w: f64 = glyphs.iter().map(|g| g.advance * k).sum();
-                    let fit = (t.size / w.max(1e-6)).min(1.0);
-                    Affine::translate((center - w * fit / 2.0, ASCENT * t.size)) * Affine::scale_non_uniform(fit, 1.0) * flip
-                }
-            };
-            let mut inner = 0.0;
-            let mut i = 0;
-            while i < glyphs.len() {
-                let cluster = glyphs[i].cluster;
-                let end = glyphs[i..].iter().map(|g| g.cluster).find(|&c| c != cluster).unwrap_or(text.len());
-                let from = pen;
-                while i < glyphs.len() && glyphs[i].cluster == cluster {
-                    let g = &glyphs[i];
-                    let m = match run.mode {
-                        Mode::Horizontal => Affine::translate((pen, 0.0)) * base * Affine::translate(g.offset),
-                        Mode::Upright | Mode::Rotated => Affine::translate((0.0, pen)) * base * Affine::translate(g.offset),
-                        Mode::Combined => Affine::translate((0.0, pen)) * base * Affine::translate((inner, 0.0)) * Affine::translate(g.offset),
-                    };
-                    face.outline_glyph(g.id, &mut Pen { path: &mut path, m });
-                    if run.mode == Mode::Combined {
-                        inner += g.advance
-                    } else {
-                        pen += g.advance * k
-                    }
-                    i += 1;
-                }
-                if run.mode == Mode::Combined {
-                    // 縦中横は、まとめて1文字分
-                    if i < glyphs.len() {
-                        continue;
-                    }
-                    pen += t.size;
-                    stops.push((start + run.range.end, pen));
-                } else {
-                    // 合字は、含まれる文字の数で等分する
-                    let marks: Vec<usize> = text[cluster..end].grapheme_indices(true).map(|(j, g)| cluster + j + g.len()).collect();
-                    for (j, e) in marks.iter().enumerate() {
-                        stops.push((start + run.range.start + e, from + (pen - from) * (j + 1) as f64 / marks.len() as f64));
-                    }
-                }
-                pen += t.spacing * t.size;
-                if let Some(s) = stops.last_mut() {
-                    s.1 = pen;
-                }
+        let mut starts = vec![];
+        let (mut pen, mut wide) = (0.0f64, [0.0f64; 2]);
+        for u in &mut body {
+            starts.push(pen);
+            u.path.apply_affine(along(pen + u.room[0]));
+            path.extend(&u.path);
+            let all = u.room[0] + u.advance + u.room[1];
+            // 合字は、含まれる文字の数で等分する
+            for (j, e) in u.marks.iter().enumerate() {
+                stops.push((*e, pen + all * (j + 1) as f64 / u.marks.len() as f64));
+            }
+            pen += all + gap;
+            if let Some(s) = stops.last_mut() {
+                s.1 = pen;
             }
         }
         // 行末の字間は、そろえの計算に入れない
-        let length = if stops.len() > 1 { pen - t.spacing * t.size } else { 0.0 };
+        let length = if stops.len() > 1 { pen - gap } else { 0.0 };
+        for r in &mut above {
+            let mut pen = starts[r.over.start] - r.hang;
+            wide[0] = wide[0].min(pen);
+            for u in &mut r.units {
+                u.path.apply_affine(along(pen + u.room[0]));
+                path.extend(&u.path);
+                pen += u.room[0] + u.advance + u.room[1];
+            }
+            wide[1] = wide[1].max(pen - length);
+        }
         let shift = match t.align {
             Align::Start => 0.0,
             Align::Center => -length / 2.0,
@@ -275,10 +375,15 @@ pub fn layout(fonts: &Fonts, t: &Text) -> Layout {
             s.1 = length;
         }
         stops.iter_mut().for_each(|s| s.1 += shift);
-        path.apply_affine(Affine::translate(if t.vertical { (0.0, shift) } else { (shift, 0.0) }));
+        path.apply_affine(along(shift));
         out.outline.extend(path);
-        let (a, b) = (shift, shift + length);
+        let (a, b) = (shift + wide[0], shift + length + wide[1]);
         let r = if t.vertical { Rect::new(pos - lh, a, pos, b) } else { Rect::new(a, pos, b, pos + lh) };
+        let r = match (above.is_empty(), t.vertical) {
+            (true, _) => r,
+            (_, true) => Rect { x1: r.x1.max(ruby_at + small / 2.0), ..r },
+            (_, false) => Rect { y0: r.y0.min(ruby_at), ..r },
+        };
         out.bounds = if n == 0 { r } else { out.bounds.union(r) };
         out.lines.push(Line { range: *start..start + line.len(), pos, size: lh, stops });
     }
@@ -300,7 +405,9 @@ impl Layout {
     /// 押した場所に一番近い、文字の境目。
     pub fn hit(&self, p: Point) -> usize {
         let (along, across) = if self.vertical { (p.y, -p.x) } else { (p.x, p.y) };
-        let n = (across / self.lines[0].size.max(1e-6)).floor().clamp(0.0, (self.lines.len() - 1) as f64) as usize;
+        // 行の間は、ルビのある次の行に入れる
+        let between = self.pitch - self.lines[0].size;
+        let n = ((across + between) / self.pitch.max(1e-6)).floor().clamp(0.0, (self.lines.len() - 1) as f64) as usize;
         self.nearest(n, along)
     }
     fn nearest(&self, line: usize, along: f64) -> usize {

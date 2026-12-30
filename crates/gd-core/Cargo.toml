@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 kurbo.workspace = true
+rayon.workspace = true
 serde.workspace = true
 
 [dev-dependencies]

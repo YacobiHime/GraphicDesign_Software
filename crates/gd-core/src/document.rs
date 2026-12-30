@@ -2,10 +2,10 @@
 
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
-use kurbo::{Affine, BezPath, Point, Rect, Shape as _, Vec2};
+use kurbo::{Affine, BezPath, Cap, Join, Point, Rect, Shape as _, StrokeOpts, Vec2};
 use serde::{Deserialize, Serialize};
 
-use crate::{BlendMode, Color, Effects, Fill, Nine, Part};
+use crate::{BlendMode, Cells, Color, Effects, Fill, Nine, Part};
 
 pub type Id = u64;
 
@@ -144,6 +144,68 @@ pub struct Text {
     /// 文字の大きさに対する字間
     #[serde(default)]
     pub spacing: f64,
+    /// 前から順に並ぶ。重ならない
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ruby: Vec<Ruby>,
+}
+
+/// ふりがな。`start`から`end`は、本文でのバイトの位置。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ruby {
+    pub start: usize,
+    pub end: usize,
+    pub text: String,
+}
+
+impl Text {
+    /// 本文を`old`から書き換えた後に呼び、ルビを元の文字に付いて行かせる。
+    pub fn follow(&mut self, old: &str) {
+        let new = &self.text;
+        if self.ruby.is_empty() || old == new {
+            return;
+        }
+        let head = old.char_indices().zip(new.chars()).find(|((_, a), b)| a != b).map_or(old.len().min(new.len()), |((i, _), _)| i);
+        let tail = old[head..].chars().rev().zip(new[head..].chars().rev()).take_while(|(a, b)| a == b).map(|(a, _)| a.len_utf8()).sum::<usize>();
+        // 書き換わった範囲。前の本文では`head..was`、今は`head..now`
+        let (was, now) = (old.len() - tail, new.len() - tail);
+        self.ruby.retain_mut(|r| {
+            if r.end <= head {
+                return true;
+            }
+            if r.start < head && r.end <= was {
+                r.end = head;
+            } else {
+                if r.start >= head {
+                    r.start = r.start.max(was) - was + now;
+                }
+                r.end = r.end.max(was) - was + now;
+            }
+            r.start < r.end
+        });
+    }
+    pub fn ruby_of(&self, start: usize, end: usize) -> Option<&str> {
+        self.ruby.iter().find(|r| (r.start, r.end) == (start, end)).map(|r| r.text.as_str())
+    }
+    /// ルビを付ける。空なら外す。重なる物は置き換える。
+    pub fn set_ruby(&mut self, start: usize, end: usize, text: &str) {
+        self.ruby.retain(|r| r.end <= start || r.start >= end);
+        if !text.is_empty() && start < end {
+            let i = self.ruby.iter().take_while(|r| r.start < start).count();
+            self.ruby.insert(i, Ruby { start, end, text: text.to_owned() });
+        }
+    }
+    /// 続いた漢字の範囲。ルビを付ける候補にする。
+    pub fn kanji(&self) -> Vec<std::ops::Range<usize>> {
+        let is = |c: char| matches!(c, '々' | '〆' | '〇' | 'ヶ' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{3ffff}');
+        let mut out: Vec<std::ops::Range<usize>> = vec![];
+        for (i, c) in self.text.char_indices().filter(|(_, c)| is(*c)) {
+            match out.last_mut() {
+                Some(r) if r.end == i => r.end += c.len_utf8(),
+                _ => out.push(i..i + c.len_utf8()),
+            }
+        }
+        out
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -152,6 +214,19 @@ pub enum ShapeKind {
     Ellipse,
     Triangle,
     Star,
+    /// ペンで描いた線。形は`nodes`が持つ
+    Path,
+}
+
+/// ペンで描いた線の点。位置は図形の箱に対する割合（0〜1）なので、箱の大きさを変えると一緒に伸びる。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Node {
+    pub at: [f64; 2],
+    /// 曲がり方を決めるつまみ。`at`からの差で、[0, 0]なら真っすぐ
+    #[serde(default)]
+    pub before: [f64; 2],
+    #[serde(default)]
+    pub after: [f64; 2],
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -163,9 +238,57 @@ pub struct Shape {
     #[serde(default)]
     pub radius: f64,
     pub fill: Fill,
+    /// 線の太さ。Noneなら中を塗る
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nodes: Vec<Node>,
+    /// 最後の点と最初の点をつなぐ
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub closed: bool,
+}
+
+impl Default for Shape {
+    fn default() -> Self {
+        Shape { kind: ShapeKind::Rect, w: 1.0, h: 1.0, radius: 0.0, fill: Fill::None, line: None, nodes: vec![], closed: false }
+    }
 }
 
 impl Shape {
+    /// 塗る所の輪郭。線だけの時は、線の太さを付けた形になる。
+    pub fn outline(&self) -> BezPath {
+        let path = self.path();
+        let Some(w) = self.line else { return path };
+        let join = if self.kind == ShapeKind::Path || self.radius > 0.0 { Join::Round } else { Join::Miter };
+        let style = kurbo::Stroke::new(w.max(0.1)).with_join(join).with_miter_limit(4.0).with_caps(Cap::Round);
+        kurbo::stroke(path.iter(), &style, &StrokeOpts::default(), 0.02)
+    }
+    /// 線の太さを含めた箱
+    pub fn rect(&self) -> Rect {
+        let r = Rect::new(0.0, 0.0, self.w, self.h);
+        self.line.map_or(r, |w| r.inflate(w / 2.0, w / 2.0))
+    }
+
+    /// 局所座標の点から、箱に合った線を作る。返す点は、箱の左上の位置。
+    pub fn set_nodes(&mut self, nodes: &[Node], closed: bool) -> Point {
+        (self.kind, self.closed) = (ShapeKind::Path, closed);
+        let b = nodes_path(nodes, closed).bounding_box();
+        let b = if nodes.is_empty() { Rect::ZERO } else { b };
+        // 真横や真縦の線でも、割合で表せるだけの大きさを残す
+        (self.w, self.h) = (b.width().max(1.0), b.height().max(1.0));
+        let (w, h) = (self.w, self.h);
+        self.nodes = nodes
+            .iter()
+            .map(|n| Node { at: [(n.at[0] - b.x0) / w, (n.at[1] - b.y0) / h], before: [n.before[0] / w, n.before[1] / h], after: [n.after[0] / w, n.after[1] / h] })
+            .collect();
+        b.origin()
+    }
+    /// 局所座標での点。
+    pub fn nodes(&self) -> Vec<Node> {
+        let k = |v: [f64; 2]| [v[0] * self.w, v[1] * self.h];
+        self.nodes.iter().map(|n| Node { at: k(n.at), before: k(n.before), after: k(n.after) }).collect()
+    }
+
     pub fn path(&self) -> BezPath {
         let (w, h) = (self.w, self.h);
         let poly = |pts: Vec<Point>| {
@@ -180,6 +303,7 @@ impl Shape {
             ShapeKind::Rect if self.radius <= 0.0 => Rect::new(0.0, 0.0, w, h).to_path(0.01),
             ShapeKind::Rect => Rect::new(0.0, 0.0, w, h).to_rounded_rect(self.radius.min(w / 2.0).min(h / 2.0)).to_path(0.01),
             ShapeKind::Ellipse => kurbo::Ellipse::new((w / 2.0, h / 2.0), (w / 2.0, h / 2.0), 0.0).to_path(0.01),
+            ShapeKind::Path => nodes_path(&self.nodes(), self.closed),
             ShapeKind::Triangle => poly(vec![Point::new(w / 2.0, 0.0), Point::new(w, h), Point::new(0.0, h)]),
             ShapeKind::Star => {
                 // 正五角の星を、箱いっぱいに広げる
@@ -194,6 +318,49 @@ impl Shape {
             }
         }
     }
+}
+
+impl Node {
+    pub fn corner(p: Point) -> Self {
+        Node { at: [p.x, p.y], ..Default::default() }
+    }
+    pub fn point(&self) -> Point {
+        Point::new(self.at[0], self.at[1])
+    }
+    pub fn before(&self) -> Point {
+        self.point() + Vec2::new(self.before[0], self.before[1])
+    }
+    pub fn after(&self) -> Point {
+        self.point() + Vec2::new(self.after[0], self.after[1])
+    }
+}
+
+/// 点をつないだ線。つまみのない所は真っすぐになる。
+pub fn nodes_path(nodes: &[Node], closed: bool) -> BezPath {
+    let mut p = BezPath::new();
+    let Some(first) = nodes.first() else { return p };
+    p.move_to(first.point());
+    let last = if closed && nodes.len() > 1 { Some(first) } else { None };
+    for (a, b) in nodes.iter().zip(nodes[1..].iter().chain(last)) {
+        if a.after == [0.0; 2] && b.before == [0.0; 2] { p.line_to(b.point()) } else { p.curve_to(a.after(), b.before(), b.point()) }
+    }
+    if nodes.len() == 1 {
+        p.line_to(first.point());
+    }
+    if last.is_some() {
+        p.close_path();
+    }
+    p
+}
+
+/// 一部を隠す覆い。元の絵はそのまま残る。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Mask {
+    /// 隠す濃さ。0で見え、255で隠れる。画素は別のファイルに保存する
+    #[serde(skip)]
+    pub hide: Arc<Cells<1>>,
+    /// マスクの画素から、レイヤーの土台の座標へ
+    pub at: Affine,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -231,6 +398,11 @@ pub enum Content {
     },
     Text(Text),
     Shape(Shape),
+    /// ブラシで描いた絵。局所座標の1が1画素
+    Paint {
+        #[serde(skip)]
+        px: Arc<Cells<4>>,
+    },
     Folder(Folder),
 }
 
@@ -263,6 +435,8 @@ pub struct Layer {
     /// 素材として書き出す時のファイル名（拡張子なし）。Noneなら書き出さない
     #[serde(default)]
     pub export: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask: Option<Mask>,
     pub content: Content,
 }
 
@@ -290,6 +464,7 @@ impl Layer {
             xf: Xf::default(),
             effects: Effects::default(),
             export: None,
+            mask: None,
             content,
         }
     }
@@ -325,6 +500,56 @@ impl Layer {
         }
     }
 
+    pub fn paint(&self) -> Option<&Arc<Cells<4>>> {
+        if let Content::Paint { px } = &self.content { Some(px) } else { None }
+    }
+
+    /// マスクの土台の座標から、画面座標へ。文字や図形の大きさを変えると、マスクも一緒に伸びる。
+    fn mask_base(&self, xf: &Xf) -> Affine {
+        let size = match &self.content {
+            Content::Folder(_) => return Affine::IDENTITY,
+            Content::Text(t) => (t.size, t.size),
+            Content::Shape(s) => (s.w, s.h),
+            _ => (1.0, 1.0),
+        };
+        xf.affine() * Affine::scale_non_uniform(size.0.max(1e-6), size.1.max(1e-6))
+    }
+    /// マスクの画素から、画面座標へ。
+    pub fn mask_affine(&self) -> Option<Affine> {
+        self.mask_affine_at(&self.xf)
+    }
+    /// レイヤーを`xf`に置いた時の、マスクの画素から画面座標へ。
+    pub fn mask_affine_at(&self, xf: &Xf) -> Option<Affine> {
+        self.mask.as_ref().map(|m| self.mask_base(xf) * m.at)
+    }
+    /// 新しいマスク。拡大して見せているレイヤーでも、粗くならない細かさにする。
+    pub fn new_mask(&self) -> Mask {
+        let m = if self.is_folder() {
+            Affine::IDENTITY
+        } else {
+            let k = (self.xf.sx * self.xf.sy).abs().sqrt().max(1.0);
+            self.xf.affine() * Affine::scale(1.0 / k)
+        };
+        Mask { hide: Arc::default(), at: self.mask_base(&self.xf).inverse() * m }
+    }
+    /// 形や大きさを変えても、マスクは画面の上の同じ場所に残す。
+    pub fn keep_mask(&mut self, f: impl FnOnce(&mut Layer)) {
+        let was = self.mask_affine();
+        f(self);
+        let base = self.mask_base(&self.xf);
+        if let (Some(m), Some(mask)) = (was, &mut self.mask) {
+            mask.at = base.inverse() * m;
+        }
+    }
+    /// フォルダには自分の位置がないので、マスクだけを動かす。
+    pub(crate) fn move_mask(&mut self, m: Affine) {
+        if self.is_folder()
+            && let Some(mask) = &mut self.mask
+        {
+            mask.at = m * mask.at;
+        }
+    }
+
     /// 自分と中身を順に訪ねる。
     pub fn visit(&self, f: &mut impl FnMut(&Layer)) {
         f(self);
@@ -344,6 +569,7 @@ impl Layer {
                 l.xf.x += d.x;
                 l.xf.y += d.y;
             }
+            l.move_mask(Affine::translate(d));
         });
     }
 }
@@ -514,6 +740,34 @@ impl Document {
         used
     }
 
+    /// `old`と共有していない画素の量（バイト）。元に戻すための控えの大きさを見積もる。
+    pub fn bytes_apart(&self, old: &Document) -> usize {
+        type Pixels<'a> = (Option<&'a Cells<4>>, Option<&'a Cells<1>>);
+        fn collect(d: &Document) -> BTreeMap<Id, Pixels<'_>> {
+            fn walk<'a>(list: &'a [Layer], out: &mut BTreeMap<Id, Pixels<'a>>) {
+                for l in list {
+                    if l.paint().is_some() || l.mask.is_some() {
+                        out.insert(l.id, (l.paint().map(|p| &**p), l.mask.as_ref().map(|m| &*m.hide)));
+                    }
+                    walk(l.children(), out);
+                }
+            }
+            let mut out = BTreeMap::new();
+            d.screens.iter().for_each(|s| walk(&s.layers, &mut out));
+            out
+        }
+        let before = collect(old);
+        let drawn: usize = collect(self)
+            .into_iter()
+            .map(|(id, (p, m))| {
+                let (bp, bm) = before.get(&id).copied().unwrap_or_default();
+                p.map_or(0, |p| p.bytes_apart(bp)) + m.map_or(0, |m| m.bytes_apart(bm))
+            })
+            .sum();
+        let placed: usize = self.assets.iter().filter(|(id, a)| old.assets.get(id).is_none_or(|o| !Arc::ptr_eq(&o.pixels, &a.pixels))).map(|(_, a)| a.pixels.len()).sum();
+        drawn + placed
+    }
+
     /// 画面に出す名前。
     pub fn layer_name(&self, l: &Layer) -> String {
         if !l.name.is_empty() {
@@ -531,8 +785,11 @@ impl Document {
                 ShapeKind::Ellipse => "円",
                 ShapeKind::Triangle => "三角",
                 ShapeKind::Star => "星",
+                ShapeKind::Path if s.closed => "ペンで描いた形",
+                ShapeKind::Path => "ペンで描いた線",
             }
             .into(),
+            Content::Paint { .. } => "描いた絵".into(),
             Content::Folder(f) => match &f.part {
                 None => "フォルダ".into(),
                 Some(p) => {

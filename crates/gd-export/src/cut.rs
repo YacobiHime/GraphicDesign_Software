@@ -66,8 +66,8 @@ fn reach(l: &Layer) -> [f64; 4] {
             let e = [s.dx + b, s.dy + b, b - s.dx, b - s.dy];
             (0..4).for_each(|i| r[i] = r[i].max(e[i]));
         }
-        if let Some(g) = glow {
-            r.iter_mut().for_each(|v| *v = v.max(g.blur * SPREAD));
+        for b in glow.iter().map(|g| g.blur).chain([l.effects.blur]) {
+            r.iter_mut().for_each(|v| *v = v.max(b * SPREAD));
         }
     });
     r

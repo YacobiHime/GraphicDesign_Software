@@ -164,6 +164,7 @@ fn sample_text() -> Text {
         vertical: false,
         line_height: 1.2,
         spacing: 0.0,
+        ruby: vec![],
     }
 }
 
@@ -200,7 +201,7 @@ fn strokes_grow_outward_in_order() {
     let red = Color::rgb(255, 0, 0);
     let blue = Color::rgb(0, 0, 255);
     let st = |color, width| Stroke { color, width, corner: Corner::Round };
-    let shape = Shape { kind: ShapeKind::Rect, w: 20.0, h: 20.0, radius: 0.0, fill: Fill::Solid(Color::WHITE) };
+    let shape = Shape { kind: ShapeKind::Rect, w: 20.0, h: 20.0, radius: 0.0, fill: Fill::Solid(Color::WHITE), ..Default::default() };
     let check = |t: &mut Bench| {
         let row: Vec<[u8; 4]> = (0..60).map(|x| t.at(x, 30)).collect();
         assert_eq!(row[14][3], 0);
@@ -227,7 +228,7 @@ fn strokes_grow_outward_in_order() {
 #[test]
 fn shadow_is_offset_and_soft() {
     let mut t = Bench::new(80, 80, None);
-    let l = t.push(Content::Shape(Shape { kind: ShapeKind::Rect, w: 20.0, h: 20.0, radius: 0.0, fill: Fill::Solid(Color::WHITE) }));
+    let l = t.push(Content::Shape(Shape { kind: ShapeKind::Rect, w: 20.0, h: 20.0, radius: 0.0, fill: Fill::Solid(Color::WHITE), ..Default::default() }));
     l.xf = Xf::at(30.0, 30.0);
     l.effects.shadow = Some(Shadow { color: Color::BLACK, opacity: 0.5, dx: 0.0, dy: 10.0, blur: 0.0 });
     near(t.at(40, 55), [0, 0, 0, 128]);

@@ -31,7 +31,9 @@ pub fn kind_name(l: &Layer) -> (&'static str, &'static str) {
     match &l.content {
         Content::Image { .. } => ("image", "絵"),
         Content::Text(_) => ("text", "文字"),
+        Content::Shape(s) if s.kind == ShapeKind::Path => ("pen", "線"),
         Content::Shape(_) => ("shape", "図形"),
+        Content::Paint { .. } => ("brush", "描いた絵"),
         Content::Folder(f) if f.part.is_some() => ("part", if f.part.as_ref().is_some_and(|p| p.states.is_some()) { "ボタン" } else { "部品" }),
         Content::Folder(_) => ("folder", "フォルダ"),
     }
@@ -156,6 +158,9 @@ impl App {
             if self.tool != Tool::Select && t.typing.is_none() {
                 let i = tool_info(self.tool);
                 what(ui, i.icon, i.name);
+                if matches!(self.tool, Tool::Region | Tool::Pen | Tool::Brush | Tool::Eraser) {
+                    return self.tool_options(ui, &mut run);
+                }
                 if self.tool == Tool::Shape {
                     let names: Vec<(&str, &str)> = SHAPES.iter().map(|s| (s.0, s.1)).collect();
                     if let Some(n) = seg(ui, &names, self.shape, None) {
@@ -216,6 +221,13 @@ impl App {
                     ui.add(egui::Label::new(RichText::new(name).color(pal(ui).sub)).truncate());
                     if self.enabled(Cmd::Sai) && button(ui, "sai2で開く").clicked() {
                         run = Some(Cmd::Sai);
+                    }
+                }
+                Content::Paint { .. } => {
+                    for (c, name) in [(Cmd::Tool(Tool::Brush), "続きを描く"), (Cmd::Tool(Tool::Eraser), "消す")] {
+                        if button(ui, name).clicked() {
+                            run = Some(c);
+                        }
                     }
                 }
                 Content::Folder(f) => {
@@ -383,6 +395,7 @@ impl App {
                 vertical: false,
                 line_height: 1.0,
                 spacing: 0.0,
+                ruby: vec![],
             };
             let mut d = Document::new("", (300.0 * k) as u32, (24.0 * k) as u32, None);
             d.screens[0].layers.push(Layer::new(900, Content::Text(text)));
@@ -483,6 +496,15 @@ impl App {
                 },
                 Tool::Text => &[("クリック", "そこに文字を置く"), ("右クリック", "色を取る")],
                 Tool::Shape => &[("ドラッグ", "描く"), ("Shift", "正方形・正円"), ("右クリック", "色を取る")],
+                Tool::Region if t.region.is_some() => &[("Delete", "囲んだ部分を消す"), ("囲みの中をドラッグ", "囲みを動かす"), ("Esc", "やめる")],
+                Tool::Region => &[("ドラッグ", "囲む"), ("Shift", "正方形・正円"), ("クリック", "切り抜くものを選ぶ")],
+                Tool::Pen if t.drawing.is_some() => {
+                    &[("クリック", "次の点を置く"), ("ドラッグ", "曲線にする"), ("Enter", "描き終わる"), ("Backspace", "1つ戻す"), ("Shift", "真っすぐ")]
+                }
+                Tool::Pen if t.sel.is_empty() => &[("クリック", "点を置く"), ("ドラッグ", "曲線にする"), ("右クリック", "色を取る")],
+                Tool::Pen => &[("点をドラッグ", "形を直す"), ("Alt＋クリック", "角・曲線を切り替え"), ("線の途中をクリック", "点を足す"), ("Delete", "点を消す")],
+                Tool::Brush => &[("ドラッグ", "描く"), ("Shift＋クリック", "真っすぐつなぐ"), ("右クリック", "色を取る"), ("[ ]", "大きさ"), ("Ctrl+Alt＋ドラッグ", "大きさ")],
+                Tool::Eraser => &[("ドラッグ", "消す"), ("Shift＋クリック", "真っすぐ消す"), ("[ ]", "大きさ"), ("Ctrl+Alt＋ドラッグ", "大きさ")],
                 Tool::Fill => &[("クリック", "今の色で塗る"), ("右クリック", "色を取る")],
                 Tool::Drop => &[("クリック", "色を取る")],
                 Tool::Screen => &[("何もない所をドラッグ", "画面を作る"), ("画面をドラッグ", "画面を動かす")],
@@ -768,6 +790,7 @@ impl App {
 
     fn props(&mut self, ui: &mut Ui) {
         let mut run = None;
+        self.brush_props(ui);
         let t = &self.tabs[self.cur];
         if t.sel.len() > 1 {
             section(ui, &format!("{}個を選択中", t.sel.len()), None, |ui| {
@@ -907,7 +930,9 @@ impl App {
             if rewrite {
                 *run = Some(Cmd::EditText);
             }
+            self.ruby_props(ui, l.id, x);
         }
+        self.paint_props(ui, l, run);
         self.part_props(ui, l, run);
         if let Some(path) = self.source_of(l) {
             section(ui, "sai2とのつながり", None, |ui| {
@@ -931,9 +956,14 @@ impl App {
         if !l.is_folder() {
             section(ui, "スタイル", None, |ui| self.styles(ui, l, run));
         }
-        let t = &mut self.tabs[cur];
-        if l.fill_ref().is_some() || !l.is_folder() {
+        // 描いている間は、ブラシの設定を見やすくするために短くする
+        if matches!(self.tool, Tool::Brush | Tool::Eraser) && !pro {
+            return;
+        }
+        let shape = if let Content::Shape(s) = &l.content { Some(s) } else { None };
+        {
             section(ui, "見た目", None, |ui| {
+                let t = &mut self.tabs[cur];
                 if let Some(f) = l.fill_ref() {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("塗り").color(pal(ui).sub));
@@ -963,7 +993,9 @@ impl App {
                         });
                     }
                 }
-                if let Content::Shape(s) = &l.content
+                shape.into_iter().for_each(|s| self.line_props(ui, s, run));
+                let t = &mut self.tabs[cur];
+                if let Some(s) = shape
                     && s.kind == ShapeKind::Rect
                     && let Some(v) = Bar::new("角の丸み", 0.0..=(s.w.min(s.h) / 2.0).max(1.0).round(), "px").show(ui, s.radius.min(s.w.min(s.h) / 2.0))
                 {
@@ -1001,6 +1033,7 @@ impl App {
                 }
             });
             section(ui, "効果", None, |ui| {
+                let t = &mut self.tabs[cur];
                 if check(ui, "影", l.effects.shadow.is_some()) {
                     *run = Some(Cmd::Shadow);
                 }
@@ -1038,28 +1071,10 @@ impl App {
                         }
                     });
                 }
+                self.blur_props(ui, l, run);
             });
         }
-        if matches!(l.content, Content::Image { .. }) || (pro && !l.is_folder()) {
-            let a = l.effects.adjust;
-            let reset = section(ui, "色合い", (a != Adjust::default()).then_some("元に戻す"), |ui| {
-                type Set = fn(&mut Adjust, f64);
-                let bars: [(&str, f64, std::ops::RangeInclusive<f64>, &str, Set); 4] = [
-                    ("明るさ", a.brightness * 100.0, 40.0..=160.0, "%", |a, v| a.brightness = v / 100.0),
-                    ("コントラスト", a.contrast * 100.0, 40.0..=160.0, "%", |a, v| a.contrast = v / 100.0),
-                    ("あざやかさ", a.saturation * 100.0, 0.0..=200.0, "%", |a, v| a.saturation = v / 100.0),
-                    ("色相", a.hue, -180.0..=180.0, "°", |a, v| a.hue = v),
-                ];
-                for (name, v, range, unit, set) in bars {
-                    if let Some(v) = Bar::new(name, range, unit).show(ui, v) {
-                        t.edit_sel("色合い", Some(name), |l| set(&mut l.effects.adjust, v));
-                    }
-                }
-            });
-            if reset {
-                *run = Some(Cmd::ResetAdjust);
-            }
-        }
+        self.tone_props(ui, l, run);
         if pro {
             section(ui, "位置と大きさ", None, |ui| self.place_props(ui, l));
         }
@@ -1155,9 +1170,14 @@ impl App {
         let fill = s.fill.unwrap_or(Fill::Solid(Color::hex(0x9a9a9a)));
         let mut l = if text {
             let font = self.fonts.default_family().to_owned();
-            Layer::new(900, Content::Text(Text { text: "あ".into(), font, weight: 900, size: 60.0, fill, align: Align::Center, vertical: false, line_height: 1.0, spacing: 0.0 }))
+            Layer::new(
+                900,
+                Content::Text(Text {
+                    text: "あ".into(), font, weight: 900, size: 60.0, fill, align: Align::Center, vertical: false, line_height: 1.0, spacing: 0.0, ruby: vec![]
+                }),
+            )
         } else {
-            Layer::new(900, Content::Shape(Shape { kind: ShapeKind::Rect, w: 88.0, h: 48.0, radius: 14.0, fill }))
+            Layer::new(900, Content::Shape(Shape { kind: ShapeKind::Rect, w: 88.0, h: 48.0, radius: 14.0, fill, ..Default::default() }))
         };
         l.effects = (s.effects)(if text { 0.75 } else { 0.62 });
         l.xf = if text { Xf::at(72.0, 14.0) } else { Xf::at(28.0, 20.0) };
@@ -1553,7 +1573,7 @@ impl App {
     fn layer_thumb(&mut self, ui: &Ui, l: &Layer, size: egui::Vec2) -> Option<egui::TextureId> {
         let t = &mut self.tabs[self.cur];
         t.refresh();
-        let (r, _) = t.renderer.raster(&t.doc, l)?;
+        let (r, _) = t.renderer.raster(l)?;
         if r.width() == 0 || r.height() == 0 {
             return None;
         }

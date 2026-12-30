@@ -3,41 +3,178 @@
 use std::sync::Arc;
 
 use gd_core::{
-    Adjust, Asset, Content, Effects, Fill, Slice, Xf,
+    Adjust, Asset, Cells, Content, Curves, Effects, Fill, Slice, Xf, curve_steps,
     kurbo::{Affine, BezPath, Point, Rect, Shape as _},
 };
 use gd_text::Layout;
 use rayon::prelude::*;
 
-use crate::{effects, raster::Raster};
+use crate::{
+    effects,
+    raster::{Pyramid, Raster},
+    soften::soften,
+    warp::{meet, reach, warp},
+};
 
 /// 1枚の画素の上限。これより大きい物は、はみ出した分を描かない
 const MAX: f64 = 16384.0;
 
-/// 画素と、その左上の位置を返す。
-pub fn render(content: &Content, fx: &Effects, xf: &Xf, asset: Option<&Asset>, source: Option<Arc<Raster>>, layout: Option<&Layout>) -> (Arc<Raster>, [i32; 2]) {
-    let empty = || (Arc::new(Raster::new(0, 0, vec![])), [0, 0]);
-    let m = xf.affine();
-    match content {
+/// 画面に合わせたマスク。`(x, y)`は、マスクの原点の位置。
+#[derive(Clone)]
+pub struct Veil {
+    pub px: Arc<Pyramid<1>>,
+    pub x: f32,
+    pub y: f32,
+}
+
+impl PartialEq for Veil {
+    fn eq(&self, o: &Self) -> bool {
+        Arc::ptr_eq(&self.px, &o.px) && (self.x, self.y) == (o.x, o.y)
+    }
+}
+
+impl Veil {
+    pub fn moved(&self, d: [i32; 2]) -> Veil {
+        Veil { px: self.px.clone(), x: self.x + d[0] as f32, y: self.y + d[1] as f32 }
+    }
+    /// 見えている所がこの範囲に限られるなら、その範囲。
+    pub fn window(&self) -> Option<[i32; 4]> {
+        let full = self.px.full();
+        if full.base() < 255 {
+            return None;
+        }
+        let i = full.ink().unwrap_or([0; 4]).map(|v| v as f32);
+        Some([(i[0] + self.x).floor() as i32, (i[1] + self.y).floor() as i32, (i[2] + self.x).ceil() as i32, (i[3] + self.y).ceil() as i32])
+    }
+}
+
+/// 1レイヤーを描くのに使う物。
+pub struct Job<'a> {
+    pub content: &'a Content,
+    pub fx: &'a Effects,
+    pub xf: &'a Xf,
+    pub asset: Option<&'a Asset>,
+    pub source: Option<Arc<Raster>>,
+    pub layout: Option<&'a Layout>,
+    /// 縁取りや影の形に効くマスク
+    pub veil: Option<&'a Veil>,
+    /// ブラシで描いた絵の、前の画素
+    pub before: Option<&'a Arc<Pyramid<4>>>,
+    /// `before`を、同じ変形で描いた結果
+    pub drawn: Option<&'a Raster>,
+}
+
+pub struct Done {
+    pub raster: Arc<Raster>,
+    /// 画素の原点の位置
+    pub at: [i32; 2],
+    /// ブラシで描いた絵の、変形する前の画素
+    pub paint: Option<Arc<Pyramid<4>>>,
+}
+
+pub fn render(j: Job) -> Done {
+    let (raster, at, paint) = body(&j).unwrap_or_else(|| (Arc::new(Raster::new(0, 0, vec![])), [0, 0], None));
+    if j.fx.blur <= 0.0 || raster.width() == 0 {
+        return Done { raster, at, paint };
+    }
+    let (soft, d) = soften(&raster, j.fx.blur, matches!(j.content, Content::Image { .. }));
+    Done { raster: Arc::new(soft), at: [at[0] + d[0], at[1] + d[1]], paint }
+}
+
+type Drawn = (Arc<Raster>, [i32; 2], Option<Arc<Pyramid<4>>>);
+
+fn body(j: &Job) -> Option<Drawn> {
+    let m = j.xf.affine();
+    let (fx, edge) = (j.fx, j.fx.has_edge());
+    let tone = Tone::of(&fx.adjust, &fx.curves).filter(|_| edge);
+    // 輪郭の分かる物は、縁取りもなめらかな線のまま作る。マスクで欠けた形は、画素から作るしかない
+    let lines = |path: &BezPath, local: Rect, fill: &Fill| {
+        let none = Effects::default();
+        let fx = if j.veil.is_none() { fx } else { &none };
+        vector(path, local, fill, fx, tone.as_ref(), m).map(|(r, at)| (r, at, None))
+    };
+    let (drawn, vector) = match j.content {
         Content::Image { nine, .. } => {
-            let (Some(a), Some(src)) = (asset, source) else { return empty() };
-            match nine {
+            let (a, src) = (j.asset?, j.source.clone()?);
+            let drawn = match nine {
                 Some(n) if a.width > 0 && a.height > 0 => {
                     let grown = Arc::new(nine_patch(&src, &n.slice, n.width, n.height));
                     // 効果と変形は、ふつうの絵と同じ道を通す
                     let a = Asset { width: n.width, height: n.height, pixels: Arc::default(), name: String::new(), source: None, ..*a };
-                    image(&a, grown, fx, xf, m)
+                    placed(&a, grown, j.xf, m)
                 }
-                _ => image(a, src, fx, xf, m),
-            }
+                _ => placed(a, src, j.xf, m),
+            };
+            ((drawn.0, drawn.1, None), false)
         }
+        Content::Paint { px } => (painted(px, j, m)?, false),
         Content::Text(t) => {
-            let Some(l) = layout else { return empty() };
-            vector(&l.outline, l.bounds, &t.fill, fx, m).unwrap_or_else(empty)
+            let l = j.layout?;
+            (lines(&l.outline, l.bounds, &t.fill)?, true)
         }
-        Content::Shape(s) => vector(&s.path(), Rect::new(0.0, 0.0, s.w, s.h), &s.fill, fx, m).unwrap_or_else(empty),
-        Content::Folder(_) => empty(),
+        Content::Shape(s) => (lines(&s.outline(), s.rect(), &s.fill)?, true),
+        Content::Folder(_) => return None,
+    };
+    if !edge || (vector && j.veil.is_none()) {
+        return Some(drawn);
     }
+    let (r, at) = with_edges(&drawn.0, drawn.1, fx, j.veil, tone.as_ref().filter(|_| !vector));
+    Some((Arc::new(r), at, drawn.2))
+}
+
+fn painted(px: &Arc<Cells<4>>, j: &Job, m: Affine) -> Option<Drawn> {
+    let ink = px.ink()?;
+    let src = match j.before {
+        Some(b) if Arc::ptr_eq(b.full(), px) => b.clone(),
+        b => Arc::new(Pyramid::new(px.clone(), b.map(|b| &**b))),
+    };
+    if j.xf.rot == 0.0 && j.xf.sx == 1.0 && j.xf.sy == 1.0 {
+        // 拡大も回転もしていなければ、描いた画素をそのまま使う
+        return Some((Arc::new(Raster::cells(src.clone())), [j.xf.x as i32, j.xf.y as i32], Some(src)));
+    }
+    let limit = MAX as i32;
+    let small = |ink: [i32; 4]| {
+        let r = reach(m, ink, 0.0);
+        r[2] - r[0] <= limit && r[3] - r[1] <= limit
+    };
+    const ALL: [i32; 4] = [i32::MIN / 4, i32::MIN / 4, i32::MAX / 4, i32::MAX / 4];
+    let r = reach(m, ink, 0.0);
+    let clip = if small(ink) { ALL } else { [r[0], r[1], r[2].min(r[0] + limit), r[3].min(r[1] + limit)] };
+    // 前の結果も切り取っていない時だけ、続きから作れる
+    let old = j.before.zip(j.drawn.and_then(Raster::pyramid)).filter(|(b, _)| clip == ALL && b.full().ink().is_some_and(small));
+    let cells = warp(&src, m, clip, old.map(|(b, d)| (&**b, &**d.full())));
+    Some((Arc::new(Raster::cells(Arc::new(Pyramid::new(Arc::new(cells), old.map(|o| o.1))))), [0, 0], Some(src)))
+}
+
+/// マスクで欠けさせ、色合いを変えてから、縁取り・影・光彩を付ける。
+pub fn with_edges(r: &Raster, at: [i32; 2], fx: &Effects, veil: Option<&Veil>, tone: Option<&Tone>) -> (Raster, [i32; 2]) {
+    let a = r.area();
+    let full = [a[0] + at[0], a[1] + at[1], a[2] + at[0], a[3] + at[1]];
+    let cut = veil.and_then(Veil::window).map_or(full, |w| meet(full, w));
+    let (w, h) = ((cut[2] - cut[0]).max(0) as usize, (cut[3] - cut[1]).max(0) as usize);
+    if w == 0 || h == 0 {
+        return (Raster::new(0, 0, vec![]), [0, 0]);
+    }
+    let (src, wide) = (r.pixels(), r.width() as usize);
+    let (dx, dy) = ((cut[0] - full[0]) as usize, (cut[1] - full[1]) as usize);
+    let mut px = vec![0u8; w * h * 4];
+    px.par_chunks_mut(w * 4).enumerate().for_each_init(
+        || vec![0f32; w],
+        |hide, (y, row)| {
+            row.copy_from_slice(&src[((y + dy) * wide + dx) * 4..][..w * 4]);
+            if let Some(v) = veil {
+                v.px.row(0, cut[0] as f32 - v.x, (cut[1] + y as i32) as f32 - v.y, hide);
+                row.chunks_exact_mut(4).zip(hide.iter()).for_each(|(p, h)| p[3] = (p[3] as f32 * (1.0 - h) + 0.5) as u8);
+            }
+            if let Some(t) = tone {
+                row.chunks_exact_mut(4).filter(|p| p[3] > 0).for_each(|p| {
+                    let v = t.apply([p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0]);
+                    (0..3).for_each(|i| p[i] = (v[i] * 255.0 + 0.5) as u8);
+                });
+            }
+        },
+    );
+    edges(Raster::new(w as u32, h as u32, px), [cut[0], cut[1]], fx)
 }
 
 /// 影と光彩のために、絵の外側に要る余白 [左, 上, 右, 下]
@@ -63,7 +200,7 @@ fn pixel_box(ink: Rect, fx: &Effects) -> Option<(i32, i32, u32, u32)> {
     Some((r.x0 as i32, r.y0 as i32, r.width().min(MAX) as u32, r.height().min(MAX) as u32))
 }
 
-fn vector(outline: &BezPath, local: Rect, fill: &Fill, fx: &Effects, m: Affine) -> Option<(Arc<Raster>, [i32; 2])> {
+fn vector(outline: &BezPath, local: Rect, fill: &Fill, fx: &Effects, tone: Option<&Tone>, m: Affine) -> Option<(Arc<Raster>, [i32; 2])> {
     if outline.elements().is_empty() {
         return None;
     }
@@ -84,6 +221,13 @@ fn vector(outline: &BezPath, local: Rect, fill: &Fill, fx: &Effects, m: Affine) 
         .collect();
     let to_local = (shift * m).inverse();
     let paint = painter(fill, local, to_local);
+    let paint = |x, y| {
+        let c = paint(x, y);
+        tone.map_or(c, |t| {
+            let [r, g, b] = t.apply([c[0], c[1], c[2]]);
+            [r, g, b, c[3]]
+        })
+    };
     Some((Arc::new(compose(w, h, &body, layers, fx, matches!(fill, Fill::None), |i| paint(i % w as usize, i / w as usize))), [x, y]))
 }
 
@@ -171,14 +315,14 @@ fn shifted(v: &[f32], w: usize, h: usize, x: f64, y: f64) -> f32 {
     top * (1.0 - fy) + bottom * fy
 }
 
-fn image(a: &Asset, src: Arc<Raster>, fx: &Effects, xf: &Xf, m: Affine) -> (Arc<Raster>, [i32; 2]) {
+fn placed(a: &Asset, src: Arc<Raster>, xf: &Xf, m: Affine) -> (Arc<Raster>, [i32; 2]) {
     let plain = xf.rot == 0.0 && xf.sx == 1.0 && xf.sy == 1.0;
-    let (moved, at) = if plain { (src, [a.origin[0] + xf.x as i32, a.origin[1] + xf.y as i32]) } else { resample(a, &src, xf, m) };
-    let adjusted = if fx.adjust == Adjust::default() { moved } else { Arc::new(adjust(&moved, &fx.adjust)) };
+    if plain { (src, [a.origin[0] + xf.x as i32, a.origin[1] + xf.y as i32]) } else { resample(a, &src, xf, m) }
+}
+
+/// 絵の形に合わせて、縁取り・影・光彩を付ける。
+fn edges(adjusted: Raster, at: [i32; 2], fx: &Effects) -> (Raster, [i32; 2]) {
     let grow = fx.stroke_width();
-    if grow <= 0.0 && fx.shadow.is_none() && fx.glow.is_none() {
-        return (adjusted, at);
-    }
     let ink = Rect::new(0.0, 0.0, adjusted.width() as f64, adjusted.height() as f64).inflate(grow, grow);
     let Some((x, y, w, h)) = pixel_box(ink, fx) else { return (adjusted, at) };
     // 余白を付けた大きさに移してから、アルファをもとに縁取りを作る
@@ -201,7 +345,7 @@ fn image(a: &Asset, src: Arc<Raster>, fx: &Effects, xf: &Xf, m: Affine) -> (Arc<
         let p = &px[(cy * iw + cx) * 4..][..3];
         [p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0, 1.0]
     };
-    (Arc::new(compose(w, h, &body, strokes, fx, false, color)), [at[0] + x, at[1] + y])
+    (compose(w, h, &body, strokes, fx, false, color), [at[0] + x, at[1] + y])
 }
 
 /// 拡大・縮小・回転した絵を作る。
@@ -274,17 +418,39 @@ pub fn nine_patch(src: &Raster, slice: &Slice, w: u32, h: u32) -> Raster {
 }
 
 /// 色合いの調整を、続けて掛けられる形にしたもの。
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Tone {
     hue: [[f32; 3]; 3],
     brightness: f32,
     contrast: f32,
     saturation: f32,
+    /// 赤・緑・青の、明るさの変え方
+    steps: Option<Arc<[Vec<f32>; 3]>>,
 }
 
 const LUMA: [f32; 3] = [0.213, 0.715, 0.072];
 
+fn look_up(steps: &[f32], v: f32) -> f32 {
+    let x = v.clamp(0.0, 1.0) * (steps.len() - 1) as f32;
+    let i = (x as usize).min(steps.len() - 2);
+    steps[i] + (steps[i + 1] - steps[i]) * (x - i as f32)
+}
+
 impl Tone {
+    /// 何も変えないならNone。
+    pub fn of(a: &Adjust, c: &Curves) -> Option<Self> {
+        if *a == Adjust::default() && c.is_default() {
+            return None;
+        }
+        let steps = (!c.is_default()).then(|| {
+            let all = curve_steps(&c.all, 256);
+            Arc::new([&c.red, &c.green, &c.blue].map(|p| {
+                let one = curve_steps(p, 256);
+                all.iter().map(|&v| look_up(&one, v)).collect()
+            }))
+        });
+        Some(Tone { steps, ..Self::new(a) })
+    }
     pub fn new(a: &Adjust) -> Self {
         let (s, c) = (a.hue.to_radians().sin() as f32, a.hue.to_radians().cos() as f32);
         let l = LUMA;
@@ -293,28 +459,14 @@ impl Tone {
             [l[0] - c * 0.213 + s * 0.143, l[1] + c * 0.285 + s * 0.140, l[2] - c * 0.072 - s * 0.283],
             [l[0] - c * 0.213 - s * 0.787, l[1] - c * 0.715 + s * 0.715, l[2] + c * 0.928 + s * 0.072],
         ];
-        Tone { hue, brightness: a.brightness as f32, contrast: a.contrast as f32, saturation: a.saturation as f32 }
+        Tone { hue, brightness: a.brightness as f32, contrast: a.contrast as f32, saturation: a.saturation as f32, steps: None }
     }
     pub fn apply(&self, v: [f32; 3]) -> [f32; 3] {
         let g = LUMA[0] * v[0] + LUMA[1] * v[1] + LUMA[2] * v[2];
         std::array::from_fn(|i| {
             let h = self.hue[i][0] * v[0] + self.hue[i][1] * v[1] + self.hue[i][2] * v[2];
-            (((g + (h - g) * self.saturation) * self.brightness - 0.5) * self.contrast + 0.5).clamp(0.0, 1.0)
+            let c = (((g + (h - g) * self.saturation) * self.brightness - 0.5) * self.contrast + 0.5).clamp(0.0, 1.0);
+            self.steps.as_ref().map_or(c, |s| look_up(&s[i], c))
         })
     }
-}
-
-fn adjust(r: &Raster, a: &Adjust) -> Raster {
-    let tone = Tone::new(a);
-    let mut px = r.pixels().to_vec();
-    px.par_chunks_mut(4 * 4096).for_each(|row| {
-        for p in row.chunks_exact_mut(4) {
-            if p[3] == 0 {
-                continue;
-            }
-            let v = tone.apply([p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0]);
-            (0..3).for_each(|i| p[i] = (v[i] * 255.0 + 0.5) as u8);
-        }
-    });
-    Raster::new(r.width(), r.height(), px)
 }

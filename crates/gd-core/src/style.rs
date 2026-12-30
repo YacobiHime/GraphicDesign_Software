@@ -131,6 +131,76 @@ impl Default for Adjust {
     }
 }
 
+/// トーンカーブ。点は（元の明るさ, 変えた後の明るさ）で、どちらも0〜1。空なら元のまま。
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Curves {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub all: Vec<[f64; 2]>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub red: Vec<[f64; 2]>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub green: Vec<[f64; 2]>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub blue: Vec<[f64; 2]>,
+}
+
+impl Curves {
+    pub fn is_default(&self) -> bool {
+        *self == Curves::default()
+    }
+}
+
+/// 点を通るなめらかな曲線の、`n`等分した高さ。点の間で行き過ぎて、明暗が逆になることはない。
+pub fn curve_steps(points: &[[f64; 2]], n: usize) -> Vec<f32> {
+    let line = |i: usize| i as f64 / (n - 1).max(1) as f64;
+    let mut p: Vec<[f64; 2]> = points.to_vec();
+    p.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    p.dedup_by(|b, a| b[0] - a[0] < 1e-6);
+    if p.len() < 2 {
+        let up = p.first().map_or(0.0, |p| p[1] - p[0]);
+        return (0..n).map(|i| (line(i) + up).clamp(0.0, 1.0) as f32).collect();
+    }
+    // 単調な3次の曲線（Fritsch–Carlsonの方法）
+    let slope: Vec<f64> = p.windows(2).map(|w| (w[1][1] - w[0][1]) / (w[1][0] - w[0][0])).collect();
+    let mut m: Vec<f64> = (0..p.len())
+        .map(|i| match i {
+            0 => slope[0],
+            i if i == p.len() - 1 => slope[i - 1],
+            i if slope[i - 1] * slope[i] <= 0.0 => 0.0,
+            i => (slope[i - 1] + slope[i]) / 2.0,
+        })
+        .collect();
+    for (i, &s) in slope.iter().enumerate() {
+        if s == 0.0 {
+            (m[i], m[i + 1]) = (0.0, 0.0);
+            continue;
+        }
+        let r = (m[i] / s).hypot(m[i + 1] / s);
+        if r > 3.0 {
+            (m[i], m[i + 1]) = (m[i] * 3.0 / r, m[i + 1] * 3.0 / r);
+        }
+    }
+    (0..n)
+        .map(|i| {
+            let x = line(i);
+            let k = p.windows(2).position(|w| x <= w[1][0]).unwrap_or(p.len() - 2);
+            let (a, b) = (p[k], p[k + 1]);
+            let y = if x <= a[0] {
+                a[1]
+            } else if x >= b[0] {
+                b[1]
+            } else {
+                let h = b[0] - a[0];
+                let t = (x - a[0]) / h;
+                let (t2, t3) = (t * t, t * t * t);
+                (2.0 * t3 - 3.0 * t2 + 1.0) * a[1] + (t3 - 2.0 * t2 + t) * h * m[k] + (3.0 * t2 - 2.0 * t3) * b[1] + (t3 - t2) * h * m[k + 1]
+            };
+            y.clamp(0.0, 1.0) as f32
+        })
+        .collect()
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Effects {
@@ -138,9 +208,17 @@ pub struct Effects {
     pub shadow: Option<Shadow>,
     pub glow: Option<Glow>,
     pub adjust: Adjust,
+    #[serde(skip_serializing_if = "Curves::is_default")]
+    pub curves: Curves,
+    /// ぼかしの強さ（画素）
+    pub blur: f64,
 }
 
 impl Effects {
+    /// 外側の形を使う効果があるか。あれば、画素を作り直さないと描けない。
+    pub fn has_edge(&self) -> bool {
+        self.stroke_width() > 0.0 || self.shadow.is_some() || self.glow.is_some()
+    }
     /// 縁取りの幅の合計
     pub fn stroke_width(&self) -> f64 {
         self.strokes.iter().map(|s| s.width.max(0.0)).sum()

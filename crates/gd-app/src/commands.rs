@@ -102,6 +102,23 @@ pub enum Cmd {
     MarkExport,
     ExportGame,
     DuplicateScreen,
+    /// 囲んだ部分だけ残す・消す・分ける
+    RegionKeep,
+    RegionCut,
+    RegionSplit,
+    /// 消した部分を元に戻す
+    Restore,
+    /// 消した部分を、なぞって戻す
+    RestoreBit,
+    Blur,
+    /// 線だけ・塗り
+    Line,
+    /// 選んだ点を消す・曲がり方を変える・続きを描く
+    DropNode,
+    TurnNode,
+    GoOn,
+    Ruby,
+    ResetCurves,
 }
 
 pub struct Info {
@@ -145,6 +162,22 @@ pub const COMMANDS: &[Info] = &[
     i(Cmd::MarkExport, "ゲームの素材にする・外す", "", "書き出し 画像 アセット"),
     i(Cmd::ExportGame, "ゲームの素材をまとめて書き出す…", "", "アセット PNG 倍率 @2x アトラス スプライト layout.json"),
     i(Cmd::DuplicateScreen, "この画面を複製", "", "アートボード コピー"),
+    i(Cmd::Tool(Tool::Region), "範囲選択", "M", "投げ縄 なげなわ 選択範囲 マーキー 自由選択 切り抜き トリミング"),
+    i(Cmd::RegionKeep, "囲んだ部分だけ残す", "", "切り抜き トリミング クロップ マスク 抜き出す"),
+    i(Cmd::RegionCut, "囲んだ部分を消す", "", "切り取る くり抜く 穴 マスク"),
+    i(Cmd::RegionSplit, "囲んだ部分を別のレイヤーに分ける", "", "切り分け 分離 移動 選択範囲"),
+    i(Cmd::Tool(Tool::Brush), "ブラシ", "B", "鉛筆 ペン 描く エアブラシ 加筆 筆 ペイント"),
+    i(Cmd::Tool(Tool::Eraser), "消しゴム", "E", "消す マスク レイヤーマスク 隠す"),
+    i(Cmd::Restore, "消した部分を元に戻す", "", "マスク 削除 レイヤーマスク 復元"),
+    i(Cmd::RestoreBit, "消した部分を、なぞって少しずつ戻す", "", "マスク レイヤーマスク 復元 白で塗る"),
+    i(Cmd::Tool(Tool::Pen), "ペン", "P", "曲線 ベジェ パス ペンツール 線 ペン入れ"),
+    i(Cmd::Line, "線だけにする・中を塗る", "", "枠線 輪郭 パス ストローク 塗りなし"),
+    i(Cmd::TurnNode, "選んだ点を、角・曲線に切り替える", "", "アンカーポイント パス スムーズ コーナー"),
+    i(Cmd::DropNode, "選んだ点を消す", "", "アンカーポイント パス 削除"),
+    i(Cmd::GoOn, "選んだ点から続きを描く", "", "パス 延長 ペン"),
+    i(Cmd::Ruby, "ルビを振る", "", "ふりがな 読み仮名 よみがな"),
+    i(Cmd::Blur, "ぼかしを付ける・外す", "", "ガウス ぼかし フィルター ブラー ピンぼけ"),
+    i(Cmd::ResetCurves, "トーンカーブを元に戻す", "", "色調補正 レベル補正 明るさ"),
     i(Cmd::Tool(Tool::Select), "選択", "V", "移動 動かす 矢印"),
     i(Cmd::Tool(Tool::Fill), "塗り", "G", "バケツ 塗りつぶし 色"),
     i(Cmd::Tool(Tool::Drop), "スポイト", "I", "色を取る カラー"),
@@ -252,11 +285,11 @@ pub fn by_key(key: Key, m: Modifiers) -> Option<Cmd> {
 #[rustfmt::skip]
 pub const MENUS: &[(&str, &[Option<Cmd>])] = &[
     ("ファイル", &[Some(Cmd::New), Some(Cmd::Open), Some(Cmd::Home), None, Some(Cmd::Place), None, Some(Cmd::Save), Some(Cmd::SaveAs), Some(Cmd::CloseTab), None, Some(Cmd::Export), Some(Cmd::ExportSelected), Some(Cmd::ExportGame), None, Some(Cmd::Settings)]),
-    ("編集", &[Some(Cmd::Undo), Some(Cmd::Redo), None, Some(Cmd::Cut), Some(Cmd::Copy), Some(Cmd::Paste), Some(Cmd::Duplicate), Some(Cmd::Delete), None, Some(Cmd::Transform), Some(Cmd::FlipH), Some(Cmd::FlipV)]),
+    ("編集", &[Some(Cmd::Undo), Some(Cmd::Redo), None, Some(Cmd::Cut), Some(Cmd::Copy), Some(Cmd::Paste), Some(Cmd::Duplicate), Some(Cmd::Delete), None, Some(Cmd::Transform), Some(Cmd::FlipH), Some(Cmd::FlipV), None, Some(Cmd::Restore), Some(Cmd::RestoreBit)]),
     ("レイヤー", &[Some(Cmd::Forward), Some(Cmd::Backward), Some(Cmd::Front), Some(Cmd::Back), None, Some(Cmd::Group), Some(Cmd::Ungroup), Some(Cmd::Clip), Some(Cmd::Lock), Some(Cmd::Visible), None, Some(Cmd::Sai), Some(Cmd::Reload), Some(Cmd::Split), None, Some(Cmd::AddScreen), Some(Cmd::DuplicateScreen), Some(Cmd::DeleteScreen)]),
     ("部品", &[Some(Cmd::MakePart), Some(Cmd::MakeButton), None, Some(Cmd::EnterPart), Some(Cmd::LeavePart), None, Some(Cmd::Slice), Some(Cmd::DropStates), None, Some(Cmd::MarkExport), Some(Cmd::ExportGame)]),
-    ("選択", &[Some(Cmd::SelectAll), Some(Cmd::Deselect)]),
-    ("効果", &[Some(Cmd::AddStroke), Some(Cmd::Shadow), Some(Cmd::Glow), Some(Cmd::Gradient), None, Some(Cmd::Vertical), None, Some(Cmd::ResetAdjust)]),
+    ("選択", &[Some(Cmd::SelectAll), Some(Cmd::Deselect), None, Some(Cmd::Tool(Tool::Region)), Some(Cmd::RegionKeep), Some(Cmd::RegionCut), Some(Cmd::RegionSplit)]),
+    ("効果", &[Some(Cmd::AddStroke), Some(Cmd::Shadow), Some(Cmd::Glow), Some(Cmd::Gradient), Some(Cmd::Blur), Some(Cmd::Line), None, Some(Cmd::Vertical), Some(Cmd::Ruby), None, Some(Cmd::ResetAdjust), Some(Cmd::ResetCurves)]),
     ("表示", &[Some(Cmd::ZoomIn), Some(Cmd::ZoomOut), Some(Cmd::Fit), Some(Cmd::FitScreen), Some(Cmd::Actual), None, Some(Cmd::FlipView), Some(Cmd::ResetRotation), Some(Cmd::HidePanels), None, Some(Cmd::LayersSide), Some(Cmd::Look), Some(Cmd::Labels), Some(Cmd::Pro)]),
     ("ヘルプ", &[Some(Cmd::Find), Some(Cmd::Keys), Some(Cmd::Practice), None, Some(Cmd::Inspect)]),
 ];
@@ -285,7 +318,7 @@ pub fn picture_of(tab: &Tab, ids: &[Id]) -> Option<(u32, u32, Vec<u8>, Point)> {
     let mut area: Option<Rect> = None;
     d.screens[0].layers.iter().for_each(|l| {
         l.visit(&mut |l| {
-            if let Some((px, [x, y])) = r.raster(&d, l).filter(|(px, _)| px.width() > 0) {
+            if let Some((px, [x, y])) = r.raster(l).filter(|(px, _)| px.width() > 0) {
                 let b = Rect::new(x as f64, y as f64, (x + px.width() as i32) as f64, (y + px.height() as i32) as f64);
                 area = Some(area.map_or(b, |a| a.union(b)));
             }
@@ -330,11 +363,19 @@ impl App {
             Cmd::EnterPart => one.is_some_and(|l| l.part().is_some()),
             Cmd::LeavePart => t.inside.is_some(),
             Cmd::Slice => one.is_some() && !is_text,
-            Cmd::AddStroke | Cmd::Shadow | Cmd::Glow | Cmd::Style(_) | Cmd::FlipH | Cmd::FlipV => t.sel.iter().any(|&i| t.doc.layer(i).is_some_and(|l| !l.is_folder())),
+            Cmd::AddStroke | Cmd::Shadow | Cmd::Glow | Cmd::Blur => !t.sel.is_empty(),
+            Cmd::Style(_) | Cmd::FlipH | Cmd::FlipV => t.sel.iter().any(|&i| t.doc.layer(i).is_some_and(|l| !l.is_folder())),
+            Cmd::RegionKeep | Cmd::RegionCut | Cmd::RegionSplit => t.region.is_some() && !t.sel.is_empty(),
+            Cmd::Restore => t.sel.iter().any(|&i| t.doc.layer(i).is_some_and(|l| l.mask.is_some())),
+            Cmd::RestoreBit => one.is_some_and(|l| l.mask.is_some()),
+            Cmd::Line => t.sel.iter().any(|&i| t.doc.layer(i).is_some_and(|l| matches!(l.content, Content::Shape(_)))),
+            Cmd::DropNode | Cmd::TurnNode => self.tool == Tool::Pen && t.drawing.is_none() && t.picked_node().is_some(),
+            Cmd::GoOn => self.tool == Tool::Pen && self.can_go_on(),
+            Cmd::ResetCurves => one.is_some_and(|l| !l.effects.curves.is_default()),
             Cmd::Gradient => t.sel.iter().any(|&i| t.doc.layer(i).is_some_and(|l| l.fill_ref().is_some())),
             Cmd::ResetAdjust => one.is_some_and(|l| l.effects.adjust != Adjust::default()),
             Cmd::Ungroup => one.is_some_and(Layer::is_folder),
-            Cmd::EditText | Cmd::Vertical => is_text,
+            Cmd::EditText | Cmd::Vertical | Cmd::Ruby => is_text,
             Cmd::Sai | Cmd::Reload => source.is_some(),
             Cmd::Split => {
                 one.is_some_and(|l| !l.is_folder()) && source.is_some_and(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("psd") || e.eq_ignore_ascii_case("psb")))
@@ -371,6 +412,8 @@ impl App {
                 | Cmd::Glow
                 | Cmd::Gradient
                 | Cmd::Vertical
+                | Cmd::Ruby
+                | Cmd::Blur
                 | Cmd::Style(_)
                 | Cmd::ZoomIn
                 | Cmd::ZoomOut
@@ -416,6 +459,17 @@ impl App {
             }
             Cmd::ExportGame => return self.dialog = Some(Dialog::Export(crate::dialogs::ExportState::game())),
             Cmd::MakePart | Cmd::MakeButton | Cmd::DropStates | Cmd::SetState(_) | Cmd::EnterPart | Cmd::LeavePart | Cmd::Slice | Cmd::MarkExport => return self.run_part(c),
+            Cmd::RegionKeep | Cmd::RegionCut | Cmd::RegionSplit => return self.run_region(c),
+            Cmd::RestoreBit => {
+                self.set_tool(Tool::Eraser);
+                self.back = true;
+                return self.say("薄く見えている所をなぞると、元に戻ります".into());
+            }
+            Cmd::GoOn => return self.go_on(),
+            Cmd::Ruby => {
+                (self.ruby_open, self.hidden, self.fold[1]) = (true, false, false);
+                return self.say("右の「ルビ」の欄に、読みを入れてください".into());
+            }
             Cmd::ExportSelected => return self.ask = Some(Ask::ExportSelected),
             Cmd::Sai => return self.open_in_sai(),
             Cmd::Reload => return self.reload_selected(),
@@ -433,6 +487,27 @@ impl App {
         let mut message = None;
         let mut undoable = false;
         match c {
+            Cmd::DropNode => t.picked_node().into_iter().for_each(|i| t.drop_node(i)),
+            Cmd::TurnNode => t.picked_node().into_iter().for_each(|i| t.turn_node(i)),
+            Cmd::Restore => {
+                t.edit_sel("消した部分を元に戻す", None, |l| l.mask = None);
+                self.back = false;
+                message = Some("消した部分を元に戻しました".into());
+            }
+            Cmd::Line => {
+                let width = self.set.line_width.max(1.0);
+                let on = t.sel.iter().filter_map(|&i| t.doc.layer(i)).find_map(|l| if let Content::Shape(s) = &l.content { Some(s.line.is_none()) } else { None });
+                t.edit_sel(if on == Some(true) { "線だけにする" } else { "中を塗る" }, None, |l| {
+                    if let Content::Shape(s) = &mut l.content {
+                        s.line = (on == Some(true)).then_some(width);
+                    }
+                });
+            }
+            Cmd::Blur => {
+                let on = t.one().is_none_or(|l| l.effects.blur <= 0.0);
+                t.edit_sel(if on { "ぼかす" } else { "ぼかしを外す" }, None, |l| l.effects.blur = if on { 8.0 } else { 0.0 });
+            }
+            Cmd::ResetCurves => t.edit_sel("トーンカーブを元に戻す", None, |l| l.effects.curves = Curves::default()),
             Cmd::Undo | Cmd::Redo => {
                 let (done, word) = if c == Cmd::Undo { (t.history.undo(&mut t.doc), "元に戻しました") } else { (t.history.redo(&mut t.doc), "やり直しました") };
                 message = done.map(|l| format!("{word}：{l}"));
@@ -470,6 +545,7 @@ impl App {
                 let ids = list.iter().filter(|l| l.visible && !l.locked).map(|l| l.id).collect();
                 t.select(ids);
             }
+            Cmd::Deselect if t.region.is_some() => t.region = None,
             Cmd::Deselect => t.select(vec![]),
             Cmd::Forward | Cmd::Backward | Cmd::Front | Cmd::Back => {
                 let label = if matches!(c, Cmd::Forward | Cmd::Front) { "前へ移動" } else { "後ろへ移動" };
@@ -579,8 +655,9 @@ impl App {
             Cmd::Style(n) => {
                 let style = &STYLES[n];
                 t.edit_sel(&format!("スタイル「{}」", style.name), None, |l| {
-                    let adjust = l.effects.adjust;
-                    l.effects = Effects { adjust, ..(style.effects)(look_scale(l)) };
+                    // 色合いやぼかしは、飾りとは別に決めた物なので残す
+                    let old = std::mem::take(&mut l.effects);
+                    l.effects = Effects { adjust: old.adjust, curves: old.curves, blur: old.blur, ..(style.effects)(look_scale(l)) };
                     if let (Some(to), Some(f)) = (style.fill, l.fill_mut()) {
                         *f = to;
                     }
@@ -679,6 +756,9 @@ impl App {
     fn copy(&mut self, ctx: &Context, cut: bool) {
         let t = &self.tabs[self.cur];
         let ids = t.doc.top_level(&t.sel);
+        if t.region.is_some() {
+            return self.copy_region(ctx, cut);
+        }
         let layers: Vec<Layer> = ids
             .iter()
             .filter_map(|&i| {
@@ -688,17 +768,43 @@ impl App {
             })
             .collect();
         let image = picture_of(t, &ids).map(|(w, h, px, _)| (w, h, px)).unwrap_or_default();
-        if image.0 > 0 {
-            // sai2など、他のソフトにもそのまま貼れるようにする
-            let img = eframe::egui::ColorImage::from_rgba_unmultiplied([image.0 as usize, image.1 as usize], &image.2);
-            ctx.send_cmd(OutputCommand::CopyImage(img));
-        }
-        self.clipboard = Some(Clipboard { layers, assets: t.doc.assets.clone(), image });
+        self.keep_copy(ctx, layers, image);
         if cut {
             self.run(Cmd::Delete, ctx);
         } else {
             self.say("コピーしました".into());
         }
+    }
+
+    /// 囲んだ部分だけをコピーする。
+    fn copy_region(&mut self, ctx: &Context, cut: bool) {
+        let Some((doc, ids)) = self.region_piece() else { return self.say("囲んだ所に、選んだものがありません".into()) };
+        let mut t = Tab::new(0, "", doc, self.fonts.clone());
+        t.sel = ids.clone();
+        let layers = ids
+            .iter()
+            .filter_map(|&i| {
+                let mut l = t.doc.layer(i)?.clone();
+                l.translate(t.origin(i));
+                Some(l)
+            })
+            .collect();
+        let image = picture_of(&t, &ids).map(|(w, h, px, _)| (w, h, px)).unwrap_or_default();
+        self.keep_copy(ctx, layers, image);
+        if cut {
+            self.run(Cmd::RegionCut, ctx);
+        } else {
+            self.say("囲んだ部分をコピーしました".into());
+        }
+    }
+
+    fn keep_copy(&mut self, ctx: &Context, layers: Vec<Layer>, image: (u32, u32, Vec<u8>)) {
+        if image.0 > 0 {
+            // sai2など、他のソフトにもそのまま貼れるようにする
+            let img = eframe::egui::ColorImage::from_rgba_unmultiplied([image.0 as usize, image.1 as usize], &image.2);
+            ctx.send_cmd(OutputCommand::CopyImage(img));
+        }
+        self.clipboard = Some(Clipboard { layers, assets: self.tabs[self.cur].doc.assets.clone(), image });
     }
 
     pub fn paste(&mut self) {
@@ -759,8 +865,7 @@ pub fn look_scale(l: &Layer) -> f64 {
     match &l.content {
         Content::Text(t) => (t.size / 80.0).max(0.2),
         Content::Shape(s) => (s.w.min(s.h) / 120.0).clamp(0.3, 6.0),
-        Content::Image { .. } => 1.0,
-        Content::Folder(_) => 1.0,
+        Content::Image { .. } | Content::Paint { .. } | Content::Folder(_) => 1.0,
     }
 }
 

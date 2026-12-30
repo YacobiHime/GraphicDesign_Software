@@ -73,11 +73,16 @@ pub fn open_picture(path: &Path) -> Result<Picture> {
 
 /// PNGにする。`fast`は、保存の待ち時間を減らすための軽い圧縮。
 pub fn png(w: u32, h: u32, px: &[u8], fast: bool) -> Result<Vec<u8>> {
+    encode(w, h, px, fast, ExtendedColorType::Rgba8)
+}
+/// 白黒の濃さだけのPNGにする。
+pub(crate) fn png_gray(w: u32, h: u32, px: &[u8]) -> Result<Vec<u8>> {
+    encode(w, h, px, true, ExtendedColorType::L8)
+}
+fn encode(w: u32, h: u32, px: &[u8], fast: bool, color: ExtendedColorType) -> Result<Vec<u8>> {
     let mut out = vec![];
     let level = if fast { CompressionType::Fast } else { CompressionType::Default };
-    PngEncoder::new_with_quality(&mut out, level, FilterType::Adaptive)
-        .write_image(px, w, h, ExtendedColorType::Rgba8)
-        .map_err(|e| Error(format!("PNGにできませんでした。{e}")))?;
+    PngEncoder::new_with_quality(&mut out, level, FilterType::Adaptive).write_image(px, w, h, color).map_err(|e| Error(format!("PNGにできませんでした。{e}")))?;
     Ok(out)
 }
 

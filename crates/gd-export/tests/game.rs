@@ -14,7 +14,7 @@ fn fonts() -> Arc<Fonts> {
 fn button(d: &mut Document, at: [f64; 2], size: [f64; 2], name: &str, label: &str) -> Id {
     let back = d.new_id();
     let fill = Fill::Gradient { a: Color::hex(0x5a7cff), b: Color::hex(0x1a2a80), angle: 90.0 };
-    let mut l = Layer::new(back, Content::Shape(Shape { kind: ShapeKind::Rect, w: size[0], h: size[1], radius: size[1] / 2.0, fill }));
+    let mut l = Layer::new(back, Content::Shape(Shape { kind: ShapeKind::Rect, w: size[0], h: size[1], radius: size[1] / 2.0, fill, ..Default::default() }));
     l.xf = Xf::at(at[0], at[1]);
     l.effects.strokes.push(Stroke { width: 3.0, color: Color::hex(0xffd070), corner: Default::default() });
     l.effects.shadow = Some(Shadow { dx: 0.0, dy: 5.0, blur: 6.0, color: Color::BLACK, opacity: 0.6 });
@@ -30,6 +30,7 @@ fn button(d: &mut Document, at: [f64; 2], size: [f64; 2], name: &str, label: &st
         vertical: false,
         line_height: 1.25,
         spacing: 0.0,
+        ruby: vec![],
     };
     let mut l = Layer::new(text, Content::Text(t));
     l.xf = Xf::at(at[0] + size[0] / 2.0, at[1] + size[1] / 2.0 - 15.0);
@@ -234,7 +235,7 @@ fn atlas_holds_everything_once() {
 fn materials_inside_a_window_are_taken_out() {
     let (mut doc, ids) = title();
     let back = doc.new_id();
-    let mut l = Layer::new(back, Content::Shape(Shape { kind: ShapeKind::Rect, w: 300.0, h: 290.0, radius: 12.0, fill: Fill::Solid(Color::hex(0x202040)) }));
+    let mut l = Layer::new(back, Content::Shape(Shape { kind: ShapeKind::Rect, w: 300.0, h: 290.0, radius: 12.0, fill: Fill::Solid(Color::hex(0x202040)), ..Default::default() }));
     l.xf = Xf::at(20.0, 15.0);
     doc.screens[0].layers.insert(0, l);
     let w = doc.make_part(&[back, ids[0], ids[1], ids[2]]).unwrap();

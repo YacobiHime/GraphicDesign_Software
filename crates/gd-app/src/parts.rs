@@ -121,7 +121,8 @@ impl App {
             let bright = |c: Color| c.0[0] as u32 * 3 + c.0[1] as u32 * 6 + c.0[2] as u32 > 1700;
             let ink = if s.fill.first().is_some_and(bright) { Color::hex(0x1b2057) } else { Color::WHITE };
             let size = (b.height() * 0.42).min(b.width() * 0.26).clamp(8.0, 400.0).round();
-            let text = Text { text: "ボタン".into(), font, weight, size, fill: Fill::Solid(ink), align: Align::Center, vertical: false, line_height: 1.25, spacing: 0.0 };
+            let text =
+                Text { text: "ボタン".into(), font, weight, size, fill: Fill::Solid(ink), align: Align::Center, vertical: false, line_height: 1.25, spacing: 0.0, ruby: vec![] };
             let mut l = Layer::new(0, Content::Text(text));
             if let Some(own) = t.renderer.local_box(&t.doc, &l) {
                 l.xf.pin(own.center(), b.center() - origin);

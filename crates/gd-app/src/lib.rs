@@ -8,6 +8,7 @@ pub mod jobs;
 mod materials;
 mod panels;
 mod parts;
+mod retouch;
 mod sample;
 pub mod state;
 pub mod textedit;
@@ -96,6 +97,18 @@ pub struct App {
     drag_base: Option<Document>,
     typing_before: Option<Document>,
     hover: Option<Id>,
+    /// 消しゴムで、消した所を戻すか
+    pub back: bool,
+    /// 「ルビ」の欄を開いているか
+    ruby_open: bool,
+    /// トーンカーブで変える色（0:全体 1:赤 2:緑 3:青）
+    curve: usize,
+    /// キャンバスの上の、ペン先の位置
+    cursor_at: Option<egui::Pos2>,
+    /// 今のペンの筆圧
+    force: Option<f32>,
+    /// 最後に描き終えた所。Shiftを押しながら押すと、ここからつなぐ
+    last_tip: Option<(u64, Id, gd_core::brush::Tip)>,
     guides: Vec<[Point; 2]>,
     row_drag: Option<Id>,
     rename: Option<(Id, String, bool)>,
@@ -150,6 +163,12 @@ impl App {
             drag_base: None,
             typing_before: None,
             hover: None,
+            back: false,
+            ruby_open: false,
+            curve: 0,
+            cursor_at: None,
+            force: None,
+            last_tip: None,
             guides: vec![],
             row_drag: None,
             rename: None,

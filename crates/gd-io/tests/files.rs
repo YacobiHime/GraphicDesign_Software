@@ -5,7 +5,10 @@ use std::{
 };
 
 use ag_psd::psd as raw;
-use gd_core::*;
+use gd_core::{
+    kurbo::{Affine, Point},
+    *,
+};
 use gd_io::*;
 use gd_render::Renderer;
 use gd_text::Fonts;
@@ -159,7 +162,7 @@ fn updating_keeps_what_the_user_added() {
     l.effects.glow = Some(Glow { color: Color::WHITE, blur: 4.0 });
     for (name, under) in [("文字A", "体"), ("文字B", "体"), ("枠", "背景")] {
         let id = doc.new_id();
-        let mut n = Layer::new(id, Content::Shape(Shape { kind: ShapeKind::Rect, w: 5.0, h: 5.0, radius: 0.0, fill: Fill::Solid(Color::WHITE) }));
+        let mut n = Layer::new(id, Content::Shape(Shape { kind: ShapeKind::Rect, w: 5.0, h: 5.0, radius: 0.0, fill: Fill::Solid(Color::WHITE), ..Default::default() }));
         n.name = name.into();
         let to = find(&doc, under).unwrap();
         doc.screens[0].layers.push(n);
@@ -205,6 +208,7 @@ fn sample(dir: &Path) -> (Document, PathBuf) {
             vertical: true,
             line_height: 1.2,
             spacing: 0.0,
+            ruby: vec![],
         }),
     );
     t.effects = (STYLES[2].effects)(0.2);
@@ -243,6 +247,65 @@ fn a_saved_work_opens_the_same() {
     // 元の絵がなくなっても、作品は開ける
     std::fs::remove_file(to.path().join("絵.png")).unwrap();
     assert_eq!(load(&to.path().join("作品.gda")).unwrap().missing, [art]);
+}
+
+#[test]
+fn drawings_masks_and_ruby_are_saved() {
+    use gd_core::brush::{Tip, Trace, hide, paint};
+    let dir = tempfile::tempdir().unwrap();
+    let (mut doc, _) = sample(dir.path());
+    let stroke = |x: f64, y: f64| {
+        let mut t = Trace::new(Affine::IDENTITY, 0.5, 0.0, [-500, -500, 500, 500]);
+        t.push(Tip { at: Point::new(x, y), size: 9.0, flow: 0.7 });
+        t
+    };
+    // 画面の左上より外まで描いた絵
+    let mut px = Cells::<4>::new(0);
+    stroke(-3.0, 2.0).apply(&Cells::new(0), &mut px, paint(Color::rgb(200, 30, 90), 1.0));
+    let id = doc.new_id();
+    doc.screens[0].layers.push(Layer::new(id, Content::Paint { px: Arc::new(px) }));
+    // 消しゴムで一部を隠した絵と、囲んだ所だけを残した文字と、全部を隠した空の絵
+    for (i, base) in [(0, 0), (1, 255)] {
+        let l = &mut doc.screens[0].layers[i];
+        let mut m = l.new_mask();
+        let mut h = Cells::<1>::new(base);
+        if base == 0 {
+            stroke(1.0, 1.0).apply(&Cells::new(0), &mut h, hide(1.0));
+        } else {
+            h.edit([-30, 0, 2, 20], |_, _, row| row.fill(0));
+        }
+        m.hide = Arc::new(h);
+        l.mask = Some(m);
+    }
+    let id = doc.new_id();
+    let mut l = Layer::new(id, Content::Paint { px: Arc::default() });
+    l.mask = Some(Mask { hide: Arc::new(Cells::new(255)), ..l.new_mask() });
+    doc.screens[0].layers.push(l);
+    if let Content::Text(t) = &mut doc.screens[0].layers[1].content {
+        t.set_ruby(0, 6, "つきよ");
+    }
+
+    let path = dir.path().join("作品.gda");
+    let saver = Saver::default();
+    saver.save(&doc, &path, None).unwrap();
+    saver.save(&doc, &path, None).unwrap();
+    let got = load(&path).unwrap().document;
+    let (a, b) = (&doc.screens[0].layers, &got.screens[0].layers);
+    let whole = [-256, -256, 256, 256];
+    for (a, b) in a.iter().zip(b) {
+        assert_eq!((a.xf, &a.effects), (b.xf, &b.effects));
+        match (a.paint(), b.paint()) {
+            (Some(a), Some(b)) => assert!(a.ink() == b.ink() && a.flat(whole) == b.flat(whole)),
+            (a, b) => assert!(a.is_none() && b.is_none()),
+        }
+        match (&a.mask, &b.mask) {
+            (Some(a), Some(b)) => assert!(a.at == b.at && a.hide.base() == b.hide.base() && a.hide.flat(whole) == b.hide.flat(whole)),
+            (a, b) => assert!(a.is_none() && b.is_none()),
+        }
+    }
+    assert!(matches!(&b[1].content, Content::Text(t) if t.ruby_of(0, 6) == Some("つきよ")));
+    let r = |d: &Document| Renderer::new(fonts()).scenes(d).remove(0).flatten();
+    assert_eq!(r(&got), r(&doc), "開き直しても同じ見た目");
 }
 
 #[test]

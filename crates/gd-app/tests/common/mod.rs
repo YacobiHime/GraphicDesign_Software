@@ -165,7 +165,7 @@ impl Window {
 pub const CTRL: Modifiers = Modifiers { alt: false, ctrl: true, shift: false, mac_cmd: false, command: true };
 
 pub fn shape(id: Id, x: f64, y: f64, w: f64, h: f64, c: u32) -> Layer {
-    let mut l = Layer::new(id, Content::Shape(Shape { kind: ShapeKind::Rect, w, h, radius: 0.0, fill: Fill::Solid(Color::hex(c)) }));
+    let mut l = Layer::new(id, Content::Shape(Shape { kind: ShapeKind::Rect, w, h, radius: 0.0, fill: Fill::Solid(Color::hex(c)), ..Default::default() }));
     l.xf = Xf::at(x, y);
     l
 }
@@ -180,6 +180,7 @@ pub fn text(id: Id, x: f64, y: f64, size: f64, s: &str) -> Layer {
         vertical: false,
         line_height: 1.25,
         spacing: 0.0,
+        ruby: vec![],
     };
     let mut l = Layer::new(id, Content::Text(t));
     l.xf = Xf::at(x, y);

@@ -1,5 +1,9 @@
 //! キャンバス。押す・引く・選ぶ、の動きと、枠やつまみの表示。
 
+mod paint;
+mod pen;
+mod region;
+
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, Event, EventFilter, IMEPurpose, Id as WId, Key, Modifiers, Order, PointerButton, Pos2, Rect as SRect, Sense, Shape as Draw, Stroke as Pen,
     StrokeKind, Ui, output::IMEOutput, pos2, vec2,
@@ -12,7 +16,7 @@ use gd_core::{
 use crate::{
     App,
     commands::{self, Cmd},
-    state::{SHAPES, Tool},
+    state::{Drawing, Region, SHAPES, Tool},
     textedit::{Next, TextEditing, text_of},
     theme::{bold, font, pal},
     widgets::{Tip, icon_text, sized_icon, tip, twice},
@@ -80,6 +84,27 @@ enum Kind {
         side: usize,
     },
     Caret,
+    Brush(Box<paint::Stroke>),
+    BrushSize {
+        from: f64,
+    },
+    Region {
+        old: Option<Region>,
+        /// 囲みの中を押したので、囲みを動かす
+        inside: bool,
+        pts: Vec<Point>,
+    },
+    /// ペンで点を置く
+    Pen {
+        old: Option<Drawing>,
+        node: usize,
+        closing: bool,
+    },
+    /// ペンの線の点を動かす。`base`は、点を足した後の作品
+    Node {
+        grab: pen::Grab,
+        base: Option<Document>,
+    },
 }
 
 /// つまみの場所。角と辺を交互に、左上から時計回り。
@@ -106,8 +131,20 @@ fn angle(c: Pos2, p: Pos2) -> f64 {
 impl App {
     pub fn set_tool(&mut self, t: Tool) {
         self.finish_typing();
+        if t != self.tool {
+            for t in &mut self.tabs {
+                (t.region, t.drawing) = (None, None);
+            }
+            self.back = false;
+        }
         self.tool = t;
         self.hover = None;
+        // 触れない所に描こうとする前に、選んでいる物が何かを確かめられるようにする
+        if t == Tool::Pen
+            && let Some(t) = self.tabs.get_mut(self.cur)
+        {
+            t.node = None;
+        }
     }
 
     pub fn canvas(&mut self, ui: &mut Ui) {
@@ -151,7 +188,10 @@ impl App {
             return;
         }
 
-        self.tabs[self.cur].refresh();
+        let back = self.tool == Tool::Eraser && self.back && self.dialog.is_none();
+        let t = &mut self.tabs[self.cur];
+        t.renderer.ghost = t.one().filter(|l| back && l.mask.is_some()).map(|l| l.id);
+        t.refresh();
         let q = ui.painter_at(rect);
         {
             let t = &mut self.tabs[self.cur];
@@ -168,6 +208,7 @@ impl App {
         self.typing_overlay(ui, &q, focused);
         self.context_menu(&res);
         self.task_bar(ui, rect);
+        self.region_bar(ui, rect);
         self.trail(ui, rect);
         self.coach(ui, rect);
     }
@@ -195,7 +236,9 @@ impl App {
                 let fonts = self.fonts.clone();
                 let Some(text) = text_of(&mut t.doc, ed.id) else { continue };
                 let was = (ed.caret, ed.anchor, text.text.len());
+                let old = if text.ruby.is_empty() { None } else { Some(text.text.clone()) };
                 let next = ed.event(e, text, &fonts);
+                old.into_iter().for_each(|o| text.follow(&o));
                 if was != (ed.caret, ed.anchor, text.text.len()) || matches!(e, Event::Ime(_)) {
                     ed.touched = time;
                 }
@@ -250,10 +293,27 @@ impl App {
             }
             return;
         }
+        let drawing = self.tool == Tool::Pen && self.tabs[self.cur].drawing().is_some();
+        if !ctrl && !m.alt && matches!(self.tool, Tool::Brush | Tool::Eraser) {
+            let number = [Key::Num0, Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
+            match key {
+                Key::OpenBracket => return self.brush_mut().step(false),
+                Key::CloseBracket => return self.brush_mut().step(true),
+                k => {
+                    if let Some(n) = number.iter().position(|n| *n == k) {
+                        return self.brush_mut().opacity = if n == 0 { 100.0 } else { n as f64 * 10.0 };
+                    }
+                }
+            }
+        }
         match key {
             Key::Escape => {
                 if self.drag.is_some() {
                     self.cancel_drag();
+                } else if self.tabs[self.cur].region.is_some() {
+                    self.tabs[self.cur].region = None;
+                } else if drawing {
+                    self.tabs[self.cur].drawing = None;
                 } else if self.tool != Tool::Select {
                     self.set_tool(Tool::Select);
                 } else if self.tabs[self.cur].inside.is_some() {
@@ -263,6 +323,15 @@ impl App {
                 }
                 return;
             }
+            Key::Enter if drawing => return self.tabs[self.cur].drawing = None,
+            Key::Backspace | Key::Delete if self.drag.is_some() => return,
+            Key::Backspace | Key::Delete if drawing => {
+                self.tabs[self.cur].step_back();
+                return;
+            }
+            Key::Delete | Key::Backspace if self.tool == Tool::Pen && self.enabled(Cmd::DropNode) => return self.run(Cmd::DropNode, ctx),
+            Key::Delete | Key::Backspace if self.enabled(Cmd::RegionCut) => return self.run(Cmd::RegionCut, ctx),
+            Key::N if !ctrl && !m.alt && !m.shift => return self.run(Cmd::Tool(Tool::Brush), ctx),
             Key::Enter if self.enabled(Cmd::EnterPart) => return self.run(Cmd::EnterPart, ctx),
             Key::Enter => return self.run(Cmd::EditText, ctx),
             _ => {}
@@ -281,15 +350,22 @@ impl App {
         let (pos, m, space, time) = ctx.input(|i| (i.pointer.interact_pos(), i.modifiers, i.key_down(Key::Space), i.time));
         let typing = self.tabs[self.cur].typing.is_some();
         let space = space && focused && !typing;
-        // ペンは、離すと同時に位置も消える
-        let Some(pos) = pos else {
-            self.hover = None;
+        // ペンは、離すと同時に位置も消える。1回の描画の間に押して離した時は、押した所を使う
+        let tap = pos.is_none().then(|| {
+            ctx.input(|i| i.events.iter().find_map(|e| if let Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, .. } = e { Some(*pos) } else { None }))
+                .filter(|p| res.rect.contains(*p) && ctx.layer_id_at(*p) == Some(res.layer_id))
+        });
+        let tap = tap.flatten();
+        let Some(pos) = pos.or(tap) else {
+            (self.hover, self.cursor_at) = (None, None);
             if self.drag.is_some() {
+                self.draw_on(ctx);
                 self.drop_drag();
             }
             return;
         };
-        let over = res.contains_pointer();
+        let over = res.contains_pointer() || tap.is_some();
+        self.cursor_at = Some(pos).filter(|_| (over && !space) || self.drag.is_some());
         if over {
             // 拡大・縮小。Shiftを押している間は横に動かす
             let (scroll, zoom) = ctx.input(|i| (i.smooth_scroll_delta(), i.zoom_delta()));
@@ -327,6 +403,7 @@ impl App {
         }
         if self.drag.is_some() {
             self.drag_to(pos, d, m);
+            self.draw_on(ctx);
             if released || !ctx.input(|i| i.pointer.any_down()) {
                 self.drop_drag();
             }
@@ -334,9 +411,16 @@ impl App {
         if over && twice(&res) && self.tool == Tool::Select && !m.shift && !space && self.tabs[self.cur].typing.is_none() {
             self.open_at(pos, d);
         }
-        self.hover = (over && self.drag.is_none() && !space && matches!(self.tool, Tool::Select | Tool::Fill | Tool::Text)).then(|| self.tabs[self.cur].hit(d)).flatten();
+        let t = &self.tabs[self.cur];
+        let picks = match self.tool {
+            Tool::Select | Tool::Fill | Tool::Text => true,
+            Tool::Eraser => t.sel.is_empty(),
+            Tool::Region => t.sel.is_empty() && t.region.is_none(),
+            _ => false,
+        };
+        self.hover = (over && self.drag.is_none() && !space && picks).then(|| self.tabs[self.cur].hit(d)).flatten();
         // 押すと部品ごと選ばれることを、枠で先に見せる
-        if self.tool == Tool::Select && !(m.command && m.shift) {
+        if matches!(self.tool, Tool::Select | Tool::Eraser | Tool::Region) && !(m.command && m.shift) {
             self.hover = self.hover.map(|i| self.tabs[self.cur].unit(i));
         }
         if over || self.drag.is_some() {
@@ -376,8 +460,14 @@ impl App {
         }
         self.finish_typing();
         let ctrl = m.command || m.ctrl;
-        if m.alt && self.tool != Tool::Select && !ctrl {
+        let brush = matches!(self.tool, Tool::Brush | Tool::Eraser);
+        if m.alt && !ctrl && !matches!(self.tool, Tool::Select | Tool::Pen | Tool::Eraser | Tool::Region) {
             return self.pick_color(d);
+        }
+        // sai2と同じ、Ctrl+Alt+ドラッグでの大きさの変更
+        if ctrl && m.alt && brush {
+            let from = self.brush().size;
+            return self.begin(pos, d, Kind::BrushSize { from });
         }
         // どの道具でも、Ctrlを押しながら引けば動かせる（sai2と同じ）
         if ctrl {
@@ -402,6 +492,9 @@ impl App {
                 self.start_typing_fresh();
             }
             Tool::Shape => self.begin(pos, d, Kind::Shape { id: None }),
+            Tool::Region => self.down_region(pos, d),
+            Tool::Pen => self.down_pen(pos, d, m.alt, m.shift),
+            Tool::Brush | Tool::Eraser => self.down_brush(pos, d, m.shift),
             Tool::Fill => self.fill_at(d),
             Tool::Drop => self.pick_color(d),
             Tool::Screen => {
@@ -524,10 +617,27 @@ impl App {
         if !g.moved && pos.distance(g.from) < 4.0 && !matches!(g.kind, Kind::Pan { .. } | Kind::Spin { .. } | Kind::Caret) {
             return;
         }
+        if matches!(g.kind, Kind::Brush(_)) {
+            return;
+        }
         let first = !g.moved;
         g.moved = true;
         let ctrl = m.command || m.ctrl;
+        if matches!(g.kind, Kind::BrushSize { .. } | Kind::Region { .. } | Kind::Pen { .. } | Kind::Node { .. }) {
+            // 道具ごとの処理は、引いている物を一度外してから渡す
+            let Some(mut g) = self.drag.take() else { return };
+            match &mut g.kind {
+                Kind::BrushSize { from } => self.drag_size(*from, (pos.x - g.from.x) as f64),
+                Kind::Region { old, inside, pts } => self.drag_region(g.start, d, m.shift, old.as_ref().filter(|_| *inside), pts),
+                Kind::Pen { node, closing, .. } => self.drag_pen(g.start, d, *node, *closing, m.shift),
+                Kind::Node { grab, base } => self.drag_node(base.as_ref().unwrap_or(&g.before), g.start, d, *grab, m.shift, m.alt),
+                _ => {}
+            }
+            self.drag = Some(g);
+            return;
+        }
         match &mut g.kind {
+            Kind::Brush(_) | Kind::BrushSize { .. } | Kind::Region { .. } | Kind::Pen { .. } | Kind::Node { .. } => {}
             Kind::Pan { x, y } => {
                 let v = pos - g.from;
                 (t.view.x, t.view.y) = (*x + v.x as f64, *y + v.y as f64);
@@ -628,7 +738,7 @@ impl App {
                     }
                     let at = t.anchor();
                     let i = t.doc.new_id();
-                    let s = Shape { kind, w, h, radius: 0.0, fill: Fill::Solid(self.color) };
+                    let s = Shape { kind, w, h, radius: 0.0, fill: Fill::Solid(self.color), ..Default::default() };
                     t.doc.insert(at, Layer::new(i, Content::Shape(s)));
                     i
                 });
@@ -670,9 +780,16 @@ impl App {
     fn drop_drag(&mut self) {
         self.guides.clear();
         self.drag_base = None;
+        self.end_stroke();
         let Some(g) = self.drag.take() else { return };
+        let erase = self.tool == Tool::Eraser;
         let t = &mut self.tabs[self.cur];
         let label = match &g.kind {
+            Kind::Brush(s) => s.label(erase),
+            Kind::Pen { closing: true, .. } => "線を閉じる",
+            Kind::Pen { .. } => "ペンで描く",
+            Kind::Node { base: Some(_), .. } => "点を追加",
+            Kind::Node { .. } => "線の形を変更",
             Kind::Move { .. } => "移動",
             Kind::Resize { .. } => "大きさを変更",
             Kind::Turn { .. } => "回転",
@@ -707,6 +824,8 @@ impl App {
                 }
                 t.select(all);
             }
+            Kind::Brush(s) => self.settle_stroke(*s, &g.before),
+            Kind::Region { .. } => self.drop_region(g.moved, g.start),
             Kind::Shape { id } => {
                 let id = id.unwrap_or_else(|| {
                     // 押しただけの時は、ちょうどよい大きさで置く
@@ -718,7 +837,7 @@ impl App {
                     let w = if kind == ShapeKind::Rect { h * 2.0 } else { h };
                     let at = t.anchor();
                     let i = t.doc.new_id();
-                    let shape = Shape { kind, w, h, radius: if round { (h * 0.2).round() } else { 0.0 }, fill: Fill::Solid(self.color) };
+                    let shape = Shape { kind, w, h, radius: if round { (h * 0.2).round() } else { 0.0 }, fill: Fill::Solid(self.color), ..Default::default() };
                     let mut l = Layer::new(i, Content::Shape(shape));
                     l.xf = Xf::at((g.start.x - s.origin().x - w / 2.0).round(), (g.start.y - s.origin().y - h / 2.0).round());
                     t.doc.insert(at, l);
@@ -750,6 +869,13 @@ impl App {
             let t = &mut self.tabs[self.cur];
             t.doc = g.before;
             t.tidy();
+            match g.kind {
+                Kind::Brush(s) => t.select(s.sel()),
+                Kind::BrushSize { from } => self.brush_mut().size = from,
+                Kind::Region { old, .. } => t.region = old,
+                Kind::Pen { old, .. } => t.drawing = old,
+                _ => {}
+            }
         }
     }
 
@@ -770,7 +896,7 @@ impl App {
         let Some(q) = t.quad(&ids) else { return vec![] };
         // 文字とまとまりは縦横の比を保つので、角だけを出す
         // 伸ばせる部品は、辺を引くと角を保って伸びる
-        let sides = t.one().is_some_and(|l| matches!(l.content, Content::Image { .. } | Content::Shape(_)) || l.part().is_some_and(|p| p.slice.is_some()));
+        let sides = t.one().is_some_and(|l| matches!(l.content, Content::Image { .. } | Content::Shape(_) | Content::Paint { .. }) || l.part().is_some_and(|p| p.slice.is_some()));
         let v = t.view;
         let at = |u, w| v.to_screen(lerp(&q, u, w));
         let mut out: Vec<_> = vec![];
@@ -814,6 +940,8 @@ impl App {
                 if self.hover.is_some() { CursorIcon::Move } else { CursorIcon::Default }
             }
             Tool::Screen if self.tabs[self.cur].doc.screens.iter().any(|s| s.rect().contains(d)) => CursorIcon::Move,
+            Tool::Region if self.tabs[self.cur].region.as_ref().is_some_and(|r| kurbo::Shape::contains(&r.path, d)) => CursorIcon::Move,
+            Tool::Pen if self.tabs[self.cur].drawing.is_none() && self.grab_at(pos).is_some() => CursorIcon::Move,
             _ => CursorIcon::Crosshair,
         }
     }
@@ -834,8 +962,10 @@ impl App {
         t.select(vec![id]);
         self.drag = None;
         // 絵の上では何もしない。うっかり2回押しただけで、sai2が開くと驚くため
-        if matches!(t.doc.layer(id).map(|l| &l.content), Some(Content::Text(_))) {
-            self.start_typing();
+        match t.doc.layer(id).map(|l| &l.content) {
+            Some(Content::Text(_)) => self.start_typing(),
+            Some(Content::Shape(s)) if s.kind == ShapeKind::Path => self.set_tool(Tool::Pen),
+            _ => {}
         }
     }
 
@@ -893,7 +1023,7 @@ impl App {
         // 絵の大きさによらず、見た目が同じくらいの大きさで始める
         let size = (s.width.min(s.height) as f64 / 12.0).clamp(12.0, 400.0).round();
         let p = at - s.origin();
-        let content = Text { text, font: family, weight, size, fill: Fill::Solid(color), align: Align::Start, vertical: false, line_height: 1.25, spacing: 0.0 };
+        let content = Text { text, font: family, weight, size, fill: Fill::Solid(color), align: Align::Start, vertical: false, line_height: 1.25, spacing: 0.0, ruby: vec![] };
         t.add("文字を追加", Content::Text(content), |l| l.xf = Xf::at(p.x.round(), (p.y - size * 0.62).round()));
     }
 
@@ -929,7 +1059,9 @@ impl App {
         if let Some(r) = ed.preedit.clone()
             && let Some(text) = text_of(&mut t.doc, ed.id)
         {
+            let old = text.text.clone();
             text.text.replace_range(r, "");
+            text.follow(&old);
         }
         let empty = text_of(&mut t.doc, ed.id).is_none_or(|x| x.text.trim().is_empty());
         if empty {
@@ -1050,7 +1182,9 @@ impl App {
         {
             line(&c, Pen::new(1.5, p.acc.gamma_multiply(0.75)));
         }
-        if !typing {
+        // 描く間は、枠がじゃまにならないようにする
+        let framed = !typing && !matches!(self.tool, Tool::Brush | Tool::Pen);
+        if framed {
             for id in t.sel.clone() {
                 if let Some(c) = t.quad(&[id]) {
                     line(&c, Pen::new(1.6, p.acc));
@@ -1088,6 +1222,11 @@ impl App {
             let c = [Point::new(a.x0, a.y0), Point::new(a.x1, a.y0), Point::new(a.x1, a.y1), Point::new(a.x0, a.y1)].map(|p| v.to_screen(p));
             q.add(Draw::convex_polygon(c.to_vec(), p.acc.gamma_multiply(0.14), Pen::new(1.0, p.acc)));
         }
+        region::ants(q, &self.tabs[self.cur]);
+        if self.tool == Tool::Pen {
+            self.pen_overlay(q, p.acc);
+        }
+        self.brush_ring(q);
     }
 
     fn context_menu(&mut self, res: &egui::Response) {
@@ -1269,6 +1408,16 @@ impl App {
                             let (i, s) = if x.vertical { ("horz", "横書きに") } else { ("vert", "縦書きに") };
                             b(ui, Cmd::Vertical, i, s, false);
                         }
+                        Some(Content::Shape(s)) if s.kind == ShapeKind::Path => {
+                            b(ui, Cmd::Tool(Tool::Pen), "pen", "点を直す", true);
+                            b(ui, Cmd::Line, "shape", if s.line.is_some() { "中を塗る形にする" } else { "線だけにする" }, false);
+                            b(ui, Cmd::AddStroke, "shape", "縁取りを追加", false);
+                        }
+                        Some(Content::Paint { .. }) => {
+                            b(ui, Cmd::Tool(Tool::Brush), "brush", "続きを描く", true);
+                            b(ui, Cmd::Tool(Tool::Eraser), "eraser", "消す", false);
+                            b(ui, Cmd::AddStroke, "shape", "縁取りを追加", false);
+                        }
                         Some(Content::Shape(s)) => {
                             b(ui, Cmd::AddStroke, "shape", "縁取りを追加", true);
                             b(ui, Cmd::Gradient, "fill", if matches!(s.fill, Fill::Gradient { .. }) { "1色にする" } else { "グラデーション" }, false);
@@ -1278,7 +1427,8 @@ impl App {
                             if self.enabled(Cmd::Sai) {
                                 b(ui, Cmd::Sai, "image", "sai2で開く", true);
                             }
-                            b(ui, Cmd::AddStroke, "shape", "縁取りを追加", false);
+                            b(ui, Cmd::Tool(Tool::Region), "crop", "一部を切り抜く", false);
+                            b(ui, Cmd::Tool(Tool::Brush), "brush", "上に描く", false);
                             if full {
                                 b(ui, Cmd::Tool(Tool::Text), "text", "文字を置く", false);
                             } else {

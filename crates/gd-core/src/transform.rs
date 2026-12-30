@@ -14,6 +14,7 @@ impl Effects {
         if let Some(g) = &mut self.glow {
             g.blur *= k;
         }
+        self.blur *= k;
     }
 }
 
@@ -21,13 +22,19 @@ impl Layer {
     /// 画面座標の点`c`を中心に、`k`倍にして`deg`度回す。フォルダは中身ごと変わる。
     pub fn transform(&mut self, c: Point, k: f64, deg: f64) {
         let turn = Affine::rotate(deg.to_radians());
+        let whole = Affine::translate(c.to_vec2()) * turn * Affine::scale(k) * Affine::translate(-c.to_vec2());
         self.visit_mut(&mut |l| {
             match &mut l.content {
-                Content::Image { .. } => (l.xf.sx, l.xf.sy) = (l.xf.sx * k, l.xf.sy * k),
+                Content::Image { .. } | Content::Paint { .. } => (l.xf.sx, l.xf.sy) = (l.xf.sx * k, l.xf.sy * k),
                 Content::Text(t) => t.size *= k,
-                Content::Shape(s) => (s.w, s.h, s.radius) = (s.w * k, s.h * k, s.radius * k),
+                Content::Shape(s) => {
+                    (s.w, s.h, s.radius) = (s.w * k, s.h * k, s.radius * k);
+                    s.line.iter_mut().for_each(|w| *w *= k);
+                }
                 Content::Folder(f) => {
                     f.part.iter_mut().for_each(|p| p.scale(k));
+                    l.effects.scale(k);
+                    l.move_mask(whole);
                     return;
                 }
             }

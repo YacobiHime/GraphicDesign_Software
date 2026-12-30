@@ -3,13 +3,13 @@
 use gd_core::{kurbo::Point, *};
 
 fn shape(d: &mut Document, name: &str, kind: ShapeKind, at: [f64; 4], fill: Fill) -> Layer {
-    let mut l = Layer::new(d.new_id(), Content::Shape(Shape { kind, w: at[2], h: at[3], radius: 0.0, fill }));
+    let mut l = Layer::new(d.new_id(), Content::Shape(Shape { kind, w: at[2], h: at[3], radius: 0.0, fill, ..Default::default() }));
     l.name = name.into();
     l.xf = Xf::at(at[0], at[1]);
     l
 }
 fn text(d: &mut Document, font: &str, s: &str, at: [f64; 2], size: f64, fill: Fill) -> Layer {
-    let t = Text { text: s.into(), font: font.into(), weight: 700, size, fill, align: Align::Start, vertical: false, line_height: 1.2, spacing: 0.02 };
+    let t = Text { text: s.into(), font: font.into(), weight: 700, size, fill, align: Align::Start, vertical: false, line_height: 1.2, spacing: 0.02, ruby: vec![] };
     let mut l = Layer::new(d.new_id(), Content::Text(t));
     l.xf = Xf::at(at[0], at[1]);
     l

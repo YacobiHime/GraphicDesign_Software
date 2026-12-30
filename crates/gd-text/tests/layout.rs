@@ -18,6 +18,7 @@ fn text(s: &str) -> Text {
         vertical: false,
         line_height: 1.2,
         spacing: 0.0,
+        ruby: vec![],
     }
 }
 
@@ -105,4 +106,59 @@ fn caret_moves_by_letter_and_line() {
     let e = layout(&f, &text(""));
     assert_eq!(e.lines.len(), 1);
     assert_eq!(e.caret(0).p1.y, 120.0);
+}
+
+fn with_ruby(s: &str, list: &[(&str, &str)]) -> Text {
+    let mut t = text(s);
+    for (on, r) in list {
+        let i = s.find(on).unwrap();
+        t.set_ruby(i, i + on.len(), r);
+    }
+    t
+}
+
+#[test]
+fn ruby_sits_above_without_moving_the_text() {
+    let f = fonts();
+    let plain = layout(&f, &text("月夜の魔法"));
+    let l = layout(&f, &with_ruby("月夜の魔法", &[("月夜", "あい")]));
+    // 本文の位置は変わらず、箱だけが上へ広がる
+    assert_eq!(l.lines[0].stops, plain.lines[0].stops);
+    assert_eq!((l.bounds.y0, l.bounds.y1), (-40.0, 120.0));
+    let ink = l.outline.bounding_box();
+    assert!(ink.y0 < 5.0 && ink.y0 > -40.0, "{ink:?}");
+    // 行の間は、ルビが入るだけ空く
+    let two = layout(&f, &with_ruby("月夜の\n魔法", &[("魔法", "あい")]));
+    assert_eq!(two.lines[1].pos, 155.0);
+    assert_eq!(two.hit(Point::new(0.0, 130.0)), 10, "行の間は、次の行として選ぶ");
+    assert_eq!(two.hit(Point::new(0.0, 60.0)), 0);
+}
+
+#[test]
+fn long_ruby_hangs_over_and_then_widens_the_text() {
+    let f = fonts();
+    let w = |s: &str, on: &str, r: &str| layout(&f, &with_ruby(s, &[(on, r)])).lines[0].stops.last().unwrap().1;
+    // 仮名の隣なら、片側に本文の1/4文字分まではみ出せる
+    assert!((w("の月の", "月", "あいう") - w("の月の", "月", "あ")).abs() < 1.0);
+    // もっと長ければ、本文の間が空く
+    assert!(w("の月の", "月", "あいうえおあいう") > w("の月の", "月", "あ") + 100.0);
+    // 漢字の隣へははみ出さない
+    assert!(w("夜月夜", "月", "あいう") > w("夜月夜", "月", "あ") + 20.0);
+    // 隣り合うルビは、重ならない
+    let l = layout(&f, &with_ruby("月夜", &[("月", "あいうえ"), ("夜", "あいうえ")]));
+    assert!(l.lines[0].stops[1].1 > 150.0 && l.bounds.width() > 340.0, "{:?}", l.lines[0].stops);
+}
+
+#[test]
+fn vertical_ruby_goes_to_the_right() {
+    let f = fonts();
+    let mut t = with_ruby("月夜の\n魔法", &[("月夜", "あい"), ("魔法", "あいう")]);
+    t.vertical = true;
+    let l = layout(&f, &t);
+    assert_eq!((l.bounds.x1, l.bounds.x0), (40.0, -155.0 - 120.0));
+    let ink = l.outline.bounding_box();
+    assert!(ink.x1 > 0.0 && ink.x1 < 40.0, "{ink:?}");
+    // 行をまたぐルビや、範囲の壊れたルビは無視する
+    t.ruby = vec![gd_core::Ruby { start: 3, end: 13, text: "あ".into() }, gd_core::Ruby { start: 1, end: 2, text: "あ".into() }];
+    layout(&f, &t);
 }

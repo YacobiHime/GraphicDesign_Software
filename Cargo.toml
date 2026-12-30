@@ -34,6 +34,8 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 # 開発中も、画素を扱う部分は最適化しないと実用の速さにならない
 [profile.dev.package."*"]
 opt-level = 3
+[profile.dev.package.gd-core]
+opt-level = 3
 [profile.dev.package.gd-render]
 opt-level = 3
 [profile.dev.package.gd-text]
