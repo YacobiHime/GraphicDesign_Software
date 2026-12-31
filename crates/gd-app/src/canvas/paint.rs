@@ -54,16 +54,20 @@ impl App {
     /// 今の道具の、大きさなどの設定。
     pub fn brush(&self) -> BrushSet {
         match self.tool {
-            Tool::Eraser => self.set.eraser,
+            Tool::Eraser => self.set.rub.as_ref().filter(|_| self.set.use_rub).map_or(self.set.eraser, |p| p.set),
+            _ if self.set.use_picked && self.set.picked.is_some() => self.set.picked.as_ref().map_or(self.set.brush, |p| p.set),
             _ if self.set.use_air => self.set.air,
             _ => self.set.brush,
         }
     }
     pub fn brush_mut(&mut self) -> &mut BrushSet {
-        match self.tool {
-            Tool::Eraser => &mut self.set.eraser,
-            _ if self.set.use_air => &mut self.set.air,
-            _ => &mut self.set.brush,
+        let s = &mut self.set;
+        match (self.tool, &mut s.rub, &mut s.picked) {
+            (Tool::Eraser, Some(p), _) if s.use_rub => &mut p.set,
+            (Tool::Eraser, ..) => &mut s.eraser,
+            (_, _, Some(p)) if s.use_picked => &mut p.set,
+            _ if s.use_air => &mut s.air,
+            _ => &mut s.brush,
         }
     }
 
@@ -73,6 +77,9 @@ impl App {
         let target = if self.tool == Tool::Eraser { self.erase_target(d) } else { self.paint_target(d) };
         let Some(id) = target else { return };
         let b = self.brush();
+        let nib = self.nib(&b);
+        self.strokes += 1;
+        let seed = self.strokes;
         let t = &mut self.tabs[self.cur];
         let origin = Affine::translate(t.origin(id));
         let screen = t.doc.place(id).and_then(|p| t.doc.screen(p.screen)).map_or(Rect::ZERO, |s| Rect::new(0.0, 0.0, s.width as f64, s.height as f64));
@@ -93,7 +100,10 @@ impl App {
         };
         let limit = m.inverse().transform_rect_bbox(area.inflate(MARGIN, MARGIN));
         let limit = [limit.x0, limit.y0, limit.x1, limit.y1].map(|v| v.clamp(-60000.0, 60000.0) as i32);
-        let mut trace = Trace::new(origin * m, b.soft / 100.0, b.steady / 100.0, limit);
+        let mut trace = Trace::new(origin * m, b.soft / 100.0, b.steady / 100.0, limit).on_paper(b.grain / 100.0, b.size);
+        if let Some((stamp, mask)) = nib {
+            trace = trace.stamped(stamp, mask, seed);
+        }
         // Shiftを押しながら押すと、前に描き終えた所から真っすぐつなぐ
         let from = self.last_tip.filter(|l| shift && (l.0, l.1) == (t.uid, id)).map(|l| l.2);
         from.into_iter().for_each(|f| trace.line(f));

@@ -260,3 +260,80 @@ fn a_broken_library_is_kept_aside() {
     assert_eq!(Library::load(dir.path()), Library::default());
     assert!(dir.path().join("library/library-読めなかった物.json").exists());
 }
+
+#[test]
+fn brushes_are_picked_and_remember_their_size() {
+    let mut s = start(None);
+    s.open("絵", page(vec![]));
+    s.run(Cmd::Book(Page::Brush));
+    s.press("ブラシ チョーク");
+    assert_eq!(s.app().tool, Tool::Brush);
+    assert!(s.app().brush().stamp.is_some());
+    s.app().brush_mut().size = 77.0;
+    s.press("ブラシ 平筆");
+    assert_eq!(s.app().brush().size, 56.0);
+    s.press("ブラシ チョーク");
+    assert_eq!(s.app().brush().size, 77.0, "前に使った時の大きさに戻る");
+    s.press("選んだ時の設定に戻す");
+    assert_eq!(s.app().brush().size, 30.0);
+    // すぐ持ち替えられる2つと、行き来できる
+    s.press("くっきりしたブラシ");
+    assert!(s.app().brush().stamp.is_none());
+    s.press("見本帳のブラシ チョーク");
+    assert!(s.app().brush().stamp.is_some());
+    // 消しゴムは、別に覚える
+    s.run(Cmd::Tool(Tool::Eraser));
+    assert!(s.app().brush().stamp.is_none());
+    s.press("ブラシ かすれ筆");
+    assert_eq!((s.app().tool, s.app().brush().size), (Tool::Eraser, 64.0));
+    s.run(Cmd::Tool(Tool::Brush));
+    assert_eq!(s.app().brush().size, 30.0);
+}
+
+#[test]
+fn a_shape_becomes_a_brush() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = start(Some(dir.path()));
+    s.open("絵", page(vec![shape(5, 300.0, 300.0, 60.0, 20.0, 0x00ff00)]));
+    s.run(Cmd::Book(Page::Brush));
+    s.press("選んだ絵をブラシにする");
+    assert!(s.app().library.entries.is_empty(), "何も選んでいなければ、作らない");
+    s.tab().select(vec![5]);
+    s.press("選んだ絵をブラシにする");
+    let b = s.app().brush();
+    assert_eq!((s.app().tool, b.size, b.stamp.unwrap().gap), (Tool::Brush, 60.0, 1.0));
+    // 横に引くと、60画素ごとに同じ形が並ぶ。色は、今の色になる
+    s.tab().select(vec![]);
+    s.app().apply_color(Color::hex(0xff0000));
+    s.app().brush_mut().stamp.as_mut().unwrap().gap = 2.0;
+    s.drag([100.0, 100.0], [340.0, 100.0]);
+    s.tab().refresh();
+    let at = |s: &mut Window, x: i32, y: i32| s.tab().scene(1).unwrap().pixel(x, y);
+    for x in [100, 220, 340] {
+        assert_eq!(at(&mut s, x, 100), [255, 0, 0, 255], "x={x}");
+        assert_eq!((at(&mut s, x, 115), at(&mut s, x + 28, 108)), ([255; 4], [255, 0, 0, 255]), "x={x}");
+    }
+    assert_eq!(at(&mut s, 160, 100), [255; 4]);
+    // 次に開いた時も使える
+    s.steps(2);
+    drop(s);
+    let mut s = start(Some(dir.path()));
+    assert_eq!(s.app().library.entries.len(), 1);
+    let gd_app::library::Item::Brush(b) = s.app().library.entries[0].item else { panic!() };
+    assert!(s.app().nib(&b).is_some());
+}
+
+#[test]
+fn a_brush_can_be_saved() {
+    let mut s = start(None);
+    s.open("絵", page(vec![]));
+    s.run(Cmd::Tool(Tool::Brush));
+    s.app().brush_mut().size = 123.0;
+    s.run(Cmd::Book(Page::Brush));
+    s.press("今のブラシを保存");
+    let e = s.app().library.entries[0].clone();
+    assert_eq!((e.name.as_str(), e.item.page()), ("ブラシ 1", Some(Page::Brush)));
+    s.app().brush_mut().size = 5.0;
+    s.app().use_entry(&e);
+    assert_eq!(s.app().brush().size, 123.0);
+}

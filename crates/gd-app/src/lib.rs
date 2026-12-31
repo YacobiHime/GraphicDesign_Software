@@ -1,6 +1,7 @@
 //! 画面と操作。
 
 mod book;
+pub mod brushes;
 mod canvas;
 pub mod commands;
 pub mod dialogs;
@@ -90,6 +91,10 @@ pub struct App {
     pub shape: usize,
     /// 見本帳で選んだ図形。`shape`が`SHAPES`の外の時に使う
     stamp: Option<(String, gd_core::Shape)>,
+    /// 絵から作ったブラシの先端
+    nibs: std::cell::RefCell<Vec<(gd_core::Id, std::sync::Arc<gd_core::brush::Mask>)>>,
+    /// 描いた筆の数。ばらつきを、筆ごとに変えるため
+    strokes: u64,
     pub color: Color,
     pub color2: Color,
     hsv: Hsv,
@@ -177,6 +182,8 @@ impl App {
             tool: Tool::Select,
             shape: 0,
             stamp: None,
+            nibs: Default::default(),
+            strokes: 0,
             book: None,
             backdrop: None,
             saved_library: library.clone(),

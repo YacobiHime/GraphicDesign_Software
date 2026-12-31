@@ -352,3 +352,37 @@ fn pictures_of_new_works() {
         s.shot(&d, &format!("t{n}-full"));
     }
 }
+
+#[test]
+#[ignore = "人が見るための絵を作る"]
+fn pictures_of_brushes() {
+    let Some((mut s, d)) = begin() else { return };
+    let app = s.app();
+    let mut sheet = image::RgbaImage::from_pixel(1500, 1400, image::Rgba([255, 255, 255, 255]));
+    for (i, (name, _, b)) in gd_app::brushes::stock().into_iter().enumerate() {
+        let img = app.draw_line(&b, [700, 130], gd_core::Color::rgb(30, 40, 90));
+        let px: Vec<u8> = img.pixels().iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
+        let img = image::RgbaImage::from_raw(700, 130, px).unwrap();
+        image::imageops::overlay(&mut sheet, &img, (i % 2 * 750 + 20) as i64, (i / 2 * 140) as i64);
+        eprintln!("{i} {name}");
+    }
+    sheet.save(d.join("brushes.png")).unwrap();
+
+    s.open("絵", page(vec![]));
+    s.run(Cmd::Tool(gd_app::state::Tool::Brush));
+    s.run(Cmd::Book(gd_app::library::Page::Brush));
+    for (i, (name, c)) in [("筆ペン", 0x2a3560), ("チョーク", 0xd86a50), ("平筆", 0x4a90d0), ("花びら", 0xf08aa8), ("木の葉", 0x4a9a58), ("星", 0xe8b020)].into_iter().enumerate()
+    {
+        s.app().apply_color(gd_core::Color::hex(c));
+        let b = gd_app::brushes::stock().into_iter().find(|b| b.0 == name).unwrap().2;
+        s.app().pick_brush(name, b);
+        let y = 60.0 + i as f64 * 85.0;
+        s.drag([80.0, y], [420.0, y + 30.0]);
+    }
+    s.shot(&d, "page");
+    s.app().set.pro = true;
+    s.run(Cmd::Tool(gd_app::state::Tool::Eraser));
+    s.press("ブラシ かすれ筆");
+    s.drag([120.0, 40.0], [300.0, 560.0]);
+    s.shot(&d, "rub");
+}

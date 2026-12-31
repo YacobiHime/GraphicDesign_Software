@@ -641,10 +641,14 @@ pub struct BrushSet {
     /// 筆圧で太さ・濃さを変える
     pub by_size: bool,
     pub by_flow: bool,
+    /// 紙のざらつき
+    pub grain: f64,
+    /// 形のあるペン先。Noneは、ふつうの丸
+    pub stamp: Option<gd_core::brush::Stamp>,
 }
 impl Default for BrushSet {
     fn default() -> Self {
-        BrushSet { size: 14.0, opacity: 100.0, soft: 0.0, steady: 30.0, by_size: true, by_flow: false }
+        BrushSet { size: 14.0, opacity: 100.0, soft: 0.0, steady: 30.0, by_size: true, by_flow: false, grain: 0.0, stamp: None }
     }
 }
 impl BrushSet {
@@ -689,6 +693,13 @@ pub struct Settings {
     pub eraser: BrushSet,
     /// ブラシで「ふんわり」を選んでいるか
     pub use_air: bool,
+    /// 見本帳から選んだブラシと、それを使っているか。`rub`は消しゴム
+    pub picked: Option<crate::brushes::Picked>,
+    pub use_picked: bool,
+    pub rub: Option<crate::brushes::Picked>,
+    pub use_rub: bool,
+    /// ブラシごとに、選んだ時の設定と、変えた後の設定
+    pub kept: std::collections::BTreeMap<String, (BrushSet, BrushSet)>,
     /// 範囲選択の形（0:四角 1:丸 2:自由）と、縁のぼかし
     pub region_shape: usize,
     pub region_soft: f64,
@@ -718,9 +729,14 @@ impl Default for Settings {
             game_dirs: vec![],
             backup_minutes: 3,
             brush: BrushSet::default(),
-            air: BrushSet { size: 80.0, opacity: 60.0, soft: 100.0, steady: 0.0, by_size: false, by_flow: true },
+            air: BrushSet { size: 80.0, opacity: 60.0, soft: 100.0, steady: 0.0, by_size: false, by_flow: true, ..Default::default() },
             eraser: BrushSet { size: 40.0, steady: 0.0, ..Default::default() },
             use_air: false,
+            picked: None,
+            use_picked: false,
+            rub: None,
+            use_rub: false,
+            kept: Default::default(),
             region_shape: 0,
             region_soft: 0.0,
             line_width: 6.0,

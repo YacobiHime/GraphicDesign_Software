@@ -76,9 +76,13 @@ impl App {
                             Page::Tile => "今の柄を保存",
                             Page::Style => "今の見た目を保存",
                             Page::Figure => "選んだ図形を保存",
+                            Page::Brush => "今のブラシを保存",
                         };
                         if button(ui, what).clicked() {
                             self.keep(b.page);
+                        }
+                        if b.page == Page::Brush && button(ui, "選んだ絵をブラシにする").clicked() {
+                            self.make_nib();
                         }
                     });
                 });
@@ -97,6 +101,8 @@ impl App {
         };
         let s = match page {
             Page::Figure => "押して選び、キャンバスで引くと描けます。".into(),
+            Page::Brush if self.tool == Tool::Eraser => "押すと、その形の消しゴムになります。".into(),
+            Page::Brush => "押すと、そのブラシに持ち替えます。".into(),
             Page::Color if to.is_empty() => "押すと、次に描く物の色になります。".into(),
             Page::Color => format!("押すと、{to}の色が変わります。"),
             _ if to.is_empty() => "文字・図形・絵を選んでから押してください。".into(),
@@ -167,6 +173,7 @@ impl App {
             Page::Tile => (4, 52.0, true),
             Page::Style => (4, 48.0, true),
             Page::Figure => (5, 50.0, true),
+            Page::Brush => (2, 46.0, true),
         };
         let gap = if label { 6.0 } else { 4.0 };
         let w = ((ui.available_width() - gap * (cols - 1) as f32) / cols as f32).floor();
@@ -241,6 +248,10 @@ impl App {
 
     /// 見本の絵。1つの見本につき、1回だけ描く。
     fn sample(&mut self, ui: &Ui, e: &Entry, size: egui::Vec2) -> egui::TextureId {
+        if let Item::Brush(b) = &e.item {
+            let ink = pal(ui).ink;
+            return self.brush_line(ui, b, size, ink);
+        }
         let key = format!("book {}", e.id);
         if let Some(t) = self.thumbs.named.get(&key) {
             return t.id();
@@ -295,7 +306,7 @@ impl App {
                 let at = ((fw - s.w) / 2.0, (fh - s.h) / 2.0);
                 layer(Content::Shape(s), at.0, at.1)
             }
-            Item::Color(_) | Item::Curves(_) => return ColorImage::filled([1, 1], Color32::TRANSPARENT),
+            Item::Color(_) | Item::Curves(_) | Item::Brush(_) => return ColorImage::filled([1, 1], Color32::TRANSPARENT),
         };
         d.screens[0].layers.push(l);
         let s = Renderer::new(self.fonts.clone()).scenes(&d).remove(0);
@@ -316,6 +327,7 @@ impl App {
                 self.say(format!("「{}」を選びました。キャンバスで引くと、その大きさで描けます", e.name));
             }
             Item::Curves(_) => {}
+            Item::Brush(b) => self.pick_brush(&e.name, *b),
         }
         self.library.used(e);
     }
@@ -351,6 +363,7 @@ impl App {
                 }
                 _ => Err("図形か、ペンで描いた線を、1つ選んでください"),
             },
+            Page::Brush => Ok(Item::Brush(self.brush())),
         };
         let mut item = match item {
             Ok(i) => i,

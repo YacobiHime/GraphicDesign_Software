@@ -170,6 +170,7 @@ pub const COMMANDS: &[Info] = &[
     i(Cmd::Book(Page::Ramp), "見本帳：グラデーション", "", "グラデ"),
     i(Cmd::Book(Page::Tile), "見本帳：柄", "", "パターン 模様 水玉 しましま トーン 網点"),
     i(Cmd::Book(Page::Style), "見本帳：スタイル", "", "グラフィックスタイル レイヤースタイル 飾り フチ"),
+    i(Cmd::Book(Page::Brush), "見本帳：ブラシ", "", "チョーク 木炭 平筆 筆ペン 鉛筆 しぶき 花びら スタンプ テクスチャ abr"),
     i(Cmd::Book(Page::Figure), "見本帳：図形", "", "シェイプ カスタムシェイプ シンボル ふきだし 矢印 ハート 集中線"),
     i(Cmd::Tool(Tool::Text), "文字を置く", "T", "テキスト もじ 文字入れ"),
     i(Cmd::EditText, "文字を書き換える", "Enter", "テキスト 編集 打ち直す"),
@@ -494,7 +495,7 @@ impl App {
             }
             Cmd::Tool(t) => return self.set_tool(t),
             Cmd::Hard | Cmd::Soft => {
-                self.set.use_air = c == Cmd::Soft;
+                (self.set.use_air, self.set.use_picked) = (c == Cmd::Soft, false);
                 return self.set_tool(Tool::Brush);
             }
             Cmd::NextTab | Cmd::PrevTab => {

@@ -8,6 +8,7 @@
 mod blend;
 mod effects;
 mod leaf;
+mod nib;
 mod paint;
 mod raster;
 mod region;
@@ -26,6 +27,7 @@ use rayon::prelude::*;
 
 use leaf::Veil;
 pub use leaf::{Tone, nine_patch};
+pub use nib::nib_mask;
 pub use paint::tile_path;
 pub use raster::{Pyramid, Raster};
 pub use region::{erase_region, hide_region};

@@ -20,10 +20,8 @@ impl App {
         let sub = pal(ui).sub;
         match self.tool {
             Tool::Brush | Tool::Eraser => {
+                self.brush_choice(ui);
                 if self.tool == Tool::Brush {
-                    if seg(ui, &[("くっきり", "くっきりしたブラシ"), ("ふんわり", "ふんわりしたブラシ")], self.set.use_air as usize, None).is_some() {
-                        self.set.use_air = !self.set.use_air;
-                    }
                     ui.label(RichText::new("色").color(sub));
                     chip(ui, &Fill::Solid(self.color), false, "ブラシ");
                 } else if self.erases_by_mask() && seg(ui, &[("消す", ""), ("戻す", "消した所を戻す")], self.back as usize, None).is_some() {
@@ -120,7 +118,10 @@ impl App {
         if let Some(v) = Bar::new("濃さ", 1.0..=100.0, "%").width(width).show(ui, b.opacity) {
             self.brush_mut().opacity = v.clamp(1.0, 100.0);
         }
-        if let Some(v) = Bar::new("ふちのぼかし", 0.0..=100.0, "%").width(width).show(ui, b.soft) {
+        // 絵を押していくブラシには、ぼかす縁がない
+        if b.stamp.is_none_or(|s| s.nib == gd_core::brush::Nib::Round)
+            && let Some(v) = Bar::new("ふちのぼかし", 0.0..=100.0, "%").width(width).show(ui, b.soft)
+        {
             self.brush_mut().soft = v.clamp(0.0, 100.0);
         }
     }
@@ -130,8 +131,9 @@ impl App {
         if !matches!(self.tool, Tool::Brush | Tool::Eraser) {
             return;
         }
-        let eraser = self.tool == Tool::Eraser;
-        section(ui, if eraser { "消しゴム" } else { "ブラシ" }, None, |ui| {
+        let kind = if self.tool == Tool::Eraser { "消しゴム" } else { "ブラシ" };
+        let title = self.picked().map_or(kind.to_owned(), |p| format!("{kind}：{}", p.name));
+        section(ui, &title, None, |ui| {
             self.brush_bars(ui, 0.0);
             let b = self.brush();
             if let Some(v) = Bar::new("手ブレを抑える", 0.0..=100.0, "%").show(ui, b.steady) {
@@ -143,6 +145,7 @@ impl App {
             if check(ui, "ペンの筆圧で濃さを変える", b.by_flow) {
                 self.brush_mut().by_flow = !b.by_flow;
             }
+            self.nib_props(ui);
             note(ui, "[ と ] のキーか、Ctrl＋Alt＋ドラッグでも大きさを変えられます。");
         });
     }

@@ -41,7 +41,7 @@ pub fn tip(r: Response, t: Tip) -> Response {
     })
 }
 
-fn named(r: Response, ui: &Ui, on: bool, name: &str) -> Response {
+pub fn named(r: Response, ui: &Ui, on: bool, name: &str) -> Response {
     r.widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), on, name));
     r
 }

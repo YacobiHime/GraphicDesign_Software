@@ -6,8 +6,14 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use gd_core::{Asset, Color, Curves, Effects, Fill, Id, STYLES, Shape, TILES, Tile, stock};
+use gd_core::{
+    Asset, Color, Curves, Effects, Fill, Id, STYLES, Shape, TILES, Tile,
+    brush::{Nib, Stamp},
+    stock,
+};
 use serde::{Deserialize, Serialize};
+
+use crate::state::BrushSet;
 
 /// 見本帳のページ。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -17,14 +23,16 @@ pub enum Page {
     Tile,
     Style,
     Figure,
+    Brush,
 }
 impl Page {
-    pub const ALL: [(Page, &'static str, &'static str); 5] = [
+    pub const ALL: [(Page, &'static str, &'static str); 6] = [
         (Page::Color, "色", "色の見本"),
         (Page::Ramp, "グラデ", "グラデーションの見本"),
         (Page::Tile, "柄", "柄の見本"),
         (Page::Style, "スタイル", "スタイルの見本"),
         (Page::Figure, "図形", "図形の見本"),
+        (Page::Brush, "ブラシ", "ブラシの見本"),
     ];
 }
 
@@ -39,6 +47,7 @@ pub enum Item {
     },
     Figure(Shape),
     Curves(Curves),
+    Brush(BrushSet),
 }
 impl Item {
     pub fn page(&self) -> Option<Page> {
@@ -48,6 +57,7 @@ impl Item {
             Item::Fill(_) => Page::Ramp,
             Item::Style { .. } => Page::Style,
             Item::Figure(_) => Page::Figure,
+            Item::Brush(_) => Page::Brush,
             Item::Curves(_) => return None,
         })
     }
@@ -56,6 +66,7 @@ impl Item {
         match self {
             Item::Fill(f) | Item::Style { fill: Some(f), .. } => f.asset(),
             Item::Figure(s) => s.fill.asset(),
+            Item::Brush(BrushSet { stamp: Some(Stamp { nib: Nib::Image(id), .. }), .. }) => Some(*id),
             _ => None,
         }
     }
@@ -91,6 +102,7 @@ pub fn stock() -> &'static [Entry] {
         out.extend(TILES.iter().map(|&(name, group, t)| (name.into(), group, Item::Fill(Fill::pattern(t, Color::hex(0x35508f), Color::hex(0xf4f1ea))))));
         out.extend(STYLES.iter().skip(1).map(|s| (s.name.into(), s.group, Item::Style { fill: s.fill, effects: (s.effects)(1.0) })));
         out.extend(stock::FIGURES.iter().map(|f| (f.name.into(), f.group, Item::Figure(f.shape()))));
+        out.extend(crate::brushes::stock().into_iter().map(|(name, group, b)| (name.into(), group, Item::Brush(b))));
         out.into_iter().enumerate().map(|(i, (name, group, item))| Entry { id: i as u64, name, group: group.into(), item }).collect()
     })
 }
@@ -161,7 +173,7 @@ impl Library {
         self.entries.push(Entry { id, name: name.into(), group: group.into(), item });
         id
     }
-    /// 柄に使う絵を足す。
+    /// 柄やブラシの先に使う絵を足す。
     pub fn add_picture(&mut self, name: &str, w: u32, h: u32, px: Vec<u8>) -> Id {
         let id = self.new_id();
         self.names.insert(id, name.into());
@@ -196,6 +208,7 @@ impl Library {
             Page::Tile => "柄",
             Page::Style => "スタイル",
             Page::Figure => "図形",
+            Page::Brush => "ブラシ",
         };
         (n + 1..).map(|n| format!("{what} {n}")).find(|s| self.entries.iter().all(|e| e.name != *s)).unwrap_or_default()
     }
