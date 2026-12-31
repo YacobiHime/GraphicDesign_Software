@@ -59,6 +59,25 @@ fn check(d: &Document, what: &str) {
     assert_eq!(ids.len(), n, "{what}: 番号が重なっている");
 }
 
+/// 保存して開き直しても変わらず、PSDにしても同じに見える
+fn leaves(d: &Document, what: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path().join("a.gda");
+    gd_io::Saver::default().save(d, &at, None).unwrap();
+    let got = gd_io::load(&at).unwrap().document;
+    assert_eq!(serde_json::to_value(&got.screens).unwrap(), serde_json::to_value(&d.screens).unwrap(), "{what}: 開き直すと違う");
+    let fonts = test_fonts();
+    let draw = |d: &Document, i: usize| gd_render::Renderer::new(fonts.clone()).scenes(d).remove(i).flatten();
+    for i in 0..d.screens.len() {
+        assert!(draw(d, i) == draw(&got, i), "{what}: 開き直すと見た目が違う");
+        let at = dir.path().join("a.psd");
+        std::fs::write(&at, gd_export::psd(d, i, &fonts).unwrap()).unwrap();
+        let c = gd_io::open_psd(&at).unwrap().check(&fonts).unwrap();
+        assert!(c.mean < 1.5 && c.percent < 1.0, "{what}: PSDのレイヤーを重ね直すと違う {c:?}");
+        gd_export::svg(d, i, &fonts).unwrap();
+    }
+}
+
 fn play(seed: u64, steps: usize) {
     let cmds: Vec<Cmd> = MENUS
         .iter()
@@ -140,6 +159,7 @@ fn play(seed: u64, steps: usize) {
     let done = log.iter().filter(|l| !l.contains("使えない")).count();
     assert!(done > steps / 3, "ほとんど操作できていない {done}");
     s.key(eframe::egui::Modifiers::NONE, Key::Escape);
+    leaves(s.doc(), &format!("{seed}: {}", log.join(" → ")));
     // 全部戻すと、始めの作品になる
     for _ in 0..steps * 2 {
         if !s.app().enabled(Cmd::Undo) {
