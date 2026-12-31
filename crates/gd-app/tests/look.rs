@@ -386,3 +386,36 @@ fn pictures_of_brushes() {
     s.drag([120.0, 40.0], [300.0, 560.0]);
     s.shot(&d, "rub");
 }
+
+#[test]
+#[ignore = "手元の素材を読み込んで、人が見るための絵を作る"]
+fn pictures_of_packs() {
+    let Some((mut s, d)) = begin() else { return };
+    let Ok(list) = std::env::var("GD_PACKS") else { return };
+    let all: Vec<std::path::PathBuf> = list.split(':').filter(|s| !s.is_empty()).map(Into::into).collect();
+    s.open("絵", page(vec![]));
+    for (name, page, part) in [
+        ("color", gd_app::library::Page::Color, "gpl"),
+        ("tile", gd_app::library::Page::Tile, "04_"),
+        ("figure", gd_app::library::Page::Figure, "05_"),
+        ("tip", gd_app::library::Page::Brush, "06_"),
+        ("brush", gd_app::library::Page::Brush, "abr"),
+    ] {
+        s.app().book = None;
+        s.app().toggle_book(Some(page));
+        s.app().read_packs(all.iter().filter(|p| p.to_string_lossy().contains(part)).cloned().collect());
+        s.steps(1);
+        s.wait("読み込み", |a| a.jobs.busy == 0);
+        s.steps(3);
+        s.shot(&d, name);
+    }
+    let brushes: Vec<_> = s.app().library.entries.iter().filter(|e| e.group == "Charcoal" || e.group == "runny_inkers").cloned().collect();
+    s.app().apply_color(gd_core::Color::hex(0x202028));
+    for (i, e) in brushes.iter().take(14).enumerate() {
+        s.app().use_entry(e);
+        let y = 30.0 + (i / 2) as f64 * 80.0;
+        let x = 30.0 + (i % 2) as f64 * 270.0;
+        s.drag([x, y], [x + 220.0, y + 20.0]);
+    }
+    s.shot(&d, "strokes");
+}

@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::state::BrushSet;
 
 /// 見本帳のページ。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Page {
     Color,
     Ramp,
@@ -26,13 +26,14 @@ pub enum Page {
     Brush,
 }
 impl Page {
-    pub const ALL: [(Page, &'static str, &'static str); 6] = [
-        (Page::Color, "色", "色の見本"),
-        (Page::Ramp, "グラデ", "グラデーションの見本"),
-        (Page::Tile, "柄", "柄の見本"),
-        (Page::Style, "スタイル", "スタイルの見本"),
-        (Page::Figure, "図形", "図形の見本"),
-        (Page::Brush, "ブラシ", "ブラシの見本"),
+    /// `(ページ, 見出し, 読み上げの名前, 中身の呼び名)`
+    pub const ALL: [(Page, &'static str, &'static str, &'static str); 6] = [
+        (Page::Color, "色", "色の見本", "色"),
+        (Page::Ramp, "グラデ", "グラデーションの見本", "グラデーション"),
+        (Page::Tile, "柄", "柄の見本", "柄"),
+        (Page::Style, "スタイル", "スタイルの見本", "スタイル"),
+        (Page::Figure, "図形", "図形の見本", "図形"),
+        (Page::Brush, "ブラシ", "ブラシの見本", "ブラシ"),
     ];
 }
 
@@ -119,12 +120,16 @@ pub struct Library {
     next: u64,
     /// 柄の絵の名前
     names: BTreeMap<Id, String>,
+    /// 柄の絵と、まだファイルに書いていないブラシの先端
     #[serde(skip)]
     pub pictures: BTreeMap<Id, Arc<Asset>>,
+    /// 消した絵。次に残す時に、ファイルも消す
+    #[serde(skip)]
+    gone: BTreeSet<Id>,
 }
 impl Default for Library {
     fn default() -> Self {
-        Library { entries: vec![], recent: vec![], closed: BTreeSet::new(), next: OWN, names: BTreeMap::new(), pictures: BTreeMap::new() }
+        Library { entries: vec![], recent: vec![], closed: BTreeSet::new(), next: OWN, names: BTreeMap::new(), pictures: BTreeMap::new(), gone: BTreeSet::new() }
     }
 }
 
@@ -138,13 +143,15 @@ impl Library {
             let _ = std::fs::rename(dir.join("library.json"), dir.join("library-読めなかった物.json"));
             return Self::default();
         };
-        for (&id, name) in &l.names {
+        // ブラシの先端は数が多くなるので、使う時に読む
+        let tips = l.tips();
+        for (&id, name) in l.names.iter().filter(|(id, _)| !tips.contains(id)) {
             if let Ok(p) = gd_io::open_picture(&dir.join(format!("{id}.png"))) {
                 l.pictures.insert(id, Arc::new(Asset { name: name.clone(), width: p.width, height: p.height, origin: [0, 0], source: None, pixels: p.pixels }));
             }
         }
         // 絵がなくなった柄は使えない
-        let ok = |e: &Entry| e.item.picture().is_none_or(|p| l.pictures.contains_key(&p));
+        let ok = |e: &Entry| e.item.picture().is_none_or(|p| l.pictures.contains_key(&p) || (tips.contains(&p) && dir.join(format!("{p}.png")).exists()));
         l.entries.retain(ok);
         l.recent.retain(ok);
         l.next = l.next.max(OWN);
@@ -162,6 +169,30 @@ impl Library {
         if let Ok(b) = serde_json::to_vec(self) {
             let _ = gd_io::write_whole(&dir.join("library.json"), &b);
         }
+        for id in &self.gone {
+            let _ = std::fs::remove_file(dir.join(format!("{id}.png")));
+        }
+    }
+    /// ブラシの先端だけに使っている絵
+    fn tips(&self) -> BTreeSet<Id> {
+        let all = || self.entries.iter().chain(&self.recent);
+        let of = |brush: bool| all().filter(move |e| matches!(e.item, Item::Brush(_)) == brush).filter_map(|e| e.item.picture()).collect::<BTreeSet<Id>>();
+        &of(true) - &of(false)
+    }
+    /// ファイルに書き終えたブラシの先端を、手放す。
+    pub fn slim(&mut self, dir: &Path) {
+        let tips = self.tips();
+        self.pictures.retain(|id, _| !tips.contains(id) || !dir.join("library").join(format!("{id}.png")).exists());
+        self.gone.clear();
+    }
+    /// 絵。手元になければ、ファイルから読む。
+    pub fn picture(&self, dir: Option<&Path>, id: Id) -> Option<Arc<Asset>> {
+        if let Some(a) = self.pictures.get(&id) {
+            return Some(a.clone());
+        }
+        let name = self.names.get(&id)?;
+        let p = gd_io::open_picture(&dir?.join("library").join(format!("{id}.png"))).ok()?;
+        Some(Arc::new(Asset { name: name.clone(), width: p.width, height: p.height, origin: [0, 0], source: None, pixels: p.pixels }))
     }
 
     fn new_id(&mut self) -> u64 {
@@ -186,6 +217,7 @@ impl Library {
         // 使わなくなった絵は、覚えておくのをやめる
         let used: BTreeSet<Id> = self.entries.iter().chain(&self.recent).filter_map(|e| e.item.picture()).collect();
         self.pictures.retain(|id, _| used.contains(id));
+        self.gone.extend(self.names.keys().filter(|id| !used.contains(id)));
         self.names.retain(|id, _| used.contains(id));
     }
     /// 使った物を、「最近」の先頭に置く。

@@ -11,6 +11,7 @@ pub mod jobs;
 pub mod keys;
 pub mod library;
 mod materials;
+pub mod packs;
 mod panels;
 mod parts;
 mod retouch;
@@ -62,6 +63,8 @@ pub enum Ask {
         then: Option<PathBuf>,
     },
     Inspect,
+    /// 見本帳に足す素材
+    Pack,
 }
 
 /// 練習の手順の数
@@ -102,6 +105,8 @@ pub struct App {
     pub set: Settings,
     saved_set: Settings,
     pub book: Option<book::Book>,
+    /// 見本帳の小窓の場所
+    pub book_area: egui::Rect,
     pub library: library::Library,
     saved_library: library::Library,
     /// 「画面いっぱいに敷く」を押した時の塗り
@@ -185,6 +190,7 @@ impl App {
             nibs: Default::default(),
             strokes: 0,
             book: None,
+            book_area: egui::Rect::NOTHING,
             backdrop: None,
             saved_library: library.clone(),
             library,
@@ -338,6 +344,16 @@ impl App {
                 let f = d.set_title("開く").add_filter("絵と作品", &all).add_filter("作品ファイル", &[EXTENSION]).pick_files();
                 self.read_files(f.unwrap_or_default(), How::Open);
             }
+            Ask::Pack => {
+                use gd_io::pack::{PACKS, PICTURES};
+                let page = self.book.as_ref().map(|b| b.page);
+                let list: Vec<&str> = match page {
+                    Some(library::Page::Tile | library::Page::Brush) => PACKS.iter().chain(PICTURES).copied().collect(),
+                    _ => PACKS.to_vec(),
+                };
+                let f = d.set_title("見本帳に足す素材を選ぶ").add_filter("素材", &list).pick_files();
+                self.read_packs(f.unwrap_or_default());
+            }
             Ask::Place => {
                 let f = d.set_title("絵を配置").add_filter("絵", &pictures).pick_files();
                 let how = self.how_to_place();
@@ -434,6 +450,7 @@ impl App {
             self.over = gd_pen::pointer(self.window).map(|p| egui::pos2(p[0] as f32 / ppp, p[1] as f32 / ppp)).or_else(|| ctx.input(|i| i.pointer.latest_pos()));
             ctx.request_repaint();
         }
+        let dropped = self.take_packs(dropped);
         let how = self.how_to_drop();
         self.read_files(dropped, how);
 
@@ -532,7 +549,13 @@ impl eframe::App for App {
             }
         }
         if self.library != self.saved_library && !ctx.input(|i| i.pointer.any_down()) {
-            self.dir.iter().for_each(|d| self.library.save(d));
+            if let Some(d) = self.dir.clone() {
+                let l = self.library.clone();
+                self.jobs.write(move || {
+                    l.save(&d);
+                    jobs::Msg::Kept
+                });
+            }
             self.saved_library = self.library.clone();
         }
         let title = match self.tab() {

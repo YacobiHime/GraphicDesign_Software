@@ -132,7 +132,11 @@ impl App {
             return;
         }
         let kind = if self.tool == Tool::Eraser { "消しゴム" } else { "ブラシ" };
-        let title = self.picked().map_or(kind.to_owned(), |p| format!("{kind}：{}", p.name));
+        // 長い名前で、パネルの幅が広がらないようにする
+        let title = self.picked().map_or(kind.to_owned(), |p| {
+            let short: String = p.name.chars().take(18).collect();
+            format!("{kind}：{short}{}", if short.len() < p.name.len() { "…" } else { "" })
+        });
         section(ui, &title, None, |ui| {
             self.brush_bars(ui, 0.0);
             let b = self.brush();

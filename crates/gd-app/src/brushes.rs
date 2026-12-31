@@ -76,10 +76,15 @@ impl App {
                 if let Some((_, m)) = self.nibs.borrow().iter().find(|(i, _)| *i == id) {
                     return Some((s, m.clone()));
                 }
-                let a = self.library.pictures.get(&id)?;
+                let a = self.library.picture(self.dir.as_deref(), id)?;
                 let px = a.pixels.chunks_exact(4).map(|p| p[3]).collect();
                 let m = Arc::new(Mask::new(a.width as usize, a.height as usize, px));
-                self.nibs.borrow_mut().push((id, m.clone()));
+                let mut nibs = self.nibs.borrow_mut();
+                // 一覧を見て回っただけの物を、いつまでも持たない
+                if nibs.len() >= 32 {
+                    nibs.remove(0);
+                }
+                nibs.push((id, m.clone()));
                 m
             }
             n => nib_mask(n)?,

@@ -1,5 +1,6 @@
 //! 絵とPSDの読み込み、作品の保存、書き出し、上書き保存の監視。
 
+pub mod pack;
 mod picture;
 mod project;
 mod psd;

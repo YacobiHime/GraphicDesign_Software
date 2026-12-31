@@ -226,6 +226,7 @@ fn own_samples_stay_after_a_restart() {
     let names: Vec<_> = s.app().library.entries.iter().map(|e| (e.group.clone(), e.name.clone())).collect();
     assert_eq!(names, [(MINE.into(), "柄 1".into()), (MINE.into(), "スタイル 1".into()), (MINE.into(), "グラデーション 1".to_string())]);
     s.steps(3);
+    s.app().jobs.flush();
     drop(s);
 
     let mut s = start(Some(dir.path()));
@@ -248,6 +249,7 @@ fn own_samples_stay_after_a_restart() {
     s.app().library.remove(&ids);
     s.steps(3);
     assert!(s.app().library.pictures.is_empty() && s.app().library.recent.is_empty());
+    s.app().jobs.flush();
     drop(s);
     assert!(Library::load(dir.path()).entries.is_empty());
 }
@@ -316,6 +318,7 @@ fn a_shape_becomes_a_brush() {
     assert_eq!(at(&mut s, 160, 100), [255; 4]);
     // 次に開いた時も使える
     s.steps(2);
+    s.app().jobs.flush();
     drop(s);
     let mut s = start(Some(dir.path()));
     assert_eq!(s.app().library.entries.len(), 1);
@@ -336,4 +339,70 @@ fn a_brush_can_be_saved() {
     s.app().brush_mut().size = 5.0;
     s.app().use_entry(&e);
     assert_eq!(s.app().brush().size, 123.0);
+}
+
+#[test]
+fn files_are_read_into_the_book() {
+    let dir = tempfile::tempdir().unwrap();
+    let from = tempfile::tempdir().unwrap();
+    let file = |name: &str, b: &[u8]| {
+        let p = from.path().join(name);
+        std::fs::write(&p, b).unwrap();
+        p
+    };
+    let gpl = |n: &str| format!("GIMP Palette\n#\n1 2 3 {n}\n255 0 0 赤\n");
+    let palette = file("肌.gpl", gpl("こい").as_bytes());
+    let px: Vec<u8> = (0..400).flat_map(|i| if i % 20 < 10 { [255; 4] } else { [0, 0, 0, 255] }).collect();
+    let png = file("板.png", &gd_io::png(20, 20, &px, true).unwrap());
+    let svg = file("三角.svg", br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M0 10H10L5 0Z"/></svg>"#);
+    let broken = file("だめ.abr", b"\0\x06\0\x02xxxx");
+
+    let mut s = start(Some(dir.path()));
+    s.open("絵", page(vec![shape(5, 300.0, 300.0, 60.0, 20.0, 0x00ff00)]));
+    s.app().read_packs(vec![palette.clone()]);
+    s.wait("読み込み", |a| !a.library.entries.is_empty());
+    s.steps(2);
+    assert!(s.app().toast.as_ref().unwrap().text.contains("「肌」から、色2個"), "{}", s.app().toast.as_ref().unwrap().text);
+    s.press("まとまり 肌");
+    s.press("まとまり 肌");
+    s.tab().select(vec![5]);
+    s.press("色 こい");
+    assert_eq!(fill(&mut s, 5), Fill::Solid(Color::hex(0x010203)));
+    // 同じファイルをもう一度読み込んでも、増えない
+    std::fs::write(&palette, gpl("うすい")).unwrap();
+    s.app().read_packs(vec![palette]);
+    s.wait("読み込み", |a| a.library.entries.iter().any(|e| e.name == "うすい"));
+    assert_eq!(s.app().library.entries.len(), 2);
+    // 絵は、開いているページの素材になる
+    s.app().toggle_book(Some(Page::Tile));
+    s.app().read_packs(vec![png.clone()]);
+    s.wait("読み込み", |a| a.library.entries.len() == 3);
+    assert_eq!(s.app().library.entries[2].item.page(), Some(Page::Tile));
+    s.app().toggle_book(Some(Page::Brush));
+    s.app().read_packs(vec![png, svg, broken]);
+    s.wait("読み込み", |a| a.library.entries.len() == 5);
+    let pages: Vec<_> = s.app().library.entries[3..].iter().map(|e| (e.name.clone(), e.group.clone(), e.item.page().unwrap())).collect();
+    let loose = gd_app::packs::LOOSE;
+    assert_eq!(pages, [("板".into(), loose.into(), Page::Brush), ("三角".into(), loose.into(), Page::Figure)]);
+    assert!(matches!(&s.app().dialog, Some(gd_app::Dialog::Message { text, .. }) if text.contains("だめ.abr")));
+    // 残し終えたら、ブラシの先端は手放す。使う時に読み直せる
+    s.wait("保存", |a| a.jobs.saving == 0 && a.library.pictures.len() == 1);
+    let ask = |s: &mut Window| {
+        let gd_app::library::Item::Brush(b) = s.app().library.entries.iter().find(|e| e.name == "板" && e.item.page() == Some(Page::Brush)).unwrap().item else { panic!() };
+        s.app().nib(&b).unwrap().1.full().2.iter().all(|&v| v == 255)
+    };
+    assert!(ask(&mut s));
+    s.app().jobs.flush();
+    drop(s);
+    let mut s = start(Some(dir.path()));
+    assert_eq!((s.app().library.entries.len(), s.app().library.pictures.len()), (5, 1));
+    assert!(ask(&mut s));
+    // 消すと、絵のファイルも消える
+    let count = || std::fs::read_dir(dir.path().join("library")).unwrap().count();
+    assert_eq!(count(), 3);
+    let all = s.app().library.entries.iter().map(|e| e.id).collect();
+    s.app().library.remove(&all);
+    s.steps(2);
+    s.app().jobs.flush();
+    assert_eq!(count(), 1);
 }

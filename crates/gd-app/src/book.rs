@@ -9,7 +9,7 @@ use gd_core::{Align, Color, Content, Document, Fill, Layer, Shape, ShapeKind, Te
 use gd_render::Renderer;
 
 use crate::{
-    App,
+    App, Ask,
     commands::{fold, look_scale},
     fills::fill_box,
     library::{Entry, Item, MINE, Page, stock},
@@ -24,6 +24,8 @@ const WIDTH: f32 = 352.0;
 pub struct Book {
     pub page: Page,
     pub query: String,
+    /// 次に描く時に、見える所まで送るまとまり
+    pub go: Option<String>,
 }
 
 impl App {
@@ -32,7 +34,7 @@ impl App {
         self.book = match (&self.book, page) {
             (Some(_), None) => None,
             (Some(b), Some(p)) if b.page == p => None,
-            (_, p) => Some(Book { page: p.unwrap_or(Page::Color), query: String::new() }),
+            (_, p) => Some(Book { page: p.unwrap_or(Page::Color), query: String::new(), go: None }),
         };
     }
 
@@ -43,6 +45,7 @@ impl App {
         let top = area.top() + 38.0 + 44.0 + 30.0 + 8.0;
         let h = (area.bottom() - 33.0 - 8.0 - top).clamp(200.0, 640.0);
         let mut open = true;
+        self.book_area = Rect::from_min_size(pos2(right - WIDTH, top), vec2(WIDTH, h));
         Area::new(egui::Id::unique("book")).order(Order::Middle).fixed_pos(pos2(right - WIDTH, top)).show(ctx, |ui| {
             let p = pal(ui);
             let shadow = ui.visuals().popup_shadow;
@@ -60,12 +63,12 @@ impl App {
                 }
                 ui.add(TextEdit::singleline(&mut b.query).hint_text("名前で探す").desired_width(f32::INFINITY));
                 self.book_note(ui, b.page);
-                let foot = 34.0;
+                let foot = 68.0;
                 let list = Rect::from_min_max(ui.cursor().min, pos2(ui.max_rect().right(), ui.max_rect().bottom() - foot));
                 ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
                     ScrollArea::vertical().id_salt(("book", b.page)).auto_shrink(false).show(ui, |ui| {
                         ui.set_width(ui.available_width() - 8.0);
-                        self.book_list(ui, &b);
+                        self.book_list(ui, &mut b);
                     });
                 });
                 ui.scope_builder(egui::UiBuilder::new().max_rect(list.with_min_y(list.bottom() + 6.0).with_max_y(ui.max_rect().bottom())), |ui| {
@@ -84,6 +87,12 @@ impl App {
                         if b.page == Page::Brush && button(ui, "選んだ絵をブラシにする").clicked() {
                             self.make_nib();
                         }
+                    });
+                    ui.horizontal(|ui| {
+                        if button(ui, "ファイルから読み込む…").clicked() {
+                            self.ask = Some(Ask::Pack);
+                        }
+                        note(ui, "ここへドラッグでも");
                     });
                 });
             });
@@ -113,9 +122,10 @@ impl App {
         note(ui, &s);
     }
 
-    fn book_list(&mut self, ui: &mut Ui, b: &Book) {
+    fn book_list(&mut self, ui: &mut Ui, b: &mut Book) {
         let q = fold(&b.query);
-        let ok = |e: &&Entry| e.item.page() == Some(b.page) && (q.is_empty() || fold(&e.name).contains(&q) || fold(&e.group).contains(&q));
+        let page = b.page;
+        let ok = |e: &&Entry| e.item.page() == Some(page) && (q.is_empty() || fold(&e.name).contains(&q) || fold(&e.group).contains(&q));
         let mut groups: Vec<(String, Vec<Entry>)> = vec![];
         let recent: Vec<Entry> = self.library.recent.iter().filter(ok).cloned().collect();
         if !recent.is_empty() {
@@ -144,6 +154,10 @@ impl App {
             res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("まとまり {name}")));
             icon(ui.painter(), if shut { "right" } else { "down" }, r.left_center() + vec2(7.0, 0.0), 13.0, p.sub);
             ui.painter().text(r.left_center() + vec2(18.0, 0.0), Align2::LEFT_CENTER, format!("{name}（{}）", list.len()), bold(12.0), p.ink);
+            if b.go.as_ref() == Some(&name) {
+                res.scroll_to_me(Some(egui::Align::Min));
+                b.go = None;
+            }
             if res.clicked() && !self.library.closed.remove(&key) {
                 self.library.closed.insert(key);
             }

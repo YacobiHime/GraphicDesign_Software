@@ -68,6 +68,10 @@ pub enum Msg {
         psd: Done<PsdFile>,
     },
     Inspected(Vec<String>),
+    /// 見本帳に足す素材を読んだ
+    Packs(Vec<(PathBuf, Done<gd_io::pack::Pack>)>),
+    /// 見本帳を残し終えた
+    Kept,
     /// ひな形の保存が終わった
     Template {
         path: PathBuf,
@@ -284,15 +288,23 @@ impl App {
 
     fn handle(&mut self, m: Msg) {
         match &m {
-            Msg::Changed(_) | Msg::Saved { .. } | Msg::BackedUp | Msg::Template { .. } => {}
+            Msg::Changed(_) | Msg::Saved { .. } | Msg::BackedUp | Msg::Kept | Msg::Template { .. } => {}
             _ => self.jobs.busy = self.jobs.busy.saturating_sub(1),
         }
-        if matches!(m, Msg::Saved { .. } | Msg::BackedUp | Msg::Template { .. }) {
+        if matches!(m, Msg::Saved { .. } | Msg::BackedUp | Msg::Kept | Msg::Template { .. }) {
             self.jobs.saving = self.jobs.saving.saturating_sub(1);
         }
         match m {
             Msg::Changed(p) => drop(self.jobs.changed.insert(p, (Instant::now(), false))),
             Msg::BackedUp => {}
+            Msg::Packs(files) => self.packs_arrived(files),
+            Msg::Kept => {
+                let same = self.library == self.saved_library;
+                if let Some(d) = self.dir.as_deref().filter(|_| same) {
+                    self.library.slim(d);
+                    self.saved_library = self.library.clone();
+                }
+            }
             Msg::Crashed => {
                 // 保存の途中だったかもしれないので、保存済みとは言わない
                 if std::mem::take(&mut self.jobs.saving) > 0 {

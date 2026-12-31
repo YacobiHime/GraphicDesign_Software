@@ -106,6 +106,7 @@ pub enum Cmd {
     SlotFit(bool),
     SlotInside,
     SaveTemplate,
+    LoadPack,
     MakeButton,
     /// ボタンの状態をなくす
     DropStates,
@@ -230,6 +231,7 @@ pub const COMMANDS: &[Info] = &[
     i(Cmd::Home, "ホーム", "", "最近 はじめ"),
     i(Cmd::Save, "保存", "Ctrl+S", "上書き"),
     i(Cmd::SaveAs, "名前を付けて保存…", "Ctrl+Shift+S", "別名"),
+    i(Cmd::LoadPack, "素材のファイルを読み込む…", "", "abr ase aco gpl grd pat csh svg ブラシ スウォッチ グラデーション パターン シェイプ 追加 インストール"),
     i(Cmd::SaveTemplate, "ひな形として保存…", "", "テンプレート 雛形 使い回す 型"),
     i(Cmd::CloseTab, "作品を閉じる", "Ctrl+W", "タブ"),
     i(Cmd::NextTab, "次の作品を表示", "Ctrl+Tab", "タブ 切り替え"),
@@ -307,7 +309,7 @@ pub fn info(c: Cmd) -> Option<&'static Info> {
 
 #[rustfmt::skip]
 pub const MENUS: &[(&str, &[Option<Cmd>])] = &[
-    ("ファイル", &[Some(Cmd::New), Some(Cmd::Open), Some(Cmd::Home), None, Some(Cmd::Place), None, Some(Cmd::Save), Some(Cmd::SaveAs), Some(Cmd::SaveTemplate), Some(Cmd::CloseTab), None, Some(Cmd::Export), Some(Cmd::ExportSelected), Some(Cmd::ExportGame), None, Some(Cmd::Settings)]),
+    ("ファイル", &[Some(Cmd::New), Some(Cmd::Open), Some(Cmd::Home), None, Some(Cmd::Place), Some(Cmd::LoadPack), None, Some(Cmd::Save), Some(Cmd::SaveAs), Some(Cmd::SaveTemplate), Some(Cmd::CloseTab), None, Some(Cmd::Export), Some(Cmd::ExportSelected), Some(Cmd::ExportGame), None, Some(Cmd::Settings)]),
     ("編集", &[Some(Cmd::Undo), Some(Cmd::Redo), None, Some(Cmd::Cut), Some(Cmd::Copy), Some(Cmd::Paste), Some(Cmd::Duplicate), Some(Cmd::Delete), None, Some(Cmd::Transform), Some(Cmd::FlipH), Some(Cmd::FlipV), None, Some(Cmd::Restore), Some(Cmd::RestoreBit)]),
     ("レイヤー", &[Some(Cmd::Forward), Some(Cmd::Backward), Some(Cmd::Front), Some(Cmd::Back), None, Some(Cmd::Group), Some(Cmd::Ungroup), Some(Cmd::Clip), Some(Cmd::Lock), Some(Cmd::Visible), None, Some(Cmd::Sai), Some(Cmd::Reload), Some(Cmd::Split), None, Some(Cmd::AddScreen), Some(Cmd::DuplicateScreen), Some(Cmd::DeleteScreen)]),
     ("部品", &[Some(Cmd::MakePart), Some(Cmd::MakeButton), Some(Cmd::Slot), None, Some(Cmd::EnterPart), Some(Cmd::LeavePart), None, Some(Cmd::LinkCopy), Some(Cmd::LinkSame), Some(Cmd::Unlink), None, Some(Cmd::Slice), Some(Cmd::DropStates), None, Some(Cmd::MarkExport), Some(Cmd::ExportGame)]),
@@ -508,6 +510,7 @@ impl App {
             Cmd::SaveAs => return self.ask = Some(Ask::SaveAs { uid: self.tabs[self.cur].uid }),
             Cmd::CloseTab => return self.close_tab(self.cur),
             Cmd::Place => return self.ask = Some(Ask::Place),
+            Cmd::LoadPack => return self.ask = Some(Ask::Pack),
             Cmd::Export => {
                 self.practiced(4);
                 return self.dialog = Some(Dialog::Export(crate::dialogs::ExportState::new(self)));
