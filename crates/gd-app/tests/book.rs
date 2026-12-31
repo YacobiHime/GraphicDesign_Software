@@ -441,3 +441,66 @@ fn files_go_to_the_book_or_to_the_picture() {
     s.app().home = true;
     assert!(!s.app().is_for_book(&png));
 }
+
+/// 色を選ぶ前は、置く場所で見える色になる。選んだ後は変えない。
+#[test]
+fn the_first_color_can_be_seen() {
+    let mut s = start(None);
+    let look = |s: &mut Window| s.tab().one().unwrap().fill_ref().copied();
+    let (white, dark) = (Color::WHITE, Color::hex(0x1b2057));
+    s.open("a", page(vec![shape(2, 400.0, 0.0, 400.0, 600.0, 0x203060)]));
+    assert_eq!(s.app().color, dark);
+    for (x, want) in [(100.0, dark), (500.0, white), (300.0, dark)] {
+        s.app().tool = Tool::Shape;
+        s.drag([x, 200.0], [x + 60.0, 260.0]);
+        assert_eq!(look(&mut s), Some(Fill::Solid(want)));
+        s.tab().select(vec![]);
+    }
+    s.app().tool = Tool::Text;
+    s.click(600.0, 400.0);
+    s.ime(&[], "始");
+    s.key(Modifiers::NONE, Key::Escape);
+    assert_eq!(look(&mut s), Some(Fill::Solid(white)));
+    // 線は、暗い所から始めても、画面の白で見える色
+    s.tab().select(vec![]);
+    s.app().tool = Tool::Brush;
+    s.drag([500.0, 500.0], [100.0, 500.0]);
+    assert_eq!(s.app().color, dark);
+    // 自分で白を選んだら、白い所でも白のまま
+    s.tab().select(vec![]);
+    s.app().apply_color(white);
+    s.app().tool = Tool::Shape;
+    s.drag([100.0, 100.0], [160.0, 160.0]);
+    assert_eq!(look(&mut s), Some(Fill::Solid(white)));
+}
+
+/// 前に選んだ物の縁取りを、次に選んだ物へ持ち越さない。
+#[test]
+fn picking_another_thing_goes_back_to_its_fill() {
+    let mut s = start(None);
+    let edge = Stroke { color: Color::BLACK, width: 4.0, corner: Corner::Round };
+    let mut d = two();
+    d.screens[0].layers.iter_mut().for_each(|l| l.effects.strokes.push(edge));
+    s.open("a", d);
+    s.click(150.0, 150.0);
+    s.tab().target = Target::Stroke(0);
+    s.steps(2);
+    s.app().apply_color(Color::hex(0xff0000));
+    assert_eq!((fill(&mut s, 2), s.doc().layer(2).unwrap().effects.strokes[0].color), (Fill::Solid(Color::hex(0x3a6fd8)), Color::hex(0xff0000)));
+    s.tab().select(vec![3]);
+    s.app().apply_color(Color::hex(0x00ff00));
+    assert_eq!((fill(&mut s, 3), s.doc().layer(3).unwrap().effects.strokes[0].color), (Fill::Solid(Color::hex(0x00ff00)), Color::BLACK));
+}
+
+/// 見本の図形は、見本の名前で置く。
+#[test]
+fn a_stamped_shape_keeps_its_name() {
+    let mut s = start(None);
+    s.open("a", page(vec![]));
+    s.press("見本帳");
+    s.press("図形の見本");
+    s.press("図形 ハート");
+    s.drag([100.0, 100.0], [200.0, 200.0]);
+    let l = s.tab().one().unwrap().clone();
+    assert_eq!((s.doc().layer_name(&l), l.children().len()), ("ハート".into(), 0));
+}

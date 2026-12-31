@@ -405,6 +405,11 @@ impl App {
         }
     }
 
+    /// 選んでいる見本の図形の名前。四角や丸なら空。
+    pub fn stamp_name(&self) -> String {
+        self.stamp.as_ref().filter(|_| self.shape >= SHAPES.len()).map(|s| s.0.clone()).unwrap_or_default()
+    }
+
     /// 図形の道具で選んでいる、見本の図形。
     pub fn stamp_chip(&mut self, ui: &mut Ui) {
         let on = self.shape >= SHAPES.len();

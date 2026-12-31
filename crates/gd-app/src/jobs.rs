@@ -467,6 +467,7 @@ impl App {
     pub fn open_doc(&mut self, name: &str, doc: Document) -> usize {
         self.finish_typing();
         self.next_uid += 1;
+        self.first_color(doc.screens.first().and_then(|s| s.background));
         self.tabs.push(Tab::new(self.next_uid, name, doc, self.fonts.clone()));
         self.show_tab(self.tabs.len() - 1);
         self.cur

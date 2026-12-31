@@ -233,6 +233,8 @@ pub struct Tab {
     /// 中を編集する間だけ、一覧で開いた部品
     opened: Vec<Id>,
     pub target: Target,
+    /// 線を描き始めたか。最初の色を決めるのに使う
+    pub drawn: bool,
     pub view: View,
     pub typing: Option<TextEditing>,
     pub region: Option<Region>,
@@ -267,6 +269,7 @@ impl Tab {
             inside: None,
             opened: vec![],
             target: Target::Fill,
+            drawn: false,
             view: View::default(),
             typing: None,
             region: None,
@@ -373,8 +376,9 @@ impl Tab {
             self.node = None;
         }
         self.sel = ids;
+        // 選び直したら、塗りから。前に選んだ物の縁取りや影を、変える相手のままにしない
         self.target = match self.one() {
-            Some(l) if l.fill_ref().is_none() || self.target.get(l).is_none() => {
+            Some(l) if self.reveal || l.fill_ref().is_none() || self.target.get(l).is_none() => {
                 if l.fill_ref().is_some() || l.effects.strokes.is_empty() {
                     Target::Fill
                 } else {

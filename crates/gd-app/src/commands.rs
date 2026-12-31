@@ -495,6 +495,7 @@ impl App {
             Cmd::HidePanels => return self.hidden = !self.hidden,
             Cmd::SwapColors => {
                 std::mem::swap(&mut self.color, &mut self.color2);
+                self.color_own = true;
                 return self.hsv.update(self.color);
             }
             Cmd::Tool(t) => return self.set_tool(t),

@@ -33,7 +33,7 @@ pub fn kind_name(l: &Layer) -> (&'static str, &'static str) {
     match &l.content {
         Content::Image { .. } => ("image", "絵"),
         Content::Text(_) => ("text", "文字"),
-        Content::Shape(s) if s.kind == ShapeKind::Path => ("pen", "線"),
+        Content::Shape(s) if s.kind == ShapeKind::Path && !s.closed => ("pen", "線"),
         Content::Shape(_) => ("shape", "図形"),
         Content::Paint { .. } => ("brush", "描いた絵"),
         Content::Folder(f) if f.part.as_ref().is_some_and(|p| p.slot) => ("image", "絵の枠"),
@@ -175,7 +175,12 @@ impl App {
                     ui.label("色");
                     chip(ui, &Fill::Solid(self.color), false, "次に描くもの");
                 }
-                ui.label(RichText::new(i.help).color(pal(ui).sub));
+                let name = self.stamp_name();
+                let help = match i.tool {
+                    Tool::Shape if !name.is_empty() => format!("ドラッグした大きさで「{name}」を描く。Shiftで元の縦横の割合。"),
+                    _ => i.help.into(),
+                };
+                ui.label(RichText::new(help).color(pal(ui).sub));
                 return;
             }
             let sel = t.sel.len();
@@ -511,6 +516,7 @@ impl App {
                     Some(_) => &[("ドラッグ", "動かす"), ("角をドラッグ", "大きさを変える"), ("Alt＋ドラッグ", "複製"), ("Shift＋クリック", "一緒に選ぶ")],
                 },
                 Tool::Text => &[("クリック", "そこに文字を置く"), ("右クリック", "色を取る")],
+                Tool::Shape if self.shape >= SHAPES.len() => &[("ドラッグ", "描く"), ("Shift", "元の縦横の割合"), ("右クリック", "色を取る")],
                 Tool::Shape => &[("ドラッグ", "描く"), ("Shift", "正方形・正円"), ("右クリック", "色を取る")],
                 Tool::Region if t.region.is_some() => &[("Delete", "囲んだ所を消す"), ("囲みの中をドラッグ", "囲みを動かす"), ("Esc", "やめる")],
                 Tool::Region => &[("ドラッグ", "囲む"), ("Shift", "正方形・正円"), ("クリック", "切り抜くものを選ぶ")],
@@ -637,11 +643,13 @@ impl App {
         let all = ui.available_rect_before_wrap();
         let heads = which.len() as f32 * HEAD;
         let mut free = (all.height() - heads).max(0.0);
-        let color = if which.contains(&0) && !self.fold[0] { COLOR.min(free) } else { 0.0 };
+        // 低い窓では、色を小さくして、プロパティの場所を空ける
+        let short = all.height() < 600.0;
+        let color = if which.contains(&0) && !self.fold[0] { if short { COLOR - 34.0 } else { COLOR }.min(free) } else { 0.0 };
         free -= color;
         let layers = match (which.contains(&2), which.contains(&1)) {
             (true, _) if self.fold[2] => 0.0,
-            (true, true) if !self.fold[1] => (free * 0.5).max(210.0).min(free),
+            (true, true) if !self.fold[1] => (free * 0.5).max(if short { 176.0 } else { 210.0 }).min(free),
             (true, _) => free,
             _ => 0.0,
         };
@@ -659,7 +667,7 @@ impl App {
                         }
                     };
                     if let Some(r) = self.pane(ui, 0, area, "色", head) {
-                        self.body(ui, r.shrink2(vec2(12.0, 10.0)), |a, ui| a.color_pane(ui));
+                        self.body(ui, r.shrink2(vec2(12.0, if short { 6.0 } else { 10.0 })), |a, ui| a.color_pane(ui, short));
                     }
                 }
                 1 => {
@@ -704,17 +712,17 @@ impl App {
                 }
             });
         }
-        self.color = c;
+        (self.color, self.color_own) = (c, true);
     }
 
-    fn color_pane(&mut self, ui: &mut Ui) {
+    fn color_pane(&mut self, ui: &mut Ui, small: bool) {
         let p = pal(ui);
         let now = self.current_color();
         self.hsv.update(now);
         let o = ui.available_rect_before_wrap().min;
-        let wheel = Rect::from_min_size(o, vec2(134.0, 134.0));
+        let (side, outer, inner, half) = if small { (110.0f32, 54.0f32, 42.0f32, 29.0f32) } else { (134.0, 66.0, 52.0, 36.0) };
+        let wheel = Rect::from_min_size(o, vec2(side, side));
         let c = wheel.center();
-        let (outer, inner, half) = (66.0f32, 52.0f32, 36.0f32);
         let sq = Rect::from_center_size(c, vec2(half * 2.0, half * 2.0));
         let res = ui.interact(wheel, ui.scope_id().with("wheel"), Sense::click_and_drag());
         res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ColorWell, true, "カラーサークル"));
@@ -781,13 +789,14 @@ impl App {
         let side = Rect::from_min_max(pos2(wheel.right() + 12.0, o.y), ui.max_rect().max);
         ui.scope_builder(UiBuilder::new().max_rect(side), |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
-            note(ui, "いま変える色");
             let t = &self.tabs[self.cur];
-            let name = match t.one().filter(|l| t.target.get(l).is_some()) {
-                Some(l) => format!("{}の{}", t.doc.layer_name(l).chars().take(10).collect::<String>(), t.target.label(l)),
-                None if t.sel.len() > 1 => format!("{}個の塗り", t.sel.len()),
-                None => "次に描くものの色".into(),
+            // 長い名前で、塗りか縁取りかが隠れないように分ける
+            let (whose, name) = match t.one().filter(|l| t.target.get(l).is_some()) {
+                Some(l) => (format!("「{}」の", t.doc.layer_name(l).chars().take(8).collect::<String>()), t.target.label(l)),
+                None if t.sel.len() > 1 => (format!("{}個の", t.sel.len()), "塗り".into()),
+                None => ("いま変える色".into(), "次に描くものの色".into()),
             };
+            ui.add(egui::Label::new(RichText::new(whose).font(font(12.0)).color(p.sub)).truncate());
             ui.add(egui::Label::new(RichText::new(name).font(bold(12.5))).truncate());
             let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), 21.0), Sense::click());
             let two = 26.0;
@@ -798,6 +807,7 @@ impl App {
             if tip(res, Tip { name: "2つの色を入れ替える", key: self.set.keys.show(Cmd::SwapColors), ..Default::default() }).clicked() {
                 std::mem::swap(&mut self.color, &mut self.color2);
                 let c = self.color;
+                self.color_own = true;
                 self.apply_color(c);
             }
             if let Some(c) = text_field(ui, "hex", &now.to_hex(), f32::INFINITY, "").and_then(|s| Color::parse(&s)) {
@@ -806,7 +816,7 @@ impl App {
             ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
             ui.spacing_mut().interact_size.y = 15.0;
             let w = (ui.available_width() - 20.0) / 6.0;
-            for row in SWATCHES.chunks(6) {
+            for row in SWATCHES.chunks(6).take(if small { 1 } else { 2 }) {
                 ui.horizontal(|ui| {
                     for &v in row {
                         let c = Color::hex(v);
@@ -1644,7 +1654,7 @@ impl App {
 
     pub fn toast_area(&mut self, ctx: &egui::Context, low: f32) {
         let Some(t) = &self.toast else { return };
-        if ctx.input(|i| i.time) > t.until {
+        if ctx.input(|i| i.time) > t.until || t.inside.is_some() && self.tab().and_then(|n| n.inside) != t.inside {
             self.toast = None;
             return;
         }
@@ -1652,12 +1662,25 @@ impl App {
         let (text, action, split, folder) = (t.text.clone(), t.action.clone(), t.split, t.folder.clone());
         let mut run = None;
         let mut close = false;
-        let at = pos2(ctx.content_rect().center().x, ctx.content_rect().bottom() - low);
+        // キャンバスの上に出し、横のパネルや見本帳のボタンを隠さない
+        let all = ctx.content_rect().shrink(30.0);
+        // 開いた直後は、キャンバスの場所がまだ決まっていない
+        let mut free = if self.home || self.dialog.is_some() || !self.work.is_positive() { all } else { self.work.shrink(8.0) };
+        if self.book.is_some() && !self.home {
+            free.max.x = free.max.x.min(self.book_area.left() - 8.0);
+        }
+        let at = pos2(free.center().x, ctx.content_rect().bottom() - low);
+        let long = ctx.fonts_mut(|f| f.layout_no_wrap(text.clone(), font(13.0), Color32::WHITE).size().x);
+        let beside = 60.0 + if action.is_some() || split.is_some() || folder.is_some() { 150.0 } else { 0.0 };
+        let room = (free.width() - beside).max(160.0);
         let r = egui::Area::new(egui::Id::unique("toast")).order(egui::Order::Foreground).pivot(Align2::CENTER_BOTTOM).fixed_pos(at).show(ctx, |ui| {
             egui::Frame::popup(ui.style()).inner_margin(egui::Margin { left: 14, right: 6, top: 5, bottom: 5 }).corner_radius(8).show(ui, |ui| {
-                ui.set_max_width((ctx.content_rect().width() - 80.0).min(760.0));
                 ui.horizontal(|ui| {
-                    ui.add(egui::Label::new(text).wrap_mode(egui::TextWrapMode::Extend));
+                    if long > room {
+                        ui.allocate_ui(vec2(room, 0.0), |ui| ui.add(egui::Label::new(text).wrap()));
+                    } else {
+                        ui.add(egui::Label::new(text).wrap_mode(egui::TextWrapMode::Extend));
+                    }
                     if let Some((name, c)) = &action
                         && button(ui, name).clicked()
                     {
@@ -1679,6 +1702,7 @@ impl App {
                 });
             });
         });
+        self.toast_box = r.response.rect;
         if r.response.contains_pointer()
             && let Some(t) = &mut self.toast
         {

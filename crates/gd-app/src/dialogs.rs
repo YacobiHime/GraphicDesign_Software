@@ -147,8 +147,8 @@ impl App {
         ui.add_space(8.0);
         let starts = [
             ("image", "sai2の絵に文字や加工を入れる", "PSDやPNGの絵を開いて、すぐに文字を置けます", 0),
+            ("star", "ひな形から作る", "動画の表紙、お知らせ、漫画など。文字と絵を入れ替えるだけです", 2),
             ("board", "ゲームの画面やUIを作る", "大きさを選んで、タイトル画面やボタンを作ります", 1),
-            ("star", "アイコンやロゴを作る", "背景が透明な画像を作ります", 2),
             ("check", "練習用の作品で試す", "触って覚えられる見本です。壊しても大丈夫です", 3),
         ];
         let w = (ui.available_width() - 36.0) / 4.0;
@@ -165,7 +165,7 @@ impl App {
                     match n {
                         0 => self.ask = Some(Ask::Open),
                         1 => self.open_new("ゲーム"),
-                        2 => self.open_new("アイコン"),
+                        2 => self.open_new("SNS・Web"),
                         _ => *run = Some(Cmd::Practice),
                     }
                 }

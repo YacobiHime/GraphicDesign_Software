@@ -40,6 +40,9 @@ use gd_core::{Color, Document, Id, kurbo::Point};
 use gd_io::{EXTENSION, Picture};
 use gd_text::Fonts;
 
+/// 白い画面で最初に使う色
+const DARK: u32 = 0x1b2057;
+
 use commands::{Clipboard, Cmd};
 pub use dialogs::Dialog;
 use jobs::{How, Jobs, Lost};
@@ -77,6 +80,8 @@ pub struct Toast {
     /// 「レイヤーを分けて置く」の相手
     pub split: Option<Id>,
     pub folder: Option<PathBuf>,
+    /// この部品の中にいる間だけ出す
+    pub inside: Option<Id>,
 }
 
 pub enum Preview {
@@ -99,6 +104,8 @@ pub struct App {
     /// 描いた筆の数。ばらつきを、筆ごとに変えるため
     strokes: u64,
     pub color: Color,
+    /// 色を自分で選んだか。選ぶまでは、置く場所で見える色にする
+    pub color_own: bool,
     pub color2: Color,
     hsv: Hsv,
     fonts: Arc<Fonts>,
@@ -107,6 +114,9 @@ pub struct App {
     pub book: Option<book::Book>,
     /// 見本帳の小窓の場所
     pub book_area: egui::Rect,
+    /// キャンバスの場所と、下の案内の場所
+    pub work: egui::Rect,
+    pub toast_box: egui::Rect,
     pub library: library::Library,
     saved_library: library::Library,
     /// 「画面いっぱいに敷く」を押した時の塗り
@@ -191,11 +201,14 @@ impl App {
             strokes: 0,
             book: None,
             book_area: egui::Rect::NOTHING,
+            work: egui::Rect::NOTHING,
+            toast_box: egui::Rect::NOTHING,
             backdrop: None,
             saved_library: library.clone(),
             library,
             color: Color::WHITE,
-            color2: Color::hex(0x1b2057),
+            color_own: false,
+            color2: Color::hex(DARK),
             hsv: Hsv { h: 0.0, s: 0.0, v: 1.0 },
             fonts,
             saved_set: set.clone(),
@@ -270,7 +283,7 @@ impl App {
     pub fn say(&mut self, text: String) {
         // 読み終わる前に消えないよう、長い文は長く出す
         let until = self.time + 4.0 + text.chars().count() as f64 * 0.07;
-        self.toast = Some(Toast { text, until, action: None, split: None, folder: None });
+        self.toast = Some(Toast { text, until, action: None, split: None, folder: None, inside: None });
     }
     fn say_with(&mut self, text: String, name: &str, c: Cmd) {
         self.say(text);

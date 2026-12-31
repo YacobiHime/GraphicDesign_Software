@@ -210,6 +210,7 @@ impl App {
             }
             t.tiles.end();
         }
+        self.work = rect;
         self.dim_outside(ui, &q);
         crate::slots::hints(&self.tabs[self.cur], &q);
         self.overlay(ui, &q);
@@ -486,6 +487,22 @@ impl App {
             }
             return self.start_move(pos, d, None);
         }
+        let t = &mut self.tabs[self.cur];
+        match self.tool {
+            Tool::Shape => {
+                let under = t.color_at(d);
+                self.first_color(under);
+            }
+            // 線は重ねて描くので、下の色ではなく、画面の色で決める。画面に色がなければ、最初の1回だけ決める
+            Tool::Pen | Tool::Brush => {
+                let back = t.doc.screens.iter().rev().find(|s| s.rect().contains(d)).and_then(|s| s.background);
+                if back.is_some() || !std::mem::replace(&mut t.drawn, true) {
+                    let under = back.or_else(|| t.color_at(d));
+                    self.first_color(under);
+                }
+            }
+            _ => {}
+        }
         match self.tool {
             Tool::Select => self.down_select(pos, d, m),
             Tool::Text => {
@@ -619,7 +636,7 @@ impl App {
     }
 
     fn drag_to(&mut self, pos: Pos2, d: Point, m: Modifiers) {
-        let new_shape = self.shape_to_draw();
+        let (new_shape, name) = (self.shape_to_draw(), self.stamp_name());
         let Some(g) = &mut self.drag else { return };
         let t = &mut self.tabs[self.cur];
         if !g.moved && pos.distance(g.from) < 4.0 && !matches!(g.kind, Kind::Pan { .. } | Kind::Spin { .. } | Kind::Caret) {
@@ -750,7 +767,7 @@ impl App {
                     let at = t.anchor();
                     let i = t.doc.new_id();
                     let s = Shape { fill: Fill::Solid(self.color), ..new.clone() };
-                    t.doc.insert(at, Layer::new(i, Content::Shape(s)));
+                    t.doc.insert(at, Layer { name: name.clone(), ..Layer::new(i, Content::Shape(s)) });
                     i
                 });
                 let o = t.doc.place(i).and_then(|p| t.doc.screen(p.screen)).map_or(Vec2::ZERO, Screen::origin);
@@ -794,7 +811,7 @@ impl App {
         self.drag_base = None;
         self.end_stroke();
         let Some(g) = self.drag.take() else { return };
-        let new_shape = self.shape_to_draw();
+        let (new_shape, name) = (self.shape_to_draw(), self.stamp_name());
         let erase = self.tool == Tool::Eraser;
         let t = &mut self.tabs[self.cur];
         let label = match &g.kind {
@@ -859,7 +876,7 @@ impl App {
                     let i = t.doc.new_id();
                     let radius = if round { (h * 0.2).round() } else { new.radius * k };
                     let shape = Shape { w, h, radius, line: new.line.map(|v| v * k), fill: Fill::Solid(self.color), ..new };
-                    let mut l = Layer::new(i, Content::Shape(shape));
+                    let mut l = Layer { name: name.clone(), ..Layer::new(i, Content::Shape(shape)) };
                     l.xf = Xf::at((g.start.x - s.origin().x - w / 2.0).round(), (g.start.y - s.origin().y - h / 2.0).round());
                     t.doc.insert(at, l);
                     i
@@ -1024,9 +1041,21 @@ impl App {
 
     fn pick_color(&mut self, d: Point) {
         if let Some(c) = self.tabs[self.cur].color_at(d) {
-            self.color = c;
+            (self.color, self.color_own) = (c, true);
             self.hsv.update(c);
         }
+    }
+
+    /// 色を選ぶ前なら、`under`の上で見える色にする。白い画面に白で描いて、何も見えないのを防ぐ。
+    pub fn first_color(&mut self, under: Option<Color>) {
+        let (white, dark) = (Color::WHITE, Color::hex(crate::DARK));
+        if self.color_own || ![(white, dark), (dark, white)].contains(&(self.color, self.color2)) {
+            return;
+        }
+        // 透明な所は、明るい所と同じに扱う
+        let [r, g, b, _] = under.unwrap_or(Color::WHITE).0.map(|v| v as u32);
+        (self.color, self.color2) = if r * 3 + g * 6 + b > 1500 { (dark, white) } else { (white, dark) };
+        self.hsv.update(self.color);
     }
 
     // ---- 文字を打つ
@@ -1040,6 +1069,8 @@ impl App {
     /// 今の色と書体で、新しい文字を置く。
     fn new_text(&mut self, at: Point, text: String) {
         let (family, weight) = self.new_font();
+        let under = self.tabs[self.cur].color_at(at);
+        self.first_color(under);
         let color = self.color;
         let t = &mut self.tabs[self.cur];
         self.typing_before = Some(t.doc.clone());
@@ -1429,6 +1460,14 @@ impl App {
             .map(|b| SRect::from_points(&[Point::new(b.x0, b.y0), Point::new(b.x1, b.y0), Point::new(b.x1, b.y1), Point::new(b.x0, b.y1)].map(|p| v.to_screen(p))))
             .collect();
         boxes.push(own);
+        // 見本帳と下の案内に重ねない
+        let mut area = area;
+        if self.book.is_some() && self.book_area.left() - area.left() > 380.0 {
+            area.max.x = area.max.x.min(self.book_area.left());
+        }
+        if self.toast.is_some() && self.toast_box.is_positive() {
+            area.max.y = area.max.y.min(self.toast_box.top());
+        }
         let id = WId::unique("task bar");
         let size = ui.ctx().memory(|m| m.area_rect(id)).map_or(vec2(360.0, 38.0), |r| r.size());
         let inside = area.shrink(8.0);

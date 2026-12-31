@@ -122,6 +122,7 @@ impl App {
                 t.select(vec![p]);
                 self.set_tool(crate::state::Tool::Select);
                 self.say("枠の中の絵だけを動かせます。角の四角で大きさも変えられます。Escで終わります".into());
+                self.toast.iter_mut().for_each(|t| t.inside = Some(id));
             }
             _ => {}
         }
