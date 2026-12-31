@@ -5,7 +5,7 @@ mod common;
 use std::sync::Arc;
 
 use common::*;
-use eframe::egui::{Key, Modifiers, vec2};
+use eframe::egui::{Key, Modifiers, pos2, vec2};
 use egui_kittest::kittest::Queryable;
 use gd_app::{
     commands::Cmd,
@@ -405,4 +405,39 @@ fn files_are_read_into_the_book() {
     s.steps(2);
     s.app().jobs.flush();
     assert_eq!(count(), 1);
+}
+
+#[test]
+fn files_go_to_the_book_or_to_the_picture() {
+    let from = tempfile::tempdir().unwrap();
+    let (palette, png) = (from.path().join("肌.gpl"), from.path().join("板.png"));
+    std::fs::write(&palette, "GIMP Palette\n255 0 0 赤\n0 0 255 青\n").unwrap();
+    let px: Vec<u8> = (0..400).flat_map(|i| [(i % 20) as u8 * 12, 0, 0, 255]).collect();
+    std::fs::write(&png, gd_io::png(20, 20, &px, true).unwrap()).unwrap();
+    let all = || vec![palette.clone(), png.clone()];
+
+    let mut s = start(None);
+    s.steps(2);
+    // ホームでも素材は読める。絵は、作品として開く
+    assert!(s.app().enabled(Cmd::LoadPack));
+    let rest = s.app().take_packs(all());
+    assert_eq!(rest, [png.clone()]);
+    s.wait("読み込み", |a| a.library.entries.len() == 2);
+    assert!(s.app().home && s.app().toast.as_ref().unwrap().text.contains("作品を開くと使えます"));
+    s.open("絵", page(vec![]));
+    s.press("色 青");
+    // 見本帳の上なら、柄のページでは絵も素材になる。外や、色のページでは、作品に置く
+    let (inside, outside) = (s.app().book_area.center(), pos2(300.0, 500.0));
+    for (page, at, book) in [(Page::Tile, inside, true), (Page::Brush, inside, true), (Page::Tile, outside, false), (Page::Color, inside, false)] {
+        s.app().book = None;
+        s.app().toggle_book(Some(page));
+        s.steps(2);
+        s.app().over = Some(at);
+        assert_eq!((s.app().is_for_book(&png), s.app().is_for_book(&palette)), (book, true), "{page:?} {at}");
+    }
+    // ホームに戻った後は、見えていない見本帳には入れない
+    s.app().toggle_book(Some(Page::Tile));
+    s.app().over = Some(inside);
+    s.app().home = true;
+    assert!(!s.app().is_for_book(&png));
 }

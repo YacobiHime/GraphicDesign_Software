@@ -1697,7 +1697,9 @@ impl App {
         }
         let r = ctx.content_rect();
         let q = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop")));
-        if let (Some(p), Some(t)) = (self.over, self.tab().filter(|_| !self.home)) {
+        let files: Vec<_> = ctx.input(|i| i.raw.hovered_files.iter().map(|f| f.path.clone()).collect());
+        let book = files.iter().all(|f| f.as_ref().is_some_and(|f| self.is_for_book(f)));
+        if let (Some(p), Some(t), false) = (self.over, self.tab(), book) {
             q.rect_filled(r, 0.0, Color32::from_black_alpha(90));
             if crate::slots::target(t, &q, p) {
                 return;
@@ -1705,7 +1707,11 @@ impl App {
         }
         q.rect_filled(r, 0.0, Color32::from_black_alpha(150));
         q.rect_stroke(r.shrink(14.0), 10.0, Pen::new(3.0, crate::theme::PRIMARY), StrokeKind::Inside);
-        let text = if self.home || self.tabs.is_empty() { "ここで離すと、絵を開きます" } else { "ここで離すと、今の画面に置きます" };
+        let text = match self.home || self.tabs.is_empty() {
+            _ if book => "ここで離すと、見本帳に足します",
+            true => "ここで離すと、絵を開きます",
+            false => "ここで離すと、今の画面に置きます",
+        };
         q.text(r.center(), Align2::CENTER_CENTER, text, bold(20.0), Color32::WHITE);
     }
 }

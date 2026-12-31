@@ -35,12 +35,15 @@ fn page_of(s: &Stuff) -> Page {
 impl App {
     /// 見本帳に入れる物だけを取り出して、読み込む。残りを返す。
     pub fn take_packs(&mut self, paths: Vec<PathBuf>) -> Vec<PathBuf> {
-        // 見本帳の上に落とした絵は、開いているページの素材にする
-        let on_book = self.book.as_ref().filter(|_| self.over.is_some_and(|p| self.book_area.contains(p))).map(|b| b.page);
-        let picture = |p: &Path| p.extension().is_some_and(|e| PICTURES.iter().any(|x| e.eq_ignore_ascii_case(x)));
-        let (packs, rest): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| is_pack(p) || (matches!(on_book, Some(Page::Tile | Page::Brush)) && picture(p)));
+        let (packs, rest): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| self.is_for_book(p));
         self.read_packs(packs);
         rest
+    }
+    /// 今の場所に落とすと、見本帳に入る物か。
+    pub fn is_for_book(&self, p: &Path) -> bool {
+        // 見本帳の上に落とした絵は、開いているページの素材にする
+        let on = |b: &Book| !self.home && matches!(b.page, Page::Tile | Page::Brush) && self.over.is_some_and(|p| self.book_area.contains(p));
+        is_pack(p) || (self.book.as_ref().is_some_and(on) && p.extension().is_some_and(|e| PICTURES.iter().any(|x| e.eq_ignore_ascii_case(x))))
     }
     pub fn read_packs(&mut self, paths: Vec<PathBuf>) {
         if paths.is_empty() {
@@ -122,7 +125,8 @@ impl App {
             let what: Vec<String> = counts.iter().map(|(p, n)| format!("{}{n}個", Page::ALL.iter().find(|a| a.0 == *p).map_or("", |a| a.3))).collect();
             let from = if names.len() == 1 { format!("「{}」", names[0]) } else { format!("{}つのファイル", names.len()) };
             let rest = if missed > 0 { format!("。特別な作りの{missed}個は、使えないので除きました") } else { String::new() };
-            self.say(format!("{from}から、{}を見本帳に足しました{rest}", what.join("、")));
+            let when = if self.home { "。作品を開くと使えます" } else { "" };
+            self.say(format!("{from}から、{}を見本帳に足しました{rest}{when}", what.join("、")));
         }
         if !errors.is_empty() {
             self.dialog = Some(Dialog::Message { title: "読み込めなかったファイルがあります".into(), text: errors.join("\n") });

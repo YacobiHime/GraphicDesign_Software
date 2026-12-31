@@ -370,7 +370,9 @@ pub fn only(tab: &Tab, ids: &[Id]) -> Option<(Document, Renderer, Point)> {
 impl App {
     /// 今その命令を使えるか。使えない物はメニューで薄くする。
     pub fn enabled(&self, c: Cmd) -> bool {
-        let Some(t) = self.tab() else { return matches!(c, Cmd::New | Cmd::Open | Cmd::Home | Cmd::Settings | Cmd::Look | Cmd::Find | Cmd::Keys | Cmd::Inspect | Cmd::Practice) };
+        let Some(t) = self.tab() else {
+            return matches!(c, Cmd::New | Cmd::Open | Cmd::LoadPack | Cmd::Home | Cmd::Settings | Cmd::Look | Cmd::Find | Cmd::Keys | Cmd::Inspect | Cmd::Practice);
+        };
         let one = t.one();
         let is_text = one.is_some_and(|l| matches!(l.content, Content::Text(_)));
         let source = one.and_then(|l| self.source_of(l));
