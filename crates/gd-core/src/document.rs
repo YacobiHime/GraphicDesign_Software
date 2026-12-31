@@ -20,6 +20,9 @@ pub struct Asset {
     pub origin: [i32; 2],
     #[serde(default)]
     pub source: Option<Source>,
+    /// 一部を透明にした絵なら、そのやり方と元の画素
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut: Option<crate::Cutout>,
     /// アルファを掛けていないRGBA8
     #[serde(skip)]
     pub pixels: Arc<Vec<u8>>,
@@ -27,7 +30,7 @@ pub struct Asset {
 
 impl PartialEq for Asset {
     fn eq(&self, o: &Self) -> bool {
-        Arc::ptr_eq(&self.pixels, &o.pixels) && self.origin == o.origin && self.name == o.name && self.source == o.source
+        Arc::ptr_eq(&self.pixels, &o.pixels) && self.origin == o.origin && self.name == o.name && self.source == o.source && self.cut == o.cut
     }
 }
 
@@ -862,6 +865,12 @@ impl Document {
             })
             .sum();
         let placed: usize = self.assets.iter().filter(|(id, a)| old.assets.get(id).is_none_or(|o| !Arc::ptr_eq(&o.pixels, &a.pixels))).map(|(_, a)| a.pixels.len()).sum();
+        // 透明にする前の画素。初めて透明にした時は、前の絵と共有している
+        let raw = |(id, a): (&Id, &Arc<Asset>)| {
+            let c = a.cut.as_ref()?;
+            old.assets.get(id).is_none_or(|o| !Arc::ptr_eq(o.raw(), &c.raw)).then(|| c.raw.len())
+        };
+        let placed = placed + self.assets.iter().filter_map(raw).sum::<usize>();
         drawn + placed
     }
 

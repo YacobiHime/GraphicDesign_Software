@@ -96,7 +96,7 @@ fn a_picture_can_be_a_tile() {
     let id = d.new_id();
     let px = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [0, 0, 0, 0]].iter().flat_map(|c| (0..4).flat_map(move |_| *c)).collect::<Vec<u8>>();
     // 4×4の、横じまの絵
-    d.assets.insert(id, Arc::new(Asset { name: "柄".into(), width: 4, height: 4, origin: [0, 0], source: None, pixels: Arc::new(px) }));
+    d.assets.insert(id, Arc::new(Asset { name: "柄".into(), width: 4, height: 4, cut: None, origin: [0, 0], source: None, pixels: Arc::new(px) }));
     *d.screens[0].layers[0].fill_mut().unwrap() = Fill::Pattern { tile: Tile::Image(id), a: Color::BLACK, b: Color::WHITE, size: 4.0, angle: 0.0 };
     let px = draw(&d);
     for y in 0..40 {

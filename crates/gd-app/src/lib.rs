@@ -4,6 +4,7 @@ mod book;
 pub mod brushes;
 mod canvas;
 pub mod commands;
+pub mod cutout;
 pub mod dialogs;
 mod fills;
 mod icons;
@@ -121,6 +122,12 @@ pub struct App {
     pub toast_box: egui::Rect,
     pub library: library::Library,
     saved_library: library::Library,
+    /// 離した時に反映する、絵を透明にするやり方
+    pub cut_wait: Option<cutout::Waiting>,
+    /// クリックした所を透明にしている絵
+    pub spot: Option<gd_core::Id>,
+    /// 最後に調べた絵と、背景が1色か
+    plain: Option<(usize, bool)>,
     /// 見本帳から最後に消した物
     pub removed: Option<library::Removed>,
     /// 見本帳を残せなかった時に、次に試す時刻
@@ -222,6 +229,9 @@ impl App {
             dir,
             dialog: trouble.map(|text| Dialog::Message { title: "自分の見本帳について".into(), text }),
             removed: None,
+            cut_wait: None,
+            spot: None,
+            plain: None,
             retry: None,
             ask: None,
             toast: None,
@@ -554,6 +564,13 @@ impl eframe::App for App {
         }
         self.show(ui);
         let ctx = ui.ctx().clone();
+        if self.cut_wait.is_some() && !ctx.input(|i| i.pointer.any_down()) {
+            self.settle_cut();
+            ctx.request_repaint();
+        }
+        if self.spot.is_some() && self.spotting().is_none() {
+            self.spot = None;
+        }
         // しまっている間は、最大化かどうかが分からない
         if let (Some(m), Some(false)) = ctx.input(|i| (i.viewport().maximized, i.viewport().minimized)) {
             self.set.maximized = m;

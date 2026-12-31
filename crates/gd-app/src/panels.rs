@@ -497,6 +497,8 @@ impl App {
         let t = &self.tabs[self.cur];
         let hints: &[(&str, &str)] = if t.typing.is_some() {
             &[("Esc", "終わる"), ("Enter", "改行"), ("Shift＋矢印", "範囲を選ぶ")]
+        } else if self.spotting().is_some() {
+            &[("クリック", "そこから続く、近い色の所を消す"), ("Ctrl+Z", "戻す"), ("Esc", "終わる")]
         } else {
             match self.tool {
                 Tool::Select => match t.one().map(|l| &l.content) {
@@ -698,13 +700,16 @@ impl App {
 
     pub fn current_color(&self) -> Color {
         let t = &self.tabs[self.cur];
-        t.one().and_then(|l| t.target.get(l)).unwrap_or(self.color)
+        t.one().and_then(|l| t.target.get(l)).or_else(|| self.line_color()).unwrap_or(self.color)
     }
     pub fn apply_color(&mut self, c: Color) {
+        let line = self.line_color().is_some();
         let t = &mut self.tabs[self.cur];
         let target = t.target;
         if t.one().is_some_and(|l| target.get(l).is_some()) {
             t.edit_sel("色", Some(&format!("color{target:?}")), |l| target.set(l, c));
+        } else if line {
+            self.set_line_color(c);
         } else if t.sel.len() > 1 {
             t.edit_sel("色", Some("color"), |l| {
                 if let Some(f) = l.fill_mut() {
@@ -794,6 +799,7 @@ impl App {
             let (whose, name) = match t.one().filter(|l| t.target.get(l).is_some()) {
                 Some(l) => (format!("「{}」の", t.doc.layer_name(l).chars().take(8).collect::<String>()), t.target.label(l)),
                 None if t.sel.len() > 1 => (format!("{}個の", t.sel.len()), "塗り".into()),
+                None if self.line_color().is_some() => ("選んだ絵の".into(), "線の色".into()),
                 None => ("いま変える色".into(), "次に描くものの色".into()),
             };
             ui.add(egui::Label::new(RichText::new(whose).font(font(12.0)).color(p.sub)).truncate());
@@ -1022,6 +1028,7 @@ impl App {
                 }
             });
         }
+        self.cut_props(ui, run);
         if !l.is_folder() {
             if section(ui, "スタイル", Some("もっと見る"), |ui| self.styles(ui, l, run)) {
                 *run = Some(Cmd::Book(Page::Style));
@@ -1671,7 +1678,7 @@ impl App {
         }
         let at = pos2(free.center().x, ctx.content_rect().bottom() - low);
         let long = ctx.fonts_mut(|f| f.layout_no_wrap(text.clone(), font(13.0), Color32::WHITE).size().x);
-        let beside = 60.0 + if action.is_some() || split.is_some() || folder.is_some() { 150.0 } else { 0.0 };
+        let beside = 60.0 + 150.0 * [action.is_some(), split.is_some(), folder.is_some()].into_iter().filter(|v| *v).count() as f32;
         let room = (free.width() - beside).max(160.0);
         let r = egui::Area::new(egui::Id::unique("toast")).order(egui::Order::Foreground).pivot(Align2::CENTER_BOTTOM).fixed_pos(at).show(ctx, |ui| {
             egui::Frame::popup(ui.style()).inner_margin(egui::Margin { left: 14, right: 6, top: 5, bottom: 5 }).corner_radius(8).show(ui, |ui| {

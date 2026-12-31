@@ -392,7 +392,7 @@ impl App {
     fn arrived(&mut self, files: Vec<(PathBuf, Done<Opened>)>, how: How) {
         self.finish_typing();
         let mut errors = vec![];
-        let (mut psd, mut new) = (None, false);
+        let (mut psd, mut new, mut plain) = (None, false, false);
         let mut slots = match &how {
             How::Into { uid, slots } if self.tab().is_some_and(|t| t.uid == *uid) && !self.home => slots.clone(),
             _ => vec![],
@@ -444,11 +444,12 @@ impl App {
                         self.tabs[i].sel.clear();
                     } else if let Some(slot) = slots.find(|&i| self.tabs[self.cur].doc.layer(i).is_some_and(|l| l.slot().is_some())) {
                         let source = Some(Source { path: path.clone(), layer: None });
-                        self.put_in_slot(slot, Asset { name: file_name(&path), width: p.width, height: p.height, origin: [0, 0], source, pixels: p.pixels });
+                        self.put_in_slot(slot, Asset { name: file_name(&path), width: p.width, height: p.height, cut: None, origin: [0, 0], source, pixels: p.pixels });
                         continue;
                     } else {
                         self.put_picture(&file_name(&path), Some(path.clone()), p, false);
                     }
+                    plain |= !new && self.has_plain_back();
                     if gd_io::is_picture(&path) && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("psd") || e.eq_ignore_ascii_case("psb")) {
                         psd = Some(self.tabs[self.cur].doc.next_id - 1);
                     }
@@ -460,6 +461,11 @@ impl App {
             if let Some(t) = &mut self.toast {
                 t.split = Some(id);
             }
+            if plain && let Some(t) = &mut self.toast {
+                t.action = Some(("背景を透明にする".into(), crate::Cmd::ClearBack));
+            }
+        } else if plain {
+            self.say_with("絵を置きました。1色の背景は、透明にできます".into(), "背景を透明にする", crate::Cmd::ClearBack);
         } else if new {
             self.say("絵を開きました。左の「文字」を選んで、文字を置きたい場所をクリックしてください".into());
         }
@@ -488,7 +494,8 @@ impl App {
         let (sw, sh, w, h) = (s.width as f64, s.height as f64, p.width as f64, p.height as f64);
         let k = (sw / w).min(sh / h).min(1.0);
         let at = if whole { Point::ZERO } else { Point::new(((sw - w * k) / 2.0).round(), ((sh - h * k) / 2.0).round()) };
-        let asset = Asset { name: name.into(), width: p.width, height: p.height, origin: [0, 0], source: source.map(|path| Source { path, layer: None }), pixels: p.pixels };
+        let asset =
+            Asset { name: name.into(), width: p.width, height: p.height, cut: None, origin: [0, 0], source: source.map(|path| Source { path, layer: None }), pixels: p.pixels };
         let a = t.doc.new_id();
         t.doc.assets.insert(a, Arc::new(asset));
         t.add("絵を配置", Content::Image { asset: a, nine: None }, |l| {
@@ -502,10 +509,15 @@ impl App {
             return;
         }
         if let Some(slot) = self.slot_to_fill(false) {
-            return self.put_in_slot(slot, Asset { name: name.into(), width: w, height: h, origin: [0, 0], source: source.map(|path| Source { path, layer: None }), pixels });
+            return self
+                .put_in_slot(slot, Asset { name: name.into(), width: w, height: h, cut: None, origin: [0, 0], source: source.map(|path| Source { path, layer: None }), pixels });
         }
         self.put_picture(name, source, Picture { width: w, height: h, pixels }, false);
-        self.say("絵を貼り付けました".into());
+        if self.has_plain_back() {
+            self.say_with("絵を貼り付けました。1色の背景は、透明にできます".into(), "背景を透明にする", crate::Cmd::ClearBack);
+        } else {
+            self.say("絵を貼り付けました".into());
+        }
     }
 
     // ---- sai2とのつながり

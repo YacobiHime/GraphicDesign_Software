@@ -8,6 +8,7 @@ use common::*;
 use eframe::egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use gd_app::{App, commands::Cmd};
+use gd_core::*;
 use gd_text::Fonts;
 
 fn begin() -> Option<(Window, std::path::PathBuf)> {
@@ -37,7 +38,7 @@ fn pictures_of_the_main_screens() {
     s.app().dialog = None;
     s.run(Cmd::Practice);
     s.shot(&d, "3-practice");
-    let logo = s.doc().screens[0].layers.iter().find(|l| matches!(&l.content, gd_core::Content::Text(t) if t.text.starts_with("月夜"))).unwrap().id;
+    let logo = s.doc().screens[0].layers.iter().find(|l| matches!(&l.content, Content::Text(t) if t.text.starts_with("月夜"))).unwrap().id;
     let c = s.tab().bounds(logo).unwrap().center();
     s.click(c.x, c.y);
     s.shot(&d, "4-text");
@@ -115,7 +116,7 @@ fn pictures_of_details() {
     let Some((mut s, d)) = begin() else { return };
     s.steps(3);
     s.run(Cmd::Practice);
-    let logo = s.doc().screens[0].layers.iter().find(|l| matches!(&l.content, gd_core::Content::Text(t) if t.text.starts_with("月夜"))).unwrap().id;
+    let logo = s.doc().screens[0].layers.iter().find(|l| matches!(&l.content, Content::Text(t) if t.text.starts_with("月夜"))).unwrap().id;
     let c = s.tab().bounds(logo).unwrap().center();
     s.click(c.x, c.y);
     s.run(Cmd::Vertical);
@@ -188,11 +189,11 @@ fn pictures_of_game_parts() {
 fn pictures_of_drawing() {
     use eframe::egui::{Event, PointerButton};
     use gd_app::state::Tool;
-    use gd_core::{Color, Content};
+    use {Color, Content};
     let Some((mut s, d)) = begin() else { return };
     s.run(Cmd::Practice);
     s.app().practice = None;
-    let find = |s: &mut Window, f: &dyn Fn(&gd_core::Layer) -> bool| s.doc().screens[0].layers.iter().find(|l| f(l)).unwrap().id;
+    let find = |s: &mut Window, f: &dyn Fn(&Layer) -> bool| s.doc().screens[0].layers.iter().find(|l| f(l)).unwrap().id;
     let logo = find(&mut s, &|l| matches!(&l.content, Content::Text(t) if t.text.starts_with("月夜")));
     s.app().set.region_shape = 2;
     // ブラシ
@@ -282,7 +283,7 @@ fn pictures_of_links() {
     s.run(Cmd::EnterPart);
     let base = s.doc().layer(id).unwrap().children()[0].id;
     s.tab().select(vec![base]);
-    s.tab().edit_sel("色", None, |l| *l.fill_mut().unwrap() = gd_core::Fill::Solid(gd_core::Color::hex(0xc23a6b)));
+    s.tab().edit_sel("色", None, |l| *l.fill_mut().unwrap() = Fill::Solid(Color::hex(0xc23a6b)));
     s.shot(&d, "l3-inside");
     s.run(Cmd::LeavePart);
     let copy = s.doc().screens[1].layers[0].id;
@@ -312,7 +313,7 @@ fn pictures_of_the_book() {
     }
     s.app().book = None;
     let mut doc = common::page(vec![common::shape(2, 80.0, 80.0, 300.0, 200.0, 0x3a6fd8), common::shape(3, 430.0, 80.0, 300.0, 200.0, 0xe86f8f)]);
-    let ramp = gd_core::stock::RAMPS[0].fill();
+    let ramp = stock::RAMPS[0].fill();
     *doc.layer_mut(2).unwrap().fill_mut().unwrap() = ramp;
     s.open("塗り", doc);
     s.tab().select(vec![2]);
@@ -360,7 +361,7 @@ fn pictures_of_brushes() {
     let app = s.app();
     let mut sheet = image::RgbaImage::from_pixel(1500, 1400, image::Rgba([255, 255, 255, 255]));
     for (i, (name, _, b)) in gd_app::brushes::stock().into_iter().enumerate() {
-        let img = app.draw_line(&b, [700, 130], gd_core::Color::rgb(30, 40, 90));
+        let img = app.draw_line(&b, [700, 130], Color::rgb(30, 40, 90));
         let px: Vec<u8> = img.pixels().iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
         let img = image::RgbaImage::from_raw(700, 130, px).unwrap();
         image::imageops::overlay(&mut sheet, &img, (i % 2 * 750 + 20) as i64, (i / 2 * 140) as i64);
@@ -373,7 +374,7 @@ fn pictures_of_brushes() {
     s.run(Cmd::Book(gd_app::library::Page::Brush));
     for (i, (name, c)) in [("筆ペン", 0x2a3560), ("チョーク", 0xd86a50), ("平筆", 0x4a90d0), ("花びら", 0xf08aa8), ("木の葉", 0x4a9a58), ("星", 0xe8b020)].into_iter().enumerate()
     {
-        s.app().apply_color(gd_core::Color::hex(c));
+        s.app().apply_color(Color::hex(c));
         let b = gd_app::brushes::stock().into_iter().find(|b| b.0 == name).unwrap().2;
         s.app().pick_brush(name, b);
         let y = 60.0 + i as f64 * 85.0;
@@ -411,7 +412,7 @@ fn pictures_of_packs() {
         s.shot(&d, name);
     }
     let brushes: Vec<_> = s.app().library.entries.iter().filter(|e| matches!(e.item, gd_app::library::Item::Brush(_))).cloned().collect();
-    s.app().apply_color(gd_core::Color::hex(0x202028));
+    s.app().apply_color(Color::hex(0x202028));
     for (i, e) in brushes.iter().take(14).enumerate() {
         s.app().use_entry(e);
         let y = 30.0 + (i / 2) as f64 * 80.0;
@@ -419,4 +420,79 @@ fn pictures_of_packs() {
         s.drag([x, y], [x + 220.0, y + 20.0]);
     }
     s.shot(&d, "strokes");
+}
+
+/// 白い紙に描いた、髪の長い人の顔。線は3倍の大きさで描いて縮め、なめらかにする。
+fn girl(ink: u32, paint: bool) -> gd_io::Picture {
+    let line = |w: f64| Stroke { color: Color::hex(ink), width: w, corner: Corner::Round };
+    let mut id = 10;
+    let mut add = |svg: &str, c: u32, w: f64| {
+        id += 1;
+        let p = kurbo::BezPath::from_svg(svg).unwrap();
+        let b = kurbo::Shape::bounding_box(&p);
+        let fill = if paint { Fill::Solid(Color::hex(c)) } else { Fill::Solid(Color::WHITE) };
+        let mut l = Layer::new(id, Content::Shape(Shape { fill, ..Shape::from_path(&p) }));
+        l.xf = Xf::at(b.x0, b.y0);
+        l.effects.strokes.push(line(w));
+        l
+    };
+    let list = vec![
+        add("M190 170C120 260 110 420 90 560C140 600 190 590 215 560L225 380L375 380L385 560C410 590 460 600 510 560C490 420 480 260 410 170Z", 0x6b4a8f, 5.0),
+        add("M250 380L245 470C180 490 150 540 140 640L460 640C450 540 420 490 355 470L350 380Z", 0xffe3d3, 5.0),
+        add("M200 230C195 330 235 420 300 430C365 420 405 330 400 230C380 150 220 150 200 230Z", 0xffe3d3, 5.0),
+        add("M185 260C170 130 240 80 300 80C360 80 430 130 415 260C390 250 380 220 370 190C340 230 290 235 260 195C250 235 215 255 185 260Z", 0x7d5aa6, 5.0),
+        add("M232 285A18 26 0 1 0 268 285A18 26 0 1 0 232 285Z", 0xffffff, 4.0),
+        add("M332 285A18 26 0 1 0 368 285A18 26 0 1 0 332 285Z", 0xffffff, 4.0),
+        add("M243 290A8 13 0 1 0 259 290A8 13 0 1 0 243 290Z", 0x3a6fd8, 3.0),
+        add("M343 290A8 13 0 1 0 359 290A8 13 0 1 0 343 290Z", 0x3a6fd8, 3.0),
+        add("M285 372C295 382 307 382 316 372C306 377 295 377 285 372Z", 0xe06a78, 3.0),
+        // 髪のすき間。中は白い
+        add("M150 420C140 470 135 510 140 540C160 520 170 470 172 420Z", 0xffffff, 4.0),
+    ];
+    let mut d = Document::new("顔", 600, 640, Some(Color::WHITE));
+    (d.next_id, d.screens[0].layers) = (1000, list);
+    let s = gd_render::Renderer::new(test_fonts()).scenes(&d).remove(0);
+    gd_io::Picture { width: s.width, height: s.height, pixels: std::sync::Arc::new(s.flatten()) }
+}
+
+#[test]
+#[ignore = "人が見るための絵を作る"]
+fn pictures_of_cut_outs() {
+    let Some((mut s, d)) = begin() else { return };
+    let mut doc = Document::new("画面", 1280, 720, None);
+    let mut back = shape(2, 0.0, 0.0, 1280.0, 720.0, 0);
+    if let Content::Shape(q) = &mut back.content {
+        q.fill = Fill::grad(Color::hex(0x2a3f8f), Color::hex(0x2fa58c));
+    }
+    (doc.next_id, doc.screens[0].layers) = (100, vec![back]);
+    s.open("a", doc);
+    s.run(Cmd::Fit);
+    let p = girl(0x2b1b3a, true);
+    s.app().place_picture("顔.png", None, p.width, p.height, p.pixels);
+    s.steps(3);
+    s.shot(&d, "1-placed");
+    s.run(Cmd::ClearBack);
+    s.steps(3);
+    s.shot(&d, "2-clear");
+    s.run(Cmd::CutSpot);
+    s.steps(3);
+    s.click(340.0 + 155.0, 40.0 + 480.0);
+    s.steps(3);
+    s.shot(&d, "3-spot");
+    s.run(Cmd::Deselect);
+    s.app().tool = gd_app::state::Tool::Select;
+    let p = girl(0x5a5a62, false);
+    s.app().place_picture("線画.png", None, p.width, p.height, p.pixels);
+    s.tab().edit_sel("", None, |l| l.xf.x = 640.0);
+    s.run(Cmd::LineOnly);
+    s.steps(3);
+    s.shot(&d, "4-line");
+    s.app().apply_color(Color::hex(0xffe08a));
+    s.steps(3);
+    s.shot(&d, "5-color");
+    // 縁を大きくして見る
+    let p = s.at(690.0, 230.0);
+    s.tab().view.change(p, |v| v.zoom *= 9.0);
+    s.steps(3);
+    s.shot(&d, "6-near");
 }

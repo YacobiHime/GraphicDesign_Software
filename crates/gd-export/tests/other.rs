@@ -59,7 +59,7 @@ fn words(s: &str, size: f64, fill: Fill) -> Content {
 fn photo(d: &mut Document, w: u32, h: u32) -> Content {
     let px = (0..h).flat_map(|y| (0..w).flat_map(move |x| [(x * 255 / w) as u8, (y * 255 / h) as u8, 140, 255])).collect();
     let id = d.new_id();
-    d.assets.insert(id, Arc::new(Asset { name: "絵".into(), width: w, height: h, origin: [0, 0], source: None, pixels: Arc::new(px) }));
+    d.assets.insert(id, Arc::new(Asset { name: "絵".into(), width: w, height: h, cut: None, origin: [0, 0], source: None, pixels: Arc::new(px) }));
     Content::Image { asset: id, nine: None }
 }
 fn trace(to: Affine, pts: &[[f64; 2]], size: f64) -> Trace {

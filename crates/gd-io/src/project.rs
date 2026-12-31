@@ -8,7 +8,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use gd_core::{Cells, Content, Document};
+use gd_core::{Cells, Content, Cutout, Document};
 use serde::{Deserialize, Serialize};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
@@ -84,6 +84,10 @@ impl Saver {
             // 透明なだけのレイヤーは、画素を持たない
             if a.width > 0 && a.height > 0 {
                 put(&format!("assets/{id}.png"), plain, &self.png(&a.pixels, &mut live, || picture::png(a.width, a.height, &a.pixels, true))?)?;
+                // 透明にする前の絵も残して、開き直した後でも調整できるようにする
+                if let Some(c) = &a.cut {
+                    put(&format!("assets/{id}.raw.png"), plain, &self.png(&c.raw, &mut live, || picture::png(a.width, a.height, &c.raw, true))?)?;
+                }
             }
         }
         let mut drawn = BTreeMap::new();
@@ -158,6 +162,11 @@ pub fn load(path: &Path) -> Result<Loaded> {
             }
             n.pixels = Arc::new(img.into_raw());
         }
+        // 透明にする前の絵がなければ、今の見た目のまま、ふつうの絵として開く
+        n.cut = n.cut.and_then(|c| {
+            let img = image::load_from_memory(&get(&format!("assets/{id}.raw.png")).ok()?).ok()?.into_rgba8();
+            (img.dimensions() == (n.width, n.height)).then(|| Cutout { raw: Arc::new(img.into_raw()), ..c })
+        });
         *a = Arc::new(n);
     }
     let mut trouble = None;

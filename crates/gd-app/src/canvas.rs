@@ -319,6 +319,8 @@ impl App {
             Key::Escape => {
                 if self.drag.is_some() {
                     self.cancel_drag();
+                } else if self.spotting().is_some() {
+                    self.spot = None;
                 } else if self.tabs[self.cur].region.is_some() {
                     self.tabs[self.cur].region = None;
                 } else if drawing {
@@ -416,12 +418,13 @@ impl App {
                 self.drop_drag();
             }
         }
-        if over && twice(res) && self.tool == Tool::Select && !m.shift && !space && self.tabs[self.cur].typing.is_none() {
+        if over && twice(res) && self.tool == Tool::Select && self.spotting().is_none() && !m.shift && !space && self.tabs[self.cur].typing.is_none() {
             self.open_at(pos, d);
         }
         let t = &self.tabs[self.cur];
         let picks = match self.tool {
-            Tool::Select | Tool::Fill | Tool::Text => true,
+            Tool::Select => self.spotting().is_none(),
+            Tool::Fill | Tool::Text => true,
             Tool::Eraser => t.sel.is_empty(),
             Tool::Region => t.sel.is_empty() && t.region.is_none(),
             _ => false,
@@ -486,6 +489,9 @@ impl App {
                 t.select(vec![id]);
             }
             return self.start_move(pos, d, None);
+        }
+        if let Some(id) = self.spotting() {
+            return self.cut_spot(id, d);
         }
         let t = &mut self.tabs[self.cur];
         match self.tool {
@@ -962,6 +968,9 @@ impl App {
         }
         if self.caret_at(d).is_some() {
             return CursorIcon::Text;
+        }
+        if self.spotting().is_some() {
+            return CursorIcon::Crosshair;
         }
         match self.tool {
             Tool::Text => CursorIcon::Text,
@@ -1487,6 +1496,7 @@ impl App {
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map_or(pos2(x, inside.bottom() - size.y), |b| b.1);
 
+        let (plain, spotting) = (self.has_plain_back(), self.spotting().is_some());
         let t = &self.tabs[self.cur];
         let one = t.one().cloned();
         let full = t.doc.screen(t.screen).is_some_and(|s| own.width() as f64 >= s.width as f64 * FULL * t.view.zoom / t.view.ppp);
@@ -1502,6 +1512,7 @@ impl App {
                         }
                     };
                     match one.as_ref().map(|l| &l.content) {
+                        _ if spotting => b(ui, Cmd::CutSpot, "check", "クリックして消すのを終わる", true),
                         None => {
                             if self.enabled(Cmd::LinkSame) {
                                 b(ui, Cmd::LinkSame, "part", "見た目を揃えて連動", false);
@@ -1538,6 +1549,9 @@ impl App {
                         Some(Content::Image { .. }) => {
                             if self.enabled(Cmd::Sai) {
                                 b(ui, Cmd::Sai, "image", "sai2で開く", true);
+                            }
+                            if plain {
+                                b(ui, Cmd::ClearBack, "image", "背景を透明に", false);
                             }
                             b(ui, Cmd::Tool(Tool::Region), "crop", "一部を切り抜く", false);
                             b(ui, Cmd::Tool(Tool::Brush), "brush", "上に描く", false);

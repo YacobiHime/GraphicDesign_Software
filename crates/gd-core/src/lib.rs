@@ -3,6 +3,7 @@
 mod blend;
 pub mod brush;
 mod cells;
+mod cut;
 mod document;
 mod history;
 mod link;
@@ -15,6 +16,7 @@ mod transform;
 
 pub use blend::BlendMode;
 pub use cells::*;
+pub use cut::{Cut, Cutout, Guess};
 pub use document::*;
 pub use history::History;
 pub use kurbo;

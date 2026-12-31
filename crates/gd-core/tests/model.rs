@@ -362,7 +362,7 @@ fn a_picture_fills_its_slot() {
     let mut d = Document::new("a", 400, 300, None);
     for (id, w, h) in [(50, 100, 50), (51, 30, 60)] {
         let px = std::sync::Arc::new(vec![255; w as usize * h as usize * 4]);
-        d.assets.insert(id, std::sync::Arc::new(Asset { name: "絵".into(), width: w, height: h, origin: [0, 0], source: None, pixels: px }));
+        d.assets.insert(id, std::sync::Arc::new(Asset { name: "絵".into(), width: w, height: h, cut: None, origin: [0, 0], source: None, pixels: px }));
     }
     let mut shape = Layer::new(d.new_id(), Content::Shape(Shape { w: 80.0, h: 80.0, ..Default::default() }));
     shape.xf = Xf::at(20.0, 10.0);
@@ -392,7 +392,7 @@ fn a_picture_fills_its_slot() {
     assert!((c - q).hypot() < 1e-9 && l.xf.rot == 90.0 && (l.xf.sx - 161.0 / 49.0).abs() < 1e-9);
     // ぴったりの大きさの絵は、ぼけないように等倍のまま入る
     let px = std::sync::Arc::new(vec![255; 160 * 160 * 4]);
-    d.assets.insert(52, std::sync::Arc::new(Asset { name: "絵".into(), width: 160, height: 160, origin: [0, 0], source: None, pixels: px }));
+    d.assets.insert(52, std::sync::Arc::new(Asset { name: "絵".into(), width: 160, height: 160, cut: None, origin: [0, 0], source: None, pixels: px }));
     d.fill_slot(slot, 52);
     assert_eq!(d.layer(p).unwrap().xf.sx, 1.0);
     // もう一度で、ただの部品に戻る
@@ -419,7 +419,7 @@ fn a_folder_in_a_slot_counts_as_its_picture() {
     d.screens[0].layers.push(l);
     let px = std::sync::Arc::new(vec![255; 4 * 4 * 4]);
     let a = d.new_id();
-    d.assets.insert(a, std::sync::Arc::new(Asset { name: "絵".into(), width: 4, height: 4, origin: [0, 0], source: None, pixels: px }));
+    d.assets.insert(a, std::sync::Arc::new(Asset { name: "絵".into(), width: 4, height: 4, cut: None, origin: [0, 0], source: None, pixels: px }));
     let pic = d.fill_slot(slot, a).unwrap();
     d.layer_mut(pic).unwrap().content = Content::Folder(Folder::new(vec![]));
     d.layer_mut(pic).unwrap().blend = BlendMode::PassThrough;

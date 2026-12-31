@@ -17,7 +17,7 @@ impl Bench {
     fn image(&mut self, w: u32, h: u32, f: impl Fn(u32, u32) -> [u8; 4]) -> &mut Layer {
         let px: Vec<u8> = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).flat_map(|(x, y)| f(x, y)).collect();
         let a = self.doc.new_id();
-        let asset = Asset { name: "絵".into(), width: w, height: h, origin: [0, 0], source: None, pixels: Arc::new(px) };
+        let asset = Asset { name: "絵".into(), width: w, height: h, cut: None, origin: [0, 0], source: None, pixels: Arc::new(px) };
         self.doc.assets.insert(a, Arc::new(asset));
         self.push(Content::Image { asset: a, nine: None })
     }
@@ -356,7 +356,7 @@ fn tiles_never_wait_for_each_other() {
                 let l = b.image(1, 1, |_, _| [0; 4]);
                 l.xf = Xf::at((i % 3 * 512) as f64, (i / 3 * 512) as f64);
                 let Content::Image { asset, .. } = l.content else { panic!() };
-                let whole = Asset { name: "絵".into(), width: 1024, height: 1024, origin: [0, 0], source: None, pixels: px.clone() };
+                let whole = Asset { name: "絵".into(), width: 1024, height: 1024, cut: None, origin: [0, 0], source: None, pixels: px.clone() };
                 b.doc.assets.insert(asset, Arc::new(whole));
             }
             let s = b.scene();

@@ -184,7 +184,7 @@ impl Library {
         let tips = l.tips();
         for (&id, name) in l.names.iter().filter(|(id, _)| !tips.contains(id)) {
             if let Ok(p) = gd_io::open_picture(&dir.join(format!("{id}.png"))) {
-                l.pictures.insert(id, Arc::new(Asset { name: name.clone(), width: p.width, height: p.height, origin: [0, 0], source: None, pixels: p.pixels }));
+                l.pictures.insert(id, Arc::new(Asset { name: name.clone(), width: p.width, height: p.height, cut: None, origin: [0, 0], source: None, pixels: p.pixels }));
             }
         }
         // 絵がなくなった柄は使えない
@@ -227,7 +227,7 @@ impl Library {
         }
         let name = self.names.get(&id)?;
         let p = gd_io::open_picture(&dir?.join("library").join(format!("{id}.png"))).ok()?;
-        Some(Arc::new(Asset { name: name.clone(), width: p.width, height: p.height, origin: [0, 0], source: None, pixels: p.pixels }))
+        Some(Arc::new(Asset { name: name.clone(), width: p.width, height: p.height, cut: None, origin: [0, 0], source: None, pixels: p.pixels }))
     }
 
     fn new_id(&mut self) -> u64 {
@@ -243,7 +243,7 @@ impl Library {
     pub fn add_picture(&mut self, name: &str, w: u32, h: u32, px: Vec<u8>) -> Id {
         let id = self.new_id();
         self.names.insert(id, name.into());
-        self.pictures.insert(id, Arc::new(Asset { name: name.into(), width: w, height: h, origin: [0, 0], source: None, pixels: Arc::new(px) }));
+        self.pictures.insert(id, Arc::new(Asset { name: name.into(), width: w, height: h, cut: None, origin: [0, 0], source: None, pixels: Arc::new(px) }));
         id
     }
     /// 見本を消す。`keep`は、見本帳の外で使っている絵。

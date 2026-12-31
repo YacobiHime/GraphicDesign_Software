@@ -192,7 +192,7 @@ fn sample(dir: &Path) -> (Document, PathBuf) {
     let mut doc = Document::new("画面1", 64, 48, Some(Color::hex(0x112233)));
     let a = doc.new_id();
     let source = Some(Source { path: art.clone(), layer: None });
-    doc.assets.insert(a, Arc::new(Asset { name: "絵".into(), width: p.width, height: p.height, origin: [0, 0], source, pixels: p.pixels }));
+    doc.assets.insert(a, Arc::new(Asset { name: "絵".into(), width: p.width, height: p.height, cut: None, origin: [0, 0], source, pixels: p.pixels }));
     let id = doc.new_id();
     doc.screens[0].layers.push(Layer::new(id, Content::Image { asset: a, nine: None }));
     let id = doc.new_id();
@@ -222,7 +222,7 @@ fn a_saved_work_opens_the_same() {
     let (mut doc, art) = sample(dir.path());
     // 使っていない絵は、保存に入れない
     let extra = doc.new_id();
-    doc.assets.insert(extra, Arc::new(Asset { name: "余り".into(), width: 1, height: 1, origin: [0, 0], source: None, pixels: Arc::new(vec![0; 4]) }));
+    doc.assets.insert(extra, Arc::new(Asset { name: "余り".into(), width: 1, height: 1, cut: None, origin: [0, 0], source: None, pixels: Arc::new(vec![0; 4]) }));
     let path = dir.path().join("作品.gda");
     let saver = Saver::default();
     saver.save(&doc, &path, Some((1, 1, &[1, 2, 3, 255]))).unwrap();
@@ -372,4 +372,43 @@ fn exported_pictures_have_the_asked_size() {
     assert_eq!(std::fs::read(&jpg).unwrap()[13..18], [1, 1, 94, 1, 94]);
     let p = open_picture(&jpg).unwrap();
     assert!(p.pixels[39 * 4 + 1] > 240, "透明な所は白になる");
+}
+
+/// 透明にした絵は、開き直しても、元の絵から調整し直せる。
+#[test]
+fn a_cut_picture_keeps_its_original() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut doc, art) = sample(dir.path());
+    let px: Vec<u8> = (0..400).flat_map(|i| if (5..15).contains(&(i % 20)) && (5..15).contains(&(i / 20)) { [200, 30, 40, 255] } else { [255; 4] }).collect();
+    write_png(&art, 20, 20, &px).unwrap();
+    let id = *doc.assets.keys().next().unwrap();
+    Refresh::picture(&mut doc, &art, &open_picture(&art).unwrap());
+    let how = doc.assets[&id].guess_back().how;
+    let a = doc.assets[&id].with_cut(Some(how.clone()));
+    doc.assets.insert(id, Arc::new(a));
+    let path = dir.path().join("作品.gda");
+    Saver::default().save(&doc, &path, None).unwrap();
+    let got = load(&path).unwrap().document;
+    let (a, b) = (&doc.assets[&id], &got.assets[&id]);
+    assert_eq!((b.raw(), &b.pixels, &b.cut.as_ref().unwrap().how), (a.raw(), &a.pixels, &how));
+    assert_eq!((b.pixels[3], b.raw()[3]), (0, 255));
+    // 同じ絵なら読み直さない。変わっていれば、同じやり方で透明にし直す
+    let mut got = got;
+    assert_eq!(Refresh::picture(&mut got, &art, &open_picture(&art).unwrap()).updated, 0);
+    write_png(&art, 20, 10, &px[..800]).unwrap();
+    assert_eq!(Refresh::picture(&mut got, &art, &open_picture(&art).unwrap()).updated, 1);
+    let c = &got.assets[&id];
+    assert_eq!((c.height, c.pixels[3], c.pixels[(9 * 20 + 9) * 4 + 3], c.cut.as_ref().unwrap().raw.len()), (10, 0, 255, 800));
+    // 透明にする前の絵が抜けていても、今の見た目で開ける
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+    let mut out = zip::ZipWriter::new(std::fs::File::create(dir.path().join("欠け.gda")).unwrap());
+    for i in 0..zip.len() {
+        let f = zip.by_index_raw(i).unwrap();
+        if !f.name().unwrap().ends_with(".raw.png") {
+            out.raw_copy_file(f).unwrap();
+        }
+    }
+    out.finish().unwrap();
+    let got = load(&dir.path().join("欠け.gda")).unwrap().document;
+    assert!(got.assets[&id].cut.is_none() && got.assets[&id].pixels == a.pixels);
 }

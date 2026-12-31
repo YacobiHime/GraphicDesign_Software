@@ -101,7 +101,7 @@ fn body(j: &Job) -> Option<Drawn> {
                 Some(n) if a.width > 0 && a.height > 0 => {
                     let grown = Arc::new(nine_patch(&src, &n.slice, n.width, n.height));
                     // 効果と変形は、ふつうの絵と同じ道を通す
-                    let a = Asset { width: n.width, height: n.height, pixels: Arc::default(), name: String::new(), source: None, ..*a };
+                    let a = Asset { width: n.width, height: n.height, pixels: Arc::default(), name: String::new(), source: None, cut: None, ..*a };
                     placed(&a, grown, j.xf, m)
                 }
                 _ => placed(a, src, j.xf, m),

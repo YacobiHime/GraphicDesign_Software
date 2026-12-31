@@ -77,6 +77,14 @@ pub enum Cmd {
     Sai,
     Reload,
     Split,
+    /// 線画の紙を透明にする
+    LineOnly,
+    /// 絵の背景を透明にする
+    ClearBack,
+    /// クリックした所を透明にする・終わる
+    CutSpot,
+    /// 透明にする前の絵に戻す
+    Uncut,
     Align(Edge),
     Spread(bool),
     Style(usize),
@@ -224,6 +232,10 @@ pub const COMMANDS: &[Info] = &[
     i(Cmd::DropNode, "選んだ点を消す", "", "アンカーポイント パス 削除"),
     i(Cmd::GoOn, "選んだ点から続きを描く", "", "パス 延長 ペン"),
     i(Cmd::Ruby, "ルビを振る", "", "ふりがな 読み仮名 よみがな"),
+    i(Cmd::ClearBack, "絵の背景を透明にする", "", "白い背景 切り抜き 抜き 透過 自動選択 マジックワンド"),
+    i(Cmd::LineOnly, "絵の線だけを残す", "", "線画 抽出 輝度を透明度に変換 スキャン 白を透明 透過 下書き"),
+    i(Cmd::CutSpot, "絵のクリックした所を透明にする", "", "囲まれた所 背景 マジック消しゴム 自動選択 透過"),
+    i(Cmd::Uncut, "透明にする前の絵に戻す", "", "背景 線画 解除"),
     i(Cmd::Blur, "ぼかしを付ける・外す", "", "ガウス ぼかし フィルター ブラー ピンぼけ"),
     i(Cmd::ResetCurves, "トーンカーブを元に戻す", "", "色調補正 レベル補正 明るさ"),
     i(Cmd::Tool(Tool::Select), "選択", "V", "移動 動かす 矢印"),
@@ -320,7 +332,7 @@ pub const MENUS: &[(&str, &[Option<Cmd>])] = &[
     ("レイヤー", &[Some(Cmd::Forward), Some(Cmd::Backward), Some(Cmd::Front), Some(Cmd::Back), None, Some(Cmd::Group), Some(Cmd::Ungroup), Some(Cmd::Clip), Some(Cmd::Lock), Some(Cmd::Visible), None, Some(Cmd::Sai), Some(Cmd::Reload), Some(Cmd::Split), None, Some(Cmd::AddScreen), Some(Cmd::DuplicateScreen), Some(Cmd::DeleteScreen)]),
     ("部品", &[Some(Cmd::MakePart), Some(Cmd::MakeButton), Some(Cmd::Slot), None, Some(Cmd::EnterPart), Some(Cmd::LeavePart), None, Some(Cmd::LinkCopy), Some(Cmd::LinkSame), Some(Cmd::Unlink), None, Some(Cmd::Slice), Some(Cmd::DropStates), None, Some(Cmd::MarkExport), Some(Cmd::ExportGame)]),
     ("選択", &[Some(Cmd::SelectAll), Some(Cmd::Deselect), None, Some(Cmd::Tool(Tool::Region)), Some(Cmd::RegionKeep), Some(Cmd::RegionCut), Some(Cmd::RegionSplit)]),
-    ("効果", &[Some(Cmd::AddStroke), Some(Cmd::Shadow), Some(Cmd::Glow), Some(Cmd::Gradient), Some(Cmd::Blur), Some(Cmd::Line), None, Some(Cmd::Vertical), Some(Cmd::Ruby), None, Some(Cmd::ResetAdjust), Some(Cmd::ResetCurves)]),
+    ("効果", &[Some(Cmd::AddStroke), Some(Cmd::Shadow), Some(Cmd::Glow), Some(Cmd::Gradient), Some(Cmd::Blur), Some(Cmd::Line), None, Some(Cmd::ClearBack), Some(Cmd::LineOnly), Some(Cmd::CutSpot), Some(Cmd::Uncut), None, Some(Cmd::Vertical), Some(Cmd::Ruby), None, Some(Cmd::ResetAdjust), Some(Cmd::ResetCurves)]),
     ("表示", &[Some(Cmd::ZoomIn), Some(Cmd::ZoomOut), Some(Cmd::Fit), Some(Cmd::FitScreen), Some(Cmd::Actual), None, Some(Cmd::FlipView), Some(Cmd::ResetRotation), Some(Cmd::HidePanels), Some(Cmd::Books), None, Some(Cmd::LayersSide), Some(Cmd::Look), Some(Cmd::Labels), Some(Cmd::Pro)]),
     ("ヘルプ", &[Some(Cmd::Find), Some(Cmd::Keys), Some(Cmd::Practice), None, Some(Cmd::Inspect)]),
 ];
@@ -417,6 +429,10 @@ impl App {
             Cmd::Slice => one.is_some() && !is_text,
             Cmd::Slot => t.slot_selected().is_some() || one.is_some_and(|l| matches!(l.content, Content::Shape(_))),
             Cmd::SlotSwap => t.slot_selected().is_some(),
+            Cmd::ClearBack | Cmd::LineOnly => self.cut_target().is_some(),
+            // 角を保って伸ばした絵は、押した所と画素の場所が合わない
+            Cmd::CutSpot => self.cut_target().and_then(|i| t.doc.layer(i)).is_some_and(|l| matches!(l.content, Content::Image { nine: None, .. })),
+            Cmd::Uncut => self.cut_now().is_some(),
             Cmd::BookBack => self.removed.is_some(),
             Cmd::SlotInside => t.slot_selected().is_some_and(|i| t.slot_is_full(i)),
             // レイヤーを分けたPSDは、1枚の絵としての大きさを持たない
@@ -524,6 +540,7 @@ impl App {
             Cmd::CloseTab => return self.close_tab(self.cur),
             Cmd::Place => return self.ask = Some(Ask::Place),
             Cmd::SlotSwap => return self.ask = Some(Ask::Slot),
+            Cmd::ClearBack | Cmd::LineOnly | Cmd::CutSpot | Cmd::Uncut => return self.run_cut(c),
             Cmd::LoadPack => return self.ask = Some(Ask::Pack),
             Cmd::BookBack => return self.bring_back(),
             Cmd::Export => {

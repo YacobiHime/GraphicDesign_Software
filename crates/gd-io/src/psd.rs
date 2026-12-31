@@ -223,7 +223,10 @@ fn build(l: &PsdLayer, doc: &mut Document, path: &Path, old: &mut Old) -> Layer 
         }
         Kind::Pixels { x, y, width, height, pixels } => {
             let source = Some(Source { path: path.to_owned(), layer: Some(l.key.clone()) });
-            let a = Asset { name: l.name.clone(), width: *width, height: *height, origin: [*x, *y], source, pixels: pixels.clone() };
+            let a = Asset { name: l.name.clone(), width: *width, height: *height, cut: None, origin: [*x, *y], source, pixels: pixels.clone() };
+            // 背景や紙を透明にしてあれば、描き直した絵にも同じようにする
+            let how = before.as_ref().and_then(|b| Some(doc.assets.get(&b.asset()?)?.cut.as_ref()?.how.clone()));
+            let a = if how.is_some() { a.with_cut(how) } else { a };
             let asset = doc.new_id();
             doc.assets.insert(asset, Arc::new(a));
             // 角を保って伸ばしてあれば、描き直した絵も同じ大きさに伸ばす
@@ -256,10 +259,10 @@ impl Refresh {
         let ids: Vec<Id> = doc.assets.iter().filter(|(_, a)| a.source.as_ref().is_some_and(|s| s.path == path && s.layer.is_none())).map(|(id, _)| *id).collect();
         for id in ids {
             let old = &doc.assets[&id];
-            if old.pixels == new.pixels && (old.width, old.height) == (new.width, new.height) {
+            if *old.raw() == new.pixels && (old.width, old.height) == (new.width, new.height) {
                 continue;
             }
-            let a = Asset { width: new.width, height: new.height, pixels: new.pixels.clone(), ..(**old).clone() };
+            let a = old.renew(new.width, new.height, new.pixels.clone());
             doc.assets.insert(id, Arc::new(a));
             out.updated += 1;
         }

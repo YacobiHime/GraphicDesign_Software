@@ -25,7 +25,7 @@ impl Bench {
     fn picture(&mut self, w: u32, h: u32, f: impl Fn(u32, u32) -> [u8; 4]) -> Content {
         let px: Vec<u8> = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).flat_map(|(x, y)| f(x, y)).collect();
         let a = self.doc.new_id();
-        self.doc.assets.insert(a, Arc::new(Asset { name: "絵".into(), width: w, height: h, origin: [0, 0], source: None, pixels: Arc::new(px) }));
+        self.doc.assets.insert(a, Arc::new(Asset { name: "絵".into(), width: w, height: h, cut: None, origin: [0, 0], source: None, pixels: Arc::new(px) }));
         Content::Image { asset: a, nine: None }
     }
     fn push(&mut self, c: Content) -> Id {
