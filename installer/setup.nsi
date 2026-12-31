@@ -1,5 +1,5 @@
 ; インストーラー。管理者の許可なしで、使う人のフォルダに入れる。
-;   makensis -INPUTCHARSET UTF8 -DVERSION=0.8.0 -DEXE=…/gd-app.exe -DOUT=…/setup.exe installer/setup.nsi
+;   makensis -INPUTCHARSET UTF8 -DVERSION=0.9.0 -DEXE=…/gd-app.exe -DOUT=…/setup.exe installer/setup.nsi
 
 Unicode true
 ; Wineで試す時だけ、64ビット版で作る

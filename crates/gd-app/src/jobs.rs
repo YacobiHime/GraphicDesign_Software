@@ -78,6 +78,16 @@ pub enum Msg {
         result: Done<()>,
     },
     Preview(PathBuf, Option<Picture>),
+    /// 動く立ち絵の1コマなど
+    Stage(Box<crate::motion::Back>),
+    Drafted {
+        path: PathBuf,
+        result: Done<()>,
+    },
+    Moved {
+        dir: PathBuf,
+        result: Done<usize>,
+    },
     /// 部品が思わぬ止まり方をした
     Crashed,
 }
@@ -91,6 +101,8 @@ pub enum How {
     Place,
     /// 今の作品の枠に、順番に入れる。枠より多い絵は、今の画面に置く
     Into { uid: u64, slots: Vec<Id> },
+    /// 新しく開き、レイヤーを分けて、動く立ち絵の画面を出す
+    Motion,
     /// 自分のひな形から、新しい作品を作る
     Template(String),
     /// 前回の控えから戻す
@@ -169,6 +181,13 @@ impl Jobs {
     }
     pub fn spawn(&mut self, f: impl FnOnce() -> Msg + Send + 'static) {
         self.busy += 1;
+        thread::spawn(self.task(f));
+    }
+    pub fn context(&self) -> &Context {
+        &self.ctx
+    }
+    /// 何度も頼む軽い仕事。忙しい印を出さない。
+    pub fn quick(&mut self, f: impl FnOnce() -> Msg + Send + 'static) {
         thread::spawn(self.task(f));
     }
     pub fn write(&mut self, f: impl FnOnce() -> Msg + Send + 'static) {
@@ -288,7 +307,7 @@ impl App {
 
     fn handle(&mut self, m: Msg) {
         match &m {
-            Msg::Changed(_) | Msg::Saved { .. } | Msg::BackedUp | Msg::Kept(_) | Msg::Template { .. } => {}
+            Msg::Changed(_) | Msg::Saved { .. } | Msg::BackedUp | Msg::Kept(_) | Msg::Template { .. } | Msg::Stage(_) => {}
             _ => self.jobs.busy = self.jobs.busy.saturating_sub(1),
         }
         if matches!(m, Msg::Saved { .. } | Msg::BackedUp | Msg::Kept(_) | Msg::Template { .. }) {
@@ -359,6 +378,9 @@ impl App {
                 }
                 Err(e) => self.dialog = Some(Dialog::Message { title: "ひな形を保存できませんでした".into(), text: e.0 }),
             },
+            Msg::Stage(b) => self.stage_back(*b),
+            Msg::Drafted { path, result } => self.drafted(path, result),
+            Msg::Moved { dir, result } => self.moved(dir, result),
             Msg::Preview(p, pic) => drop(self.previews.insert(p, crate::Preview::Ready(pic))),
         }
     }
@@ -435,7 +457,7 @@ impl App {
                 }
                 Ok(Opened::Picture(p)) => {
                     let name = stem(&path);
-                    if how == How::Open || self.tabs.is_empty() || (self.home && !new) {
+                    if matches!(how, How::Open | How::Motion) || self.tabs.is_empty() || (self.home && !new) {
                         let i = self.open_doc(&name, Document::new(&name, p.width.clamp(1, 16384), p.height.clamp(1, 16384), None));
                         new = true;
                         self.set.remember(&path);
@@ -460,6 +482,14 @@ impl App {
                     }
                 }
             }
+        }
+        if how == How::Motion && (new || errors.is_empty()) {
+            self.open_stage();
+            if let Some(id) = psd.take() {
+                self.tabs[self.cur].select(vec![id]);
+                self.split_selected();
+            }
+            return;
         }
         // 案内のボタンは、最後に置いて選ばれている絵に効く
         let plain = placed && self.has_plain_back();
@@ -537,7 +567,11 @@ impl App {
     }
 
     pub fn open_in_sai(&mut self) {
-        let Some(p) = self.source_of_selected() else { return };
+        if let Some(p) = self.source_of_selected() {
+            self.sai_open(p);
+        }
+    }
+    pub fn sai_open(&mut self, p: PathBuf) {
         if !p.exists() {
             return self.say(format!("元のファイルが見つかりません：{}", p.display()));
         }
@@ -603,6 +637,7 @@ impl App {
             }
             if t.doc != before {
                 t.doc.match_twins();
+                guess_all(&mut t.doc);
                 t.history.record(&before, "元の絵の更新", None);
                 t.tidy();
                 let mut s = format!("「{}」の変更を反映しました", file_name(path));
@@ -649,9 +684,15 @@ impl App {
             new = f.id;
             d.remove(id);
             d.insert(at, f);
+            guess_all(d);
         });
         t.select(vec![new]);
-        let mut s = format!("{}枚のレイヤーに分けました。レイヤーの間に文字を挟めます", psd.layer_count());
+        self.stage_split(uid);
+        let mut s = format!(
+            "{}枚のレイヤーに分けました。{}",
+            psd.layer_count(),
+            if self.stage_on() { "名前から役割を決めたので、確かめてください" } else { "レイヤーの間に文字を挟めます" }
+        );
         if !psd.notes.is_empty() {
             s = format!("レイヤーに分けました。{}", psd.notes.join("。"));
         }
@@ -841,6 +882,14 @@ impl App {
             }
             Msg::Inspected(out)
         });
+    }
+}
+
+/// 動く立ち絵の画面に増えたレイヤーに、名前から役割を付ける。
+fn guess_all(d: &mut Document) {
+    let ids: Vec<Id> = d.screens.iter().filter(|s| s.motion.is_some()).map(|s| s.id).collect();
+    for i in ids {
+        d.guess_roles(i);
     }
 }
 

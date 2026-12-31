@@ -50,6 +50,9 @@ impl Default for MotionOptions {
 /// 並べた1枚の、縦横の限り。古いスマートフォンでも読める大きさ。
 pub const SHEET_MAX: usize = 8192;
 
+/// 描いたコマを覚えておく量の限り（バイト）
+const KEEP: usize = 600 << 20;
+
 /// 書き出しの進み具合。画面から見たり、途中で止めたりする。
 #[derive(Default)]
 pub struct Progress {
@@ -124,14 +127,21 @@ pub fn write_motion(doc: &Document, screen: Id, base: &str, takes: &[Take], dir:
     let total: usize = runs.iter().map(Vec::len).sum();
     let (w, h) = puppet.size();
     let mut area = [0, 0, w as usize, h as usize];
+    // 余白を調べた時に描いたコマは、覚えておける量なら使い回す
+    let keep = total * w as usize * h as usize * 4 <= KEEP;
+    let mut kept: std::collections::VecDeque<Vec<u8>> = Default::default();
     let trim = opt.trim && !opt.back;
     p.all.store(if trim { total * 2 } else { total }, Relaxed);
     if trim {
         // どの動きのどのコマも入る範囲。大きさが揃うので、ゲームで差し替えてもずれない
         let mut b: Option<[usize; 4]> = None;
         for f in runs.iter().flatten() {
-            if let Some(n) = ink(&puppet.draw(f), w as usize) {
+            let px = puppet.draw(f);
+            if let Some(n) = ink(&px, w as usize) {
                 b = Some(b.map_or(n, |b| [b[0].min(n[0]), b[1].min(n[1]), b[2].max(n[2]), b[3].max(n[3])]));
+            }
+            if keep {
+                kept.push_back(px);
             }
             p.tick()?;
         }
@@ -143,7 +153,7 @@ pub fn write_motion(doc: &Document, screen: Id, base: &str, takes: &[Take], dir:
     for ((take, frames), file) in takes.iter().zip(&runs).zip(&files) {
         let fps = frames.len() as f64 / take.secs.max(0.05);
         let path = dir.join(file);
-        let mut draw = |f: &Frame| cut(&puppet.draw(f), w as usize, area);
+        let mut draw = |f: &Frame| cut(&kept.pop_front().unwrap_or_else(|| puppet.draw(f)), w as usize, area);
         match opt.format {
             MotionFormat::Apng => {
                 save(&path, |to| apng(to, cw as u32, ch as u32, frames, take.looped, fps, &mut draw, p))?;
@@ -300,12 +310,18 @@ fn changed(a: &[u8], b: &[u8], w: usize) -> [usize; 4] {
     bounds(a.chunks_exact(4).zip(b.chunks_exact(4)).map(|(a, b)| a != b), w).unwrap_or([0, 0, 1, 1])
 }
 fn bounds(on: impl Iterator<Item = bool>, w: usize) -> Option<[usize; 4]> {
-    let mut out: Option<[usize; 4]> = None;
-    for (i, _) in on.enumerate().filter(|v| v.1) {
-        let (x, y) = (i % w, i / w);
-        out = Some(out.map_or([x, y, x + 1, y + 1], |b| [b[0].min(x), b[1], b[2].max(x + 1), y + 1]));
+    let mut b = [usize::MAX, usize::MAX, 0, 0];
+    let (mut x, mut y) = (0, 0);
+    for v in on {
+        if v {
+            b = [b[0].min(x), b[1].min(y), b[2].max(x + 1), y + 1];
+        }
+        x += 1;
+        if x == w {
+            (x, y) = (0, y + 1);
+        }
     }
-    out
+    (b[2] > 0).then_some(b)
 }
 
 /// sai2で描き始めるためのPSD。パーツの名前の付いた空のレイヤーと、薄い見本が入る。

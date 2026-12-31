@@ -155,9 +155,10 @@ impl App {
             ("image", "sai2の絵に文字や加工を入れる", "PSDやPNGの絵を開いて、すぐに文字を置けます", 0),
             ("star", "ひな形から作る", "動画の表紙、お知らせ、漫画など。文字と絵を入れ替えるだけです", 2),
             ("board", "ゲームの画面やUIを作る", "大きさを選んで、タイトル画面やボタンを作ります", 1),
+            ("person", "動く立ち絵を作る", "分けて描いた絵に、まばたきや髪の揺れを付けます", 4),
             ("check", "練習用の作品で試す", "触って覚えられる見本です。壊しても大丈夫です", 3),
         ];
-        let w = (ui.available_width() - 36.0) / 4.0;
+        let w = (ui.available_width() - 48.0) / 5.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
             for (i, name, text, n) in starts {
@@ -172,6 +173,7 @@ impl App {
                         0 => self.ask = Some(Ask::Open),
                         1 => self.open_new("ゲーム"),
                         2 => self.open_new("SNS・Web"),
+                        4 => *run = Some(Cmd::Motion),
                         _ => *run = Some(Cmd::Practice),
                     }
                 }
@@ -203,7 +205,7 @@ impl App {
             note(ui, "まだありません。PSDやPNGの絵を、このウィンドウへドラッグしても始められます。");
         }
         let mut gone = None;
-        for row in list.chunks(4) {
+        for row in list.chunks(5) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
                 for path in row {

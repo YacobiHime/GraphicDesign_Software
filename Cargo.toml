@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.8.0"
+version = "0.9.0"
 edition = "2024"
 rust-version = "1.92"
 publish = false
@@ -49,6 +49,8 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.gd-render]
 opt-level = 3
+[profile.dev.package.gd-export]
+opt-level = 2
 [profile.dev.package.gd-text]
 opt-level = 2
 

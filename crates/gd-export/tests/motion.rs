@@ -155,3 +155,20 @@ fn the_sai2_draft_has_an_empty_layer_for_each_part() {
     let guide = list.last().unwrap();
     assert!(guide.children.as_ref().is_some_and(|c| c.len() > 10) && guide.opacity.unwrap() < 0.5);
 }
+
+#[test]
+#[ignore = "人が見るためのファイルを作る"]
+fn samples_to_look_at() {
+    let Some(d) = std::env::var_os("GD_OUT").map(std::path::PathBuf::from) else { return };
+    let parts: Vec<Role> = Role::ALL.to_vec();
+    let b = draft_psd(&parts, 2000, 2400, &fonts()).unwrap();
+    std::fs::write(d.join("draft.psd"), &b).unwrap();
+    let doc = figure();
+    let t = presets();
+    let some: Vec<Take> = t.iter().filter(|t| ["待機", "話す", "喜ぶ"].contains(&&*t.name)).cloned().collect();
+    for format in [MotionFormat::Apng, MotionFormat::Gif] {
+        let start = std::time::Instant::now();
+        write_motion(&doc, 1, "見本", &some, &d, &MotionOptions { format, ..Default::default() }, &fonts(), &Progress::default()).unwrap();
+        println!("{format:?} {:.1?}", start.elapsed());
+    }
+}

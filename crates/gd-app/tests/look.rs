@@ -631,3 +631,46 @@ fn pictures_of_variants() {
     s.run(Cmd::ExportVariants);
     s.shot(&d, "v4-export");
 }
+
+#[test]
+#[ignore = "人が見るための絵を作る"]
+fn pictures_of_the_moving_figure() {
+    let Some((mut s, d)) = begin() else { return };
+    let settle = |s: &mut Window| {
+        s.steps(2);
+        s.wait("準備", |a| a.stage.as_ref().is_some_and(|s| s.settled()))
+    };
+    s.shot(&d, "m0-home");
+    s.run(Cmd::Motion);
+    s.shot(&d, "m1-ready");
+    s.run(Cmd::MotionSample);
+    settle(&mut s);
+    s.wait("コマ", |a| a.stage.as_ref().unwrap().clock > 1.0);
+    s.shot(&d, "m4-move");
+    s.app().stage.as_mut().unwrap().go(1);
+    settle(&mut s);
+    s.shot(&d, "m2-parts");
+    s.app().stage.as_mut().unwrap().go(4);
+    s.shot(&d, "m5-out");
+    s.app().stage.as_mut().unwrap().go(3);
+    s.press("喜ぶ");
+    s.press("この動きを手直しする");
+    s.app().stage.as_mut().unwrap().clock = 0.6;
+    settle(&mut s);
+    s.press("中心を直すつまみを出す");
+    s.app().stage.as_mut().unwrap().clock = 0.6;
+    settle(&mut s);
+    s.shot(&d, "m6-own");
+    s.tab().edit("x", None, |d| {
+        let l = &mut d.screens[0].layers;
+        l.retain(|l| l.role != Some(Role::Brow));
+        l.iter_mut().filter(|l| l.role == Some(Role::Swing)).for_each(|l| l.role = None);
+        let f = l.iter_mut().find(|l| l.role == Some(Role::Face)).unwrap();
+        if let Content::Shape(s) = &mut f.content {
+            (f.xf.y, s.h) = (f.xf.y + s.h * 0.37, s.h * 0.63);
+        }
+    });
+    s.app().stage.as_mut().unwrap().go(2);
+    settle(&mut s);
+    s.shot(&d, "m3-check");
+}

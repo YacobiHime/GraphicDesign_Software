@@ -195,6 +195,12 @@ fn sample(dir: &Path) -> (Document, PathBuf) {
     doc.assets.insert(a, Arc::new(Asset { name: "絵".into(), width: p.width, height: p.height, cut: None, origin: [0, 0], source, pixels: p.pixels }));
     let id = doc.new_id();
     doc.screens[0].layers.push(Layer::new(id, Content::Image { asset: a, nine: None }));
+    // 動く立ち絵の役割と動き
+    doc.screens[0].layers[0].role = Some(Role::HairFront);
+    let mut m = Motion { goal: Goal::Face, takes: presets(), skip: vec![Role::Nose], ..Default::default() };
+    m.tune.wind = 1.25;
+    m.joints.insert(Joint::Neck, [12.5, 30.0]);
+    doc.screens[0].motion = Some(m);
     let id = doc.new_id();
     let mut t = Layer::new(
         id,

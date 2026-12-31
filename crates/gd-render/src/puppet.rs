@@ -1,6 +1,6 @@
 //! 動く立ち絵を描く。パーツごとの絵を役割に合わせて曲げ、いつもの重ね方で1枚にする。
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use gd_core::{
     kurbo::{Point, Rect, Vec2},
@@ -55,6 +55,8 @@ pub struct Puppet {
     /// パーツを絵に置き換えた作品
     doc: Document,
     pieces: Vec<Piece>,
+    /// 自動で決めた目印と、手で直した物
+    auto: Anchors,
     pub anchors: Anchors,
     renderer: Renderer,
     /// 元の画面に対する大きさ
@@ -115,11 +117,24 @@ impl Puppet {
         pieces.iter_mut().enumerate().for_each(|(i, p)| p.phase = i as f64 * 0.9);
         let is = |r: Role| pieces.iter().any(|p| p.role == r);
         let has = Has { shut: is(Role::EyeShut), open: is(Role::MouthOpen), mouth: is(Role::Mouth) };
-        let joints = s.motion.as_ref().map(|m| m.joints.clone()).unwrap_or_default();
-        let anchors = Anchors::find(&pieces, [sc.width as f64, sc.height as f64], &joints, scale);
-        Some(Puppet { doc: out, pieces, anchors, renderer: Renderer::new(fonts), scale, has })
+        let auto = Anchors::find(&pieces, [sc.width as f64, sc.height as f64]);
+        let mut p = Puppet { doc: out, pieces, anchors: auto.clone(), auto, renderer: Renderer::new(fonts), scale, has };
+        p.set_joints(&s.motion.as_ref().map(|m| m.joints.clone()).unwrap_or_default());
+        Some(p)
     }
 
+    /// 手で直した中心を使う。`joints`は元の画面の座標。
+    pub fn set_joints(&mut self, joints: &BTreeMap<Joint, [f64; 2]>) {
+        self.anchors = self.auto.clone();
+        for (j, v) in joints {
+            *self.anchors.joint_mut(*j) = Point::new(v[0] * self.scale, v[1] * self.scale);
+        }
+    }
+    /// 自動で決めた中心。元の画面の座標。
+    pub fn auto_joint(&self, j: Joint) -> Point {
+        let p = self.auto.joint(j);
+        Point::new(p.x / self.scale, p.y / self.scale)
+    }
     pub fn size(&self) -> (u32, u32) {
         (self.doc.screens[0].width, self.doc.screens[0].height)
     }
@@ -638,7 +653,7 @@ fn shrink(px: &[u8], b: [i32; 4], k: f64) -> (Vec<[f32; 4]>, usize, usize, [i32;
 }
 
 impl Anchors {
-    fn find(pieces: &[Piece], size: [f64; 2], joints: &std::collections::BTreeMap<Joint, [f64; 2]>, k: f64) -> Anchors {
+    fn find(pieces: &[Piece], size: [f64; 2]) -> Anchors {
         let ink = |r: &[Role]| pieces.iter().filter(|p| r.contains(&p.role)).map(|p| p.ink).reduce(|a, b| a.union(b));
         let live = pieces.iter().filter(|p| p.role != Role::Still).map(|p| p.ink).reduce(|a, b| a.union(b));
         let all = live.unwrap_or(Rect::new(0.0, 0.0, size[0], size[1]));
@@ -658,8 +673,7 @@ impl Anchors {
         let head = face.center();
         let (rx, ry) = ((face.width() / 2.0).max(1.0), (face.height() / 2.0).max(1.0));
         let body = ink(&[Role::Body]).or(ink(&[Role::Neck]));
-        let at = |j: Joint, p: Point| joints.get(&j).map_or(p, |v| Point::new(v[0] * k, v[1] * k));
-        let neck = at(Joint::Neck, Point::new(head.x, face.y1 - ry * 0.06));
+        let neck = Point::new(head.x, face.y1 - ry * 0.06);
         let low = body.map_or(all.y1, |b| b.y1.max(all.y1.min(b.y1 + ry)));
         let root = Point::new(body.map_or(head.x, |b| b.center().x), low.max(neck.y + 1.0));
         let arms = |left: bool| {
@@ -694,10 +708,25 @@ impl Anchors {
             neck,
             root,
             tall: (root.y - all.y0).max(1.0),
-            shoulders: [at(Joint::ArmL, arms(true)), at(Joint::ArmR, arms(false))],
+            shoulders: [arms(true), arms(false)],
             eyes: [eye(true), eye(false)],
             floor: size[1],
             free: low < size[1] * 0.985,
+        }
+    }
+
+    pub fn joint(&self, j: Joint) -> Point {
+        match j {
+            Joint::Neck => self.neck,
+            Joint::ArmL => self.shoulders[0],
+            Joint::ArmR => self.shoulders[1],
+        }
+    }
+    fn joint_mut(&mut self, j: Joint) -> &mut Point {
+        match j {
+            Joint::Neck => &mut self.neck,
+            Joint::ArmL => &mut self.shoulders[0],
+            Joint::ArmR => &mut self.shoulders[1],
         }
     }
 

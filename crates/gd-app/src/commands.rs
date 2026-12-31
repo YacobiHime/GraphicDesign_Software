@@ -179,6 +179,10 @@ pub enum Cmd {
     NextVariant,
     PrevVariant,
     ExportVariants,
+    /// 動く立ち絵
+    Motion,
+    MotionSample,
+    Play,
     /// くっきり・ふんわりを決めて、ブラシを選ぶ
     Hard,
     Soft,
@@ -326,6 +330,9 @@ pub const COMMANDS: &[Info] = &[
     i(Cmd::NextVariant, "次の差分を見せる", "", "表情 衣装 切り替え 立ち絵"),
     i(Cmd::PrevVariant, "前の差分を見せる", "", "表情 衣装 切り替え 立ち絵"),
     i(Cmd::ExportVariants, "差分をまとめて書き出す…", "", "表情 衣装 立ち絵 組み合わせ 一括 バリエーション 全パターン"),
+    i(Cmd::Motion, "動く立ち絵を作る・編集に戻る", "", "アニメーション モーション Live2D まばたき 呼吸 揺れ 口パク 動画 GIF APNG スプライト リグ"),
+    i(Cmd::MotionSample, "動く立ち絵の見本を開く", "", "アニメーション モーション Live2D 練習"),
+    i(Cmd::Play, "動きを再生する・止める", "", "アニメーション プレビュー"),
     i(Cmd::Group, "フォルダにまとめる", "Ctrl+G", "グループ化 レイヤーセット"),
     i(Cmd::Ungroup, "まとまりを解除", "Ctrl+Shift+G", "グループ解除"),
     i(Cmd::Clip, "下のレイヤーでクリッピング", "Ctrl+Alt+G", "クリッピングマスク クリップ"),
@@ -390,6 +397,7 @@ pub const MENUS: &[(&str, &[Option<Cmd>])] = &[
     ("選択", &[Some(Cmd::SelectAll), Some(Cmd::Deselect), None, Some(Cmd::Tool(Tool::Region)), Some(Cmd::RegionKeep), Some(Cmd::RegionCut), Some(Cmd::RegionSplit)]),
     ("効果", &[Some(Cmd::AddStroke), Some(Cmd::Shadow), Some(Cmd::Glow), Some(Cmd::Inner), Some(Cmd::Bevel), Some(Cmd::Rim), Some(Cmd::Gradient), Some(Cmd::Blur), Some(Cmd::Line), None, Some(Cmd::ClearBack), Some(Cmd::LineOnly), Some(Cmd::CutSpot), Some(Cmd::Uncut), None, Some(Cmd::ResetAdjust), Some(Cmd::ResetCurves)]),
     ("仕上げ", &[Some(Cmd::Book(Page::Finish)), None, Some(Cmd::Finish(FinishKind::Tint)), Some(Cmd::Finish(FinishKind::Map)), Some(Cmd::Finish(FinishKind::Wash)), None, Some(Cmd::Finish(FinishKind::Bloom)), Some(Cmd::Finish(FinishKind::Soft)), Some(Cmd::Finish(FinishKind::Rays)), Some(Cmd::Finish(FinishKind::Flare)), None, Some(Cmd::Finish(FinishKind::Edge)), Some(Cmd::Finish(FinishKind::Shift)), Some(Cmd::Finish(FinishKind::Grain)), None, Some(Cmd::LineTone)]),
+    ("動き", &[Some(Cmd::Motion), Some(Cmd::Play), None, Some(Cmd::MotionSample)]),
     ("文字", &[Some(Cmd::Tool(Tool::Text)), Some(Cmd::EditText), None, Some(Cmd::Vertical), Some(Cmd::Ruby), None, Some(Cmd::Bend), Some(Cmd::Letters), Some(Cmd::Bounce), Some(Cmd::Level), None, Some(Cmd::ToShape(false)), Some(Cmd::ToShape(true))]),
     ("表示", &[Some(Cmd::ZoomIn), Some(Cmd::ZoomOut), Some(Cmd::Fit), Some(Cmd::FitScreen), Some(Cmd::Actual), None, Some(Cmd::FlipView), Some(Cmd::ResetRotation), Some(Cmd::HidePanels), Some(Cmd::Books), None, Some(Cmd::LayersSide), Some(Cmd::Look), Some(Cmd::Labels), Some(Cmd::Pro)]),
     ("ヘルプ", &[Some(Cmd::Find), Some(Cmd::Keys), Some(Cmd::Practice), None, Some(Cmd::Inspect)]),
@@ -447,7 +455,21 @@ impl App {
     /// 今その命令を使えるか。使えない物はメニューで薄くする。
     pub fn enabled(&self, c: Cmd) -> bool {
         let Some(t) = self.tab() else {
-            return matches!(c, Cmd::New | Cmd::Open | Cmd::LoadPack | Cmd::Home | Cmd::Settings | Cmd::Look | Cmd::Find | Cmd::Keys | Cmd::Inspect | Cmd::Practice);
+            return matches!(
+                c,
+                Cmd::New
+                    | Cmd::Open
+                    | Cmd::LoadPack
+                    | Cmd::Home
+                    | Cmd::Settings
+                    | Cmd::Look
+                    | Cmd::Find
+                    | Cmd::Keys
+                    | Cmd::Inspect
+                    | Cmd::Practice
+                    | Cmd::Motion
+                    | Cmd::MotionSample
+            );
         };
         let one = t.one();
         let is_text = one.is_some_and(|l| matches!(l.content, Content::Text(_)));
@@ -484,6 +506,7 @@ impl App {
         match c {
             Cmd::Variant => one.is_some_and(Layer::can_vary) || t.sel.len() > 1,
             Cmd::NextVariant | Cmd::PrevVariant | Cmd::ExportVariants => t.doc.has_variants(),
+            Cmd::Play => self.stage_on(),
             Cmd::LineTone => one.is_some_and(|l| l.finish().is_none() && l.part().is_none()),
             Cmd::Undo => t.history.can_undo() || t.typing.is_some(),
             Cmd::Redo => t.history.can_redo(),
@@ -570,6 +593,9 @@ impl App {
             }
             return;
         }
+        if self.stage_on() && !self.stage_keeps(c) {
+            return;
+        }
         // 文字を打ちながら変えられる見た目の命令だけは、打つのを続けられる
         let keeps_typing = matches!(
             c,
@@ -612,6 +638,9 @@ impl App {
             Cmd::Keys => return self.dialog = Some(Dialog::Keys(Default::default())),
             Cmd::Inspect => return self.dialog = Some(Dialog::Inspect(Default::default())),
             Cmd::Practice => return self.open_practice(),
+            Cmd::Motion => return self.toggle_stage(),
+            Cmd::MotionSample => return self.open_figure(),
+            Cmd::Play => return self.play_stage(),
             Cmd::Look => return self.set.dark = !self.set.dark,
             Cmd::Labels => return self.set.labels = !self.set.labels,
             Cmd::Pro => return self.set.pro = !self.set.pro,

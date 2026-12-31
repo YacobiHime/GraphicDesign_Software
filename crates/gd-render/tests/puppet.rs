@@ -208,8 +208,11 @@ fn odd_pictures_do_not_stop_it() {
 #[test]
 #[ignore = "速さを測る"]
 fn speed() {
-    let d = figure();
-    for k in [0.6, 1.0] {
+    let mut big = figure();
+    let s = &mut big.screens[0];
+    (s.width, s.height) = (4000, 4800);
+    s.layers.iter_mut().for_each(|l| l.transform(Default::default(), 4.0, 0.0));
+    for (d, k) in [(figure(), 0.75), (big, 0.1875)] {
         let t = std::time::Instant::now();
         let mut p = puppet(&d, k);
         let a = t.elapsed();

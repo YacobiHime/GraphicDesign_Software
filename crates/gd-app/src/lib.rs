@@ -14,6 +14,7 @@ pub mod keys;
 mod letters;
 pub mod library;
 mod materials;
+pub mod motion;
 pub mod packs;
 mod panels;
 mod parts;
@@ -70,6 +71,11 @@ pub enum Ask {
     GameDir,
     /// 差分の組み合わせを書き出す場所
     VariantDir,
+    /// 動く立ち絵にするPSDか作品
+    Puppet,
+    /// sai2で描くための下書きの置き場所
+    Draft,
+    MotionDir,
     ExportSelected,
     Sai {
         then: Option<PathBuf>,
@@ -187,6 +193,8 @@ pub struct App {
     rename: Option<(Id, String, bool)>,
     /// 前の描画の終わりに、キャンバスがキー操作を受け取る状態だったか
     keys_ready: bool,
+    /// 動く立ち絵の画面
+    pub stage: Option<motion::Stage>,
     pub practice: Option<(u64, [bool; STEPS])>,
     thumbs: Thumbs,
     previews: HashMap<PathBuf, Preview>,
@@ -274,6 +282,7 @@ impl App {
             row_drag: None,
             rename: None,
             keys_ready: false,
+            stage: None,
             practice: None,
             thumbs: Thumbs::default(),
             previews: HashMap::new(),
@@ -451,6 +460,22 @@ impl App {
                     self.tabs.get_mut(self.cur).into_iter().for_each(|t| t.variant_dir = Some(p.clone()));
                 }
             }
+            Ask::Puppet => {
+                let f = d.set_title("動かす絵を選ぶ").add_filter("PSDと作品", &["psd", "psb", EXTENSION]).pick_file();
+                self.read_files(f.into_iter().collect(), How::Motion);
+            }
+            Ask::Draft => {
+                let f = d.set_title("下書きのPSDを置く場所").add_filter("PSD", &["psd"]).set_file_name("立ち絵.psd").save_file();
+                f.into_iter().for_each(|p| self.save_draft(p));
+            }
+            Ask::MotionDir => {
+                let d = d.set_title("動きを書き出す場所");
+                let now = self.motion_dir();
+                let near = if now.is_dir() { Some(now) } else { now.parent().map(Path::to_owned) };
+                if let Some(p) = near.into_iter().fold(d, |d, n| d.set_directory(n)).pick_folder() {
+                    self.stage.iter_mut().for_each(|s| s.dir = Some(p.clone()));
+                }
+            }
             Ask::ExportSelected => {
                 let name = self.tab().and_then(|t| Some(t.doc.layer_name(t.doc.layer(*t.sel.first()?)?))).unwrap_or_default();
                 let f = d
@@ -511,7 +536,7 @@ impl App {
             ctx.request_repaint();
         }
         let dropped = self.take_packs(dropped);
-        let how = self.how_to_drop();
+        let how = if self.stage_on() { How::Motion } else { self.how_to_drop() };
         self.read_files(dropped, how);
 
         egui::Panel::top("menu").exact_size(38.0).frame(frame(p.bar, edge)).show(ui, |ui| self.menu_bar(ui));
@@ -520,6 +545,16 @@ impl App {
             egui::CentralPanel::default().frame(frame(p.panel, egui::Margin::ZERO)).show(ui, |ui| self.home_page(ui));
             if self.dialog.is_none() && !Popup::is_any_open(&ctx) {
                 self.home_keys(&ctx);
+            }
+        } else if self.stage_on() {
+            egui::Panel::top("tabs").exact_size(30.0).frame(frame(p.head, egui::Margin::ZERO)).show(ui, |ui| self.tab_bar(ui));
+            self.stage_page(ui);
+            if self.stage_on() && self.dialog.is_none() && !Popup::is_any_open(&ctx) && !ctx.egui_wants_keyboard_input() {
+                self.home_keys(&ctx);
+                // ボタンを選んでいる時のスペースは、そのボタンを押すのに使う
+                if ctx.memory(|m| m.focused().is_none()) && ctx.input(|i| i.key_pressed(egui::Key::Space)) {
+                    self.play_stage();
+                }
             }
         } else {
             let editing = |a: &Self| !a.home && !a.tabs.is_empty();
@@ -556,7 +591,16 @@ impl App {
             }
         }
         self.dialogs(&ctx);
-        self.toast_area(&ctx, if self.home { 24.0 } else { 46.0 });
+        self.toast_area(
+            &ctx,
+            if self.home {
+                24.0
+            } else if self.stage_on() {
+                motion::LOW
+            } else {
+                46.0
+            },
+        );
         self.drop_hint(&ctx);
         self.trim_thumbs();
         // バーを引いている間の変更は、離した時に1回分として締める

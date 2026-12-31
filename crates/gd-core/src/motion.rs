@@ -177,7 +177,7 @@ macro_rules! dials {
 dials! {
     Turn turn "顔の向き（左右）" -1.0 1.0 0.0
     Nod nod "顔の向き（上下）" -1.0 1.0 0.0
-    Tilt tilt "首をかしげる" -1.0 1.0 0.0
+    Tilt tilt "首のかしげ" -1.0 1.0 0.0
     Lean lean "体を傾ける" -1.0 1.0 0.0
     Jump jump "体の上下" -1.0 1.0 0.0
     Eyes eyes "目を開く" 0.0 1.0 1.0
@@ -263,7 +263,7 @@ impl Take {
     }
 
     /// 自動のまばたき。1で開いている。
-    fn lid(&self, t: f64) -> f64 {
+    pub fn lid(&self, t: f64) -> f64 {
         if !self.blink || self.secs < 1.5 {
             return 1.0;
         }
