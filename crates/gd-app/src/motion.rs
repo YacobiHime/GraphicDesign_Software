@@ -214,7 +214,7 @@ impl Stage {
     }
     /// 頼んだ仕事がなく、最新の絵が出ているか。
     pub fn settled(&self) -> bool {
-        !self.away && self.made.is_some() && self.findings.is_some() && self.shown.is_some()
+        (self.playing || !self.away) && self.made.is_some() && self.findings.is_some() && self.shown.is_some()
     }
 }
 

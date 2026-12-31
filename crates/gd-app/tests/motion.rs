@@ -227,3 +227,36 @@ fn saved_work_keeps_the_motion() {
     s.key(Modifiers::NONE, K::Delete);
     assert_eq!(s.doc().screens[0].layers.len(), figure().screens[0].layers.len());
 }
+
+#[test]
+#[ignore = "速さを測る"]
+fn speed_of_the_page() {
+    // 8枚の大きな絵のレイヤーを足した、重めの作品
+    let mut d = figure();
+    for i in 0..8u8 {
+        let a = d.new_id();
+        let px: Vec<u8> = (0..2000 * 2400).flat_map(|n| [(n % 251) as u8, i * 20, 90, if n % 2000 < 900 { 255 } else { 0 }]).collect();
+        d.assets.insert(a, std::sync::Arc::new(Asset { name: "絵".into(), width: 2000, height: 2400, cut: None, origin: [0, 0], source: None, pixels: std::sync::Arc::new(px) }));
+        let id = d.new_id();
+        let mut l = Layer::new(id, Content::Image { asset: a, nine: None });
+        (l.role, l.name) = (Some(Role::HairBack), format!("髪{i}"));
+        d.screens[0].layers.insert(0, l);
+    }
+    let mut s = start(None);
+    s.open("重い", d);
+    let time = |s: &mut Window, what: &str| {
+        s.steps(10);
+        let t = std::time::Instant::now();
+        s.steps(60);
+        println!("{what} {:.1?}", t.elapsed() / 60);
+    };
+    time(&mut s, "編集の画面");
+    s.run(Cmd::Motion);
+    let t = std::time::Instant::now();
+    s.settle();
+    println!("準備と点検 {:.1?}", t.elapsed());
+    for step in [PARTS, CHECK, MOVE, OUT] {
+        s.stage().go(step);
+        time(&mut s, &format!("{}番目", step + 1));
+    }
+}

@@ -99,6 +99,7 @@ fn play(seed: u64, steps: usize) {
                     | Cmd::Reload
                     | Cmd::Settings
                     | Cmd::Practice
+                    | Cmd::MotionSample
                     | Cmd::Inspect
                     | Cmd::Find
                     | Cmd::Keys
