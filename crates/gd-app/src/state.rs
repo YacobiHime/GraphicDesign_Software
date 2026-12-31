@@ -337,22 +337,20 @@ impl Tab {
         }
         let before = (self.doc.has_links() || self.doc.has_slots() || self.doc.has_variants()).then(|| self.doc.clone());
         f(&mut self.doc);
-        if self.doc.has_variants() {
-            // 差分のフォルダでは、いつも1つだけを見せる
-            match &before {
-                Some(b) => self.doc.settle_variants(b),
-                None => {
-                    let d = self.doc.clone();
-                    self.doc.settle_variants(&d);
-                }
-            }
+        match before {
+            Some(b) => self.sync(&b),
+            None if self.doc.has_variants() => self.doc.settle_variants(&self.doc.clone()),
+            None => {}
         }
-        before.into_iter().for_each(|b| self.sync(&b));
         self.tidy();
     }
     /// `before`から変えた所を、連動する写しへ移す。`edit`を通さずに変えた時に呼ぶ。
     pub fn sync(&mut self, before: &Document) {
         let inside: Vec<Id> = self.inside.into_iter().chain(self.inside.into_iter().flat_map(|i| self.doc.ancestors(i))).collect();
+        if self.doc.has_variants() {
+            // 差分のフォルダでは、いつも1つだけを見せる
+            self.doc.settle_variants(before);
+        }
         self.doc.follow_edges(before);
         self.doc.sync(before, &inside);
     }
@@ -616,13 +614,20 @@ impl Tab {
     /// 新しい物を入れる場所。選んでいる物のすぐ上。
     pub fn anchor(&self) -> Place {
         match self.sel.last().and_then(|&i| self.doc.place(i)) {
-            Some(p) if p.screen == self.screen => self.above(p),
+            Some(p) if p.screen == self.screen => self.above(self.off_variant(p)),
             _ => {
                 // 部品の中を編集している間は、その中に入れる
                 let parent = self.inside.filter(|&i| self.sel.is_empty() && self.doc.place(i).is_some_and(|p| p.screen == self.screen));
                 Place { screen: self.screen, parent, index: usize::MAX }
             }
         }
+    }
+    /// 差分の中に足すと、今の表情などが隠れてしまう。差分のフォルダの場所に直す。
+    pub fn off_variant(&self, mut p: Place) -> Place {
+        while let Some(up) = p.parent.filter(|&i| self.inside != Some(i) && self.doc.layer(i).is_some_and(Layer::is_variant)).and_then(|i| self.doc.place(i)) {
+            p = up;
+        }
+        p
     }
     /// すぐ上の場所。クリッピングした物があれば、間に割り込まないよう、その上にする。
     pub fn above(&self, p: Place) -> Place {

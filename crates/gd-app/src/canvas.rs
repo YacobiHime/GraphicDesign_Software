@@ -1170,6 +1170,9 @@ impl App {
         }
         if t.doc != ed.before {
             t.doc.sync_words(ed.id, ed.fresh);
+            if t.doc.has_variants() {
+                t.doc.settle_variants(&ed.before);
+            }
             t.history.record(&ed.before, if ed.fresh { "文字を追加" } else { "文字を書き換え" }, None);
             if !ed.fresh {
                 self.practiced(0);

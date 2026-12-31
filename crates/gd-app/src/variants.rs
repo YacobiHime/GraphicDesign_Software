@@ -105,6 +105,7 @@ impl App {
                 match v {
                     Some(v) => {
                         self.option_grid(ui, &v);
+                        note(ui, "増やすには、下の一覧でこのフォルダの中へドラッグするか、中の1枚を複製します。");
                         if wide(ui, "差分をまとめて書き出す…").clicked() {
                             *run = Some(Cmd::ExportVariants);
                         }

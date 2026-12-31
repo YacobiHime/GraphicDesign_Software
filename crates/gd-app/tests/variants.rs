@@ -102,3 +102,21 @@ fn rim_light_from_the_panel() {
     s.run(Cmd::Rim);
     assert!(s.tab().one().unwrap().effects.rim.is_none());
 }
+
+#[test]
+fn new_layers_go_above_the_variants() {
+    let mut s = start(None);
+    s.open("a", faces());
+    s.tab().select(vec![2, 3]);
+    s.run(Cmd::Variant);
+    let f = s.tab().sel[0];
+    s.tab().select(vec![3]);
+    s.run(Cmd::Finish(FinishKind::Bloom));
+    let new = s.tab().sel[0];
+    assert_eq!((s.doc().place(new).unwrap().parent, seen(&mut s, &[2, 3])), (None, vec![false, true]));
+    // 複製は差分に加わり、増えた方が見える
+    s.tab().select(vec![3]);
+    s.run(Cmd::Duplicate);
+    let copy = s.tab().sel[0];
+    assert_eq!((s.doc().place(copy).unwrap().parent, seen(&mut s, &[2, 3, copy])), (Some(f), vec![false, false, true]));
+}

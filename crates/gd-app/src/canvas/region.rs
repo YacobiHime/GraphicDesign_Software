@@ -110,7 +110,7 @@ impl App {
                     let mut n = t.doc.duplicate(&cut(true, &l));
                     n.name = format!("{} の一部", t.doc.layer_name(&l));
                     made.push(n.id);
-                    let at = t.above(p);
+                    let at = t.above(t.off_variant(p));
                     t.doc.insert(at, n);
                 }
             }

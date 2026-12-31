@@ -1299,7 +1299,7 @@ dependencies = [
 
 [[package]]
 name = "gd-app"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "ag-psd",
  "eframe",
@@ -1324,7 +1324,7 @@ dependencies = [
 
 [[package]]
 name = "gd-core"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "kurbo",
  "linesweeper",
@@ -1335,7 +1335,7 @@ dependencies = [
 
 [[package]]
 name = "gd-export"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "ag-psd",
  "base64",
@@ -1354,7 +1354,7 @@ dependencies = [
 
 [[package]]
 name = "gd-io"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "ag-psd",
  "crc32fast",
@@ -1372,14 +1372,14 @@ dependencies = [
 
 [[package]]
 name = "gd-pen"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "libloading",
 ]
 
 [[package]]
 name = "gd-render"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "gd-core",
  "gd-text",
@@ -1390,7 +1390,7 @@ dependencies = [
 
 [[package]]
 name = "gd-text"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "fontdb",
  "gd-core",

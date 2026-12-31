@@ -127,6 +127,11 @@ fn same_svg(name: &str, doc: &Document, mean: f64, far: f64) -> String {
 }
 #[track_caller]
 fn same_psd(name: &str, doc: &Document) -> PsdFile {
+    near_psd(name, doc, 0.3)
+}
+/// `mean`は、重ね直した時の差の平均の上限
+#[track_caller]
+fn near_psd(name: &str, doc: &Document, mean: f64) -> PsdFile {
     let bytes = psd(doc, 0, &fonts()).unwrap();
     save(&format!("{name}.psd"), &bytes);
     let dir = tempfile::tempdir().unwrap();
@@ -136,7 +141,7 @@ fn same_psd(name: &str, doc: &Document) -> PsdFile {
     // PSDは白に重ねた色で持つ決まりなので、透けた所は少し丸められる
     assert!(off_by(&f.merged.as_ref().unwrap().pixels, &picture(doc)).into_iter().all(|d| d <= 2), "{name}: 完成画像が違う");
     let c = f.check(&fonts()).unwrap();
-    assert!(c.mean < 0.3 && c.percent < 0.2, "{name}: レイヤーを重ね直すと違う {c:?}");
+    assert!(c.mean < mean && c.percent < 0.2, "{name}: レイヤーを重ね直すと違う {c:?}");
     assert_eq!(f.notes, Vec::<String>::new());
     f
 }
@@ -383,4 +388,27 @@ fn logos_look_the_same_in_other_software() {
     let s = same_svg("raised", &d, 0.7, 0.4);
     assert_eq!(s.matches("<image").count(), 2, "影と明暗だけが、絵になって重なる");
     same_psd("raised", &d);
+}
+
+/// 仕上げは、ほかのソフトにはないので、絵のレイヤーにして渡す。
+#[test]
+fn finishes_look_the_same_in_other_software() {
+    for bg in [Some(Color::hex(0x9fc4e8)), None] {
+        let mut d = page(bg);
+        let p = photo(&mut d, 120, 90);
+        add(&mut d, "絵", [20.0, 20.0], p);
+        add(&mut d, "塗り", [100.0, 60.0], rect(90.0, 70.0, hex(0xe08040)));
+        add(&mut d, "線", [110.0, 70.0], round(60.0, 40.0, hex(0x202020)));
+        for (kind, clip) in [(FinishKind::Trace, true), (FinishKind::Tint, false), (FinishKind::Bloom, false), (FinishKind::Rays, false), (FinishKind::Edge, false)] {
+            let mut f = Finish::new(kind);
+            f.scale(0.2);
+            let l = add(&mut d, kind.name(), [0.0, 0.0], Content::Finish(f));
+            (l.blend, l.clip) = (kind.blend(), clip);
+        }
+        let name = if bg.is_some() { "finish-bg" } else { "finish" };
+        // 画面いっぱいのレイヤーを何枚も重ねるので、8bitの丸めが少し積もる
+        let f = near_psd(name, &d, 0.7);
+        assert!(f.layer_count() >= 8, "レイヤーは分かれたまま {}", f.layer_count());
+        same_svg(name, &d, 1.5, 3.0);
+    }
 }
