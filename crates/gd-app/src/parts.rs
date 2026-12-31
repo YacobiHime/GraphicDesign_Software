@@ -427,6 +427,10 @@ impl App {
         let Some(p) = l.part().cloned() else { return };
         let id = l.id;
         let pro = self.set.pro;
+        if l.slot().is_some() {
+            self.slot_props(ui, id, run);
+            return self.link_props(ui, l, run);
+        }
         section(ui, "部品", None, |ui| {
             if wide(ui, "中を編集").clicked() {
                 *run = Some(Cmd::EnterPart);

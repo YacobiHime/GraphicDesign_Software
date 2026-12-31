@@ -35,8 +35,19 @@ pub fn psd(doc: &Document, screen: usize, fonts: &Arc<Fonts>) -> Result<Vec<u8>>
     }
     children.extend(layers(&mut b, doc, &s.layers, area));
     let merged = Renderer::new(fonts.clone()).scenes(doc).swap_remove(screen).flatten();
-    let file =
+    let mut file =
         raw::Psd { width: w as f64, height: h as f64, children: Some(children), image_data: Some(raw::PixelData { width: w, height: h, data: merged }), ..Default::default() };
+    if let Some(p) = s.print {
+        let (dot, len) = (raw::ResolutionUnit::Ppi, raw::DimensionUnit::Centimeters);
+        file.image_resources.get_or_insert_default().resolution_info = Some(raw::ResolutionInfo {
+            horizontal_resolution: p.dpi,
+            horizontal_resolution_unit: dot,
+            width_unit: len,
+            vertical_resolution: p.dpi,
+            vertical_resolution_unit: dot,
+            height_unit: len,
+        });
+    }
     // 書き込みの部品は、書けない物があると止まる作りなので、作業中の作品を巻き込まないようにする
     catch_unwind(AssertUnwindSafe(|| ag_psd::write_psd(&file, &raw::WriteOptions { no_background: Some(true), ..Default::default() })))
         .map_err(|_| Error("PSDにできませんでした".into()))

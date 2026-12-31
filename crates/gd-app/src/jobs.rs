@@ -68,6 +68,11 @@ pub enum Msg {
         psd: Done<PsdFile>,
     },
     Inspected(Vec<String>),
+    /// ひな形の保存が終わった
+    Template {
+        path: PathBuf,
+        result: Done<()>,
+    },
     Preview(PathBuf, Option<Picture>),
     /// 部品が思わぬ止まり方をした
     Crashed,
@@ -80,6 +85,10 @@ pub enum How {
     Open,
     /// 今の作品に置く（開いていなければ新しく開く）
     Place,
+    /// 今の作品の枠に、順番に入れる。枠より多い絵は、今の画面に置く
+    Into { uid: u64, slots: Vec<Id> },
+    /// 自分のひな形から、新しい作品を作る
+    Template(String),
     /// 前回の控えから戻す
     Restore(String),
 }
@@ -158,7 +167,7 @@ impl Jobs {
         self.busy += 1;
         thread::spawn(self.task(f));
     }
-    fn write(&mut self, f: impl FnOnce() -> Msg + Send + 'static) {
+    pub fn write(&mut self, f: impl FnOnce() -> Msg + Send + 'static) {
         self.saving += 1;
         let _ = self.writer.send(Box::new(self.task(f)));
     }
@@ -216,7 +225,7 @@ fn forget(file: &Path) {
 fn is_work(p: &Path) -> bool {
     p.extension().is_some_and(|e| e.eq_ignore_ascii_case(EXTENSION))
 }
-fn stem(p: &Path) -> String {
+pub fn stem(p: &Path) -> String {
     p.file_stem().unwrap_or_default().to_string_lossy().into_owned()
 }
 pub fn file_name(p: &Path) -> String {
@@ -224,7 +233,7 @@ pub fn file_name(p: &Path) -> String {
 }
 
 /// 一覧に出す小さい絵。
-fn small(scene: &gd_render::Scene) -> (u32, u32, Vec<u8>) {
+pub fn small(scene: &gd_render::Scene) -> (u32, u32, Vec<u8>) {
     let mut level = 0;
     while scene.size_at(level).0.max(scene.size_at(level).1) > 480 {
         level += 1;
@@ -275,10 +284,10 @@ impl App {
 
     fn handle(&mut self, m: Msg) {
         match &m {
-            Msg::Changed(_) | Msg::Saved { .. } | Msg::BackedUp => {}
+            Msg::Changed(_) | Msg::Saved { .. } | Msg::BackedUp | Msg::Template { .. } => {}
             _ => self.jobs.busy = self.jobs.busy.saturating_sub(1),
         }
-        if matches!(m, Msg::Saved { .. } | Msg::BackedUp) {
+        if matches!(m, Msg::Saved { .. } | Msg::BackedUp | Msg::Template { .. }) {
             self.jobs.saving = self.jobs.saving.saturating_sub(1);
         }
         match m {
@@ -327,6 +336,13 @@ impl App {
                     (i.lines, i.busy) = (lines, false);
                 }
             }
+            Msg::Template { path, result } => match result {
+                Ok(()) => {
+                    self.previews.remove(&path);
+                    self.say(format!("ひな形「{}」を保存しました。「新規作成」の「保存した物」から使えます", stem(&path)));
+                }
+                Err(e) => self.dialog = Some(Dialog::Message { title: "ひな形を保存できませんでした".into(), text: e.0 }),
+            },
             Msg::Preview(p, pic) => drop(self.previews.insert(p, crate::Preview::Ready(pic))),
         }
     }
@@ -361,9 +377,19 @@ impl App {
         self.finish_typing();
         let mut errors = vec![];
         let (mut psd, mut new) = (None, false);
+        let mut slots = match &how {
+            How::Into { uid, slots } if self.tab().is_some_and(|t| t.uid == *uid) && !self.home => slots.clone(),
+            _ => vec![],
+        }
+        .into_iter();
         for (path, r) in files {
             match r {
                 Err(e) => errors.push(e.0),
+                Ok(Opened::Work(l)) if matches!(how, How::Template(_)) => {
+                    let How::Template(name) = &how else { continue };
+                    self.open_doc(name, l.document);
+                    self.say("ひな形から作りました。元のひな形は変わりません".into());
+                }
                 Ok(Opened::Work(l)) => {
                     if let Some(i) = self.tabs.iter().position(|t| t.path.as_deref() == Some(&path)) {
                         self.show_tab(i);
@@ -400,6 +426,10 @@ impl App {
                         // 開いて見ただけなら、閉じる時に保存を聞かない
                         self.tabs[i].history = History::new();
                         self.tabs[i].sel.clear();
+                    } else if let Some(slot) = slots.find(|&i| self.tabs[self.cur].doc.layer(i).is_some_and(|l| l.slot().is_some())) {
+                        let source = Some(Source { path: path.clone(), layer: None });
+                        self.put_in_slot(slot, Asset { name: file_name(&path), width: p.width, height: p.height, origin: [0, 0], source, pixels: p.pixels });
+                        continue;
                     } else {
                         self.put_picture(&file_name(&path), Some(path.clone()), p, false);
                     }
@@ -453,6 +483,9 @@ impl App {
     pub fn place_picture(&mut self, name: &str, source: Option<PathBuf>, w: u32, h: u32, pixels: Arc<Vec<u8>>) {
         if w == 0 || h == 0 || pixels.len() != w as usize * h as usize * 4 {
             return;
+        }
+        if let Some(slot) = self.tab().and_then(Tab::slot_selected) {
+            return self.put_in_slot(slot, Asset { name: name.into(), width: w, height: h, origin: [0, 0], source: source.map(|path| Source { path, layer: None }), pixels });
         }
         self.put_picture(name, source, Picture { width: w, height: h, pixels }, false);
         self.say("絵を貼り付けました".into());

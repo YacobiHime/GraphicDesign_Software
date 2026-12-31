@@ -100,6 +100,12 @@ pub enum Cmd {
     Inspect,
     Practice,
     MakePart,
+    /// 図形を、絵を入れる枠にする・やめる
+    Slot,
+    /// 枠の絵の大きさを合わせる。trueなら、すき間なく広げる
+    SlotFit(bool),
+    SlotInside,
+    SaveTemplate,
     MakeButton,
     /// ボタンの状態をなくす
     DropStates,
@@ -170,6 +176,10 @@ pub const COMMANDS: &[Info] = &[
     i(Cmd::Vertical, "縦書き・横書き", "", "たてがき 縦組み テキスト"),
     i(Cmd::Tool(Tool::Shape), "図形を描く", "U", "四角 丸 長方形 楕円 シェイプ 星 三角"),
     i(Cmd::Place, "絵を配置…", "", "PSD 画像 読み込み 埋め込み リンク 貼る"),
+    i(Cmd::Slot, "絵を入れる枠にする・やめる", "", "フレーム 額縁 コマ 切り抜き クリッピング テンプレート 差し込み"),
+    i(Cmd::SlotInside, "枠の中の絵を動かす", "", "フレーム 位置 大きさ トリミング"),
+    i(Cmd::SlotFit(true), "絵を枠いっぱいに広げる", "", "フレーム 合わせる 大きさ"),
+    i(Cmd::SlotFit(false), "絵の全体を枠に収める", "", "フレーム 合わせる 大きさ"),
     i(Cmd::Sai, "sai2で開く", "", "サイ PaintTool 直す 編集"),
     i(Cmd::Reload, "元の絵を読み直す", "", "更新 リロード PSD 反映"),
     i(Cmd::Split, "PSDのレイヤーを分ける", "", "ばらす 分解 展開 レイヤー"),
@@ -219,6 +229,7 @@ pub const COMMANDS: &[Info] = &[
     i(Cmd::Home, "ホーム", "", "最近 はじめ"),
     i(Cmd::Save, "保存", "Ctrl+S", "上書き"),
     i(Cmd::SaveAs, "名前を付けて保存…", "Ctrl+Shift+S", "別名"),
+    i(Cmd::SaveTemplate, "ひな形として保存…", "", "テンプレート 雛形 使い回す 型"),
     i(Cmd::CloseTab, "作品を閉じる", "Ctrl+W", "タブ"),
     i(Cmd::NextTab, "次の作品を表示", "Ctrl+Tab", "タブ 切り替え"),
     i(Cmd::PrevTab, "前の作品を表示", "Ctrl+Shift+Tab", "タブ 切り替え"),
@@ -295,10 +306,10 @@ pub fn info(c: Cmd) -> Option<&'static Info> {
 
 #[rustfmt::skip]
 pub const MENUS: &[(&str, &[Option<Cmd>])] = &[
-    ("ファイル", &[Some(Cmd::New), Some(Cmd::Open), Some(Cmd::Home), None, Some(Cmd::Place), None, Some(Cmd::Save), Some(Cmd::SaveAs), Some(Cmd::CloseTab), None, Some(Cmd::Export), Some(Cmd::ExportSelected), Some(Cmd::ExportGame), None, Some(Cmd::Settings)]),
+    ("ファイル", &[Some(Cmd::New), Some(Cmd::Open), Some(Cmd::Home), None, Some(Cmd::Place), None, Some(Cmd::Save), Some(Cmd::SaveAs), Some(Cmd::SaveTemplate), Some(Cmd::CloseTab), None, Some(Cmd::Export), Some(Cmd::ExportSelected), Some(Cmd::ExportGame), None, Some(Cmd::Settings)]),
     ("編集", &[Some(Cmd::Undo), Some(Cmd::Redo), None, Some(Cmd::Cut), Some(Cmd::Copy), Some(Cmd::Paste), Some(Cmd::Duplicate), Some(Cmd::Delete), None, Some(Cmd::Transform), Some(Cmd::FlipH), Some(Cmd::FlipV), None, Some(Cmd::Restore), Some(Cmd::RestoreBit)]),
     ("レイヤー", &[Some(Cmd::Forward), Some(Cmd::Backward), Some(Cmd::Front), Some(Cmd::Back), None, Some(Cmd::Group), Some(Cmd::Ungroup), Some(Cmd::Clip), Some(Cmd::Lock), Some(Cmd::Visible), None, Some(Cmd::Sai), Some(Cmd::Reload), Some(Cmd::Split), None, Some(Cmd::AddScreen), Some(Cmd::DuplicateScreen), Some(Cmd::DeleteScreen)]),
-    ("部品", &[Some(Cmd::MakePart), Some(Cmd::MakeButton), None, Some(Cmd::EnterPart), Some(Cmd::LeavePart), None, Some(Cmd::LinkCopy), Some(Cmd::LinkSame), Some(Cmd::Unlink), None, Some(Cmd::Slice), Some(Cmd::DropStates), None, Some(Cmd::MarkExport), Some(Cmd::ExportGame)]),
+    ("部品", &[Some(Cmd::MakePart), Some(Cmd::MakeButton), Some(Cmd::Slot), None, Some(Cmd::EnterPart), Some(Cmd::LeavePart), None, Some(Cmd::LinkCopy), Some(Cmd::LinkSame), Some(Cmd::Unlink), None, Some(Cmd::Slice), Some(Cmd::DropStates), None, Some(Cmd::MarkExport), Some(Cmd::ExportGame)]),
     ("選択", &[Some(Cmd::SelectAll), Some(Cmd::Deselect), None, Some(Cmd::Tool(Tool::Region)), Some(Cmd::RegionKeep), Some(Cmd::RegionCut), Some(Cmd::RegionSplit)]),
     ("効果", &[Some(Cmd::AddStroke), Some(Cmd::Shadow), Some(Cmd::Glow), Some(Cmd::Gradient), Some(Cmd::Blur), Some(Cmd::Line), None, Some(Cmd::Vertical), Some(Cmd::Ruby), None, Some(Cmd::ResetAdjust), Some(Cmd::ResetCurves)]),
     ("表示", &[Some(Cmd::ZoomIn), Some(Cmd::ZoomOut), Some(Cmd::Fit), Some(Cmd::FitScreen), Some(Cmd::Actual), None, Some(Cmd::FlipView), Some(Cmd::ResetRotation), Some(Cmd::HidePanels), Some(Cmd::Books), None, Some(Cmd::LayersSide), Some(Cmd::Look), Some(Cmd::Labels), Some(Cmd::Pro)]),
@@ -393,6 +404,8 @@ impl App {
             Cmd::Unlink => one.is_some_and(|l| !t.linked(l.id).is_empty()),
             Cmd::LeavePart => t.inside.is_some(),
             Cmd::Slice => one.is_some() && !is_text,
+            Cmd::Slot => t.slot_selected().is_some() || one.is_some_and(|l| matches!(l.content, Content::Shape(_))),
+            Cmd::SlotFit(_) | Cmd::SlotInside => t.slot_selected().is_some_and(|i| t.slot_is_full(i)),
             Cmd::AddStroke | Cmd::Shadow | Cmd::Glow | Cmd::Blur => !t.sel.is_empty(),
             Cmd::FlipH | Cmd::FlipV => !t.sel.is_empty(),
             Cmd::Style(_) => t.sel.iter().any(|&i| t.doc.layer(i).is_some_and(|l| !l.is_folder())),
@@ -462,7 +475,7 @@ impl App {
         }
         // どの作品にも属さない命令
         match c {
-            Cmd::New => return self.dialog = Some(Dialog::New(crate::dialogs::NewDoc::default())),
+            Cmd::New => return self.open_new(""),
             Cmd::Open => return self.ask = Some(Ask::Open),
             Cmd::Home => return self.home = true,
             Cmd::Settings => return self.dialog = Some(Dialog::Settings),
@@ -489,6 +502,8 @@ impl App {
                 return self.show_tab((self.cur + if c == Cmd::NextTab { 1 } else { n - 1 }) % n);
             }
             Cmd::Save => return self.save(self.cur, None),
+            Cmd::SaveTemplate => return self.dialog = Some(Dialog::Template(self.tabs[self.cur].name.clone())),
+            Cmd::Slot | Cmd::SlotFit(_) | Cmd::SlotInside => return self.run_slot(c),
             Cmd::SaveAs => return self.ask = Some(Ask::SaveAs { uid: self.tabs[self.cur].uid }),
             Cmd::CloseTab => return self.close_tab(self.cur),
             Cmd::Place => return self.ask = Some(Ask::Place),

@@ -30,7 +30,14 @@ pub struct Svg {
 /// 画面1つをSVGにする。
 pub fn svg(doc: &Document, screen: usize, fonts: &Arc<Fonts>) -> Result<Svg> {
     let s = &doc.screens[screen];
-    draw(doc, &s.layers, [0, 0, s.width as i32, s.height as i32], s.background, fonts)
+    let mut out = draw(doc, &s.layers, [0, 0, s.width as i32, s.height as i32], s.background, fonts)?;
+    if let Some(p) = s.print {
+        // 印刷する物は、ほかのソフトでも同じ大きさの紙になるように、mmで書く
+        let len = |v: u32| (p.mm(v as f64) * 100.0).round() / 100.0;
+        let (from, to) = (format!("width=\"{}\" height=\"{}\" viewBox", s.width, s.height), format!("width=\"{}mm\" height=\"{}mm\" viewBox", len(s.width), len(s.height)));
+        out.text = out.text.replacen(&from, &to, 1);
+    }
+    Ok(out)
 }
 
 /// `rect`の範囲を切り取って、SVGにする。

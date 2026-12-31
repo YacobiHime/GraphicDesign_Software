@@ -1353,6 +1353,7 @@ name = "gd-io"
 version = "0.5.0"
 dependencies = [
  "ag-psd",
+ "crc32fast",
  "gd-core",
  "gd-render",
  "gd-text",

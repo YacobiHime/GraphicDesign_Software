@@ -356,3 +356,55 @@ fn a_shape_with_holes_keeps_them_while_nodes_move() {
     assert!((Shape::from_path(&drop).path().area().abs() - drop.area().abs()).abs() < 1e-6);
     assert_eq!(Shape::from_path(&BezPath::new()), Shape::default());
 }
+
+#[test]
+fn a_picture_fills_its_slot() {
+    let mut d = Document::new("a", 400, 300, None);
+    for (id, w, h) in [(50, 100, 50), (51, 30, 60)] {
+        let px = std::sync::Arc::new(vec![255; w as usize * h as usize * 4]);
+        d.assets.insert(id, std::sync::Arc::new(Asset { name: "絵".into(), width: w, height: h, origin: [0, 0], source: None, pixels: px }));
+    }
+    let mut shape = Layer::new(d.new_id(), Content::Shape(Shape { w: 80.0, h: 80.0, ..Default::default() }));
+    shape.xf = Xf::at(20.0, 10.0);
+    let shape_id = shape.id;
+    d.screens[0].layers.push(shape);
+    let slot = d.make_slot(shape_id).unwrap();
+    assert_eq!(d.slots(1), [slot]);
+    assert!(d.layer(slot).unwrap().slot_picture().is_none());
+    // 高さに合わせて1.6倍より少し大きくし、左右がはみ出す
+    let p = d.fill_slot(slot, 50).unwrap();
+    let l = d.layer(p).unwrap();
+    assert!(l.clip);
+    let k = 81.0 / 49.0;
+    assert_eq!((l.xf.sx, l.xf.sy, l.xf.x, l.xf.y), (k, k, 60.0 - 50.0 * k, 50.0 - 25.0 * k));
+    d.fit_slot(slot, false);
+    assert_eq!((d.layer(p).unwrap().xf.sx, d.layer(p).unwrap().xf.y), (0.8, 30.0));
+    // 入れ替えても、見た目の設定と順番は変わらない
+    d.layer_mut(p).unwrap().opacity = 0.5;
+    assert_eq!(d.fill_slot(slot, 51), Some(p));
+    let l = d.layer(p).unwrap();
+    assert_eq!((l.asset(), l.opacity, d.layer(slot).unwrap().children().len()), (Some(51), 0.5, 2));
+    // 回した枠にも、傾きをそろえて入る
+    d.layer_mut(slot).unwrap().transform(kurbo::Point::new(60.0, 50.0), 2.0, 90.0);
+    d.fill_slot(slot, 50);
+    let (l, s) = (d.layer(p).unwrap(), d.layer(shape_id).unwrap());
+    let (c, q) = (l.xf.affine() * kurbo::Point::new(50.0, 25.0), s.xf.affine() * kurbo::Point::new(80.0, 80.0));
+    assert!((c - q).hypot() < 1e-9 && l.xf.rot == 90.0 && (l.xf.sx - 161.0 / 49.0).abs() < 1e-9);
+    // ぴったりの大きさの絵は、ぼけないように等倍のまま入る
+    let px = std::sync::Arc::new(vec![255; 160 * 160 * 4]);
+    d.assets.insert(52, std::sync::Arc::new(Asset { name: "絵".into(), width: 160, height: 160, origin: [0, 0], source: None, pixels: px }));
+    d.fill_slot(slot, 52);
+    assert_eq!(d.layer(p).unwrap().xf.sx, 1.0);
+    // もう一度で、ただの部品に戻る
+    d.make_slot(slot);
+    assert!(d.slots(1).is_empty() && d.is_part(slot));
+}
+
+#[test]
+fn print_size_and_bleed() {
+    let mut d = Document::new("a", 100, 100, None);
+    d.screens[0].print = Some(Print { dpi: 254.0, bleed: 1.0 });
+    assert_eq!(d.screens[0].trim(), Some(kurbo::Rect::new(10.0, 10.0, 90.0, 90.0)));
+    d.screens[0].print = Some(Print { dpi: 254.0, bleed: 9.0 });
+    assert_eq!(d.screens[0].trim(), None);
+}

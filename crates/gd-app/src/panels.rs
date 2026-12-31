@@ -36,6 +36,7 @@ pub fn kind_name(l: &Layer) -> (&'static str, &'static str) {
         Content::Shape(s) if s.kind == ShapeKind::Path => ("pen", "線"),
         Content::Shape(_) => ("shape", "図形"),
         Content::Paint { .. } => ("brush", "描いた絵"),
+        Content::Folder(f) if f.part.as_ref().is_some_and(|p| p.slot) => ("image", "絵の枠"),
         Content::Folder(f) if f.part.is_some() => ("part", if f.part.as_ref().is_some_and(|p| p.states.is_some()) { "ボタン" } else { "部品" }),
         Content::Folder(_) => ("folder", "フォルダ"),
     }
@@ -234,7 +235,15 @@ impl App {
                     }
                 }
                 Content::Folder(f) => {
-                    if f.part.is_some() && button(ui, "中を編集").clicked() {
+                    if l.slot().is_some() {
+                        let full = self.enabled(Cmd::SlotInside);
+                        if button(ui, if full { "絵を入れ替える…" } else { "絵を入れる…" }).clicked() {
+                            run = Some(Cmd::Place);
+                        }
+                        if full && button(ui, "中の絵を動かす").clicked() {
+                            run = Some(Cmd::SlotInside);
+                        }
+                    } else if f.part.is_some() && button(ui, "中を編集").clicked() {
                         run = Some(Cmd::EnterPart);
                     }
                 }
@@ -882,6 +891,9 @@ impl App {
                     t.edit("画面の名前", None, |d| d.screen_mut(s.id).into_iter().for_each(|s| s.name.clone_from(&v)));
                 }
             });
+            if s.print.is_some() {
+                note(ui, &format!("紙では {}", crate::start::size_text(&s)));
+            }
             ui.horizontal(|ui| {
                 let w = number(ui, "幅", s.width as f64, 1.0..=16384.0);
                 let h = number(ui, "高さ", s.height as f64, 1.0..=16384.0);
@@ -894,6 +906,19 @@ impl App {
                 }
             });
         });
+        if let Some(p) = s.print {
+            section(ui, "印刷", None, |ui| {
+                ui.horizontal(|ui| {
+                    let dpi = number(ui, "細かさ（dpi）", p.dpi, 1.0..=2400.0);
+                    let bleed = number(ui, "塗り足し（mm）", p.bleed, 0.0..=50.0);
+                    if dpi.or(bleed).is_some() {
+                        let to = Print { dpi: dpi.unwrap_or(p.dpi), bleed: bleed.unwrap_or(p.bleed) };
+                        t.edit("印刷の設定", None, |d| d.screen_mut(s.id).into_iter().for_each(|s| s.print = Some(to)));
+                    }
+                });
+                note(ui, "画素の数はそのままで、紙での大きさが変わります。赤い線は紙を切る位置で、書き出す絵には入りません。");
+            });
+        }
         section(ui, "背景", None, |ui| {
             if seg(ui, &[("色を付ける", ""), ("透明", "")], s.background.is_none() as usize, None).is_some() {
                 let to = if s.background.is_some() { None } else { Some(Color::WHITE) };
@@ -1475,7 +1500,7 @@ impl App {
             q.galley(pos2(x, r.center().y - 1.0 - g.size().y), g, ink);
             let linked = !self.tabs[self.cur].linked(id).is_empty();
             let info = match l.part() {
-                Some(_) => format!("部品　{:.0}%{}", l.opacity * 100.0, if linked { "　連動" } else { "" }),
+                Some(p) => format!("{}　{:.0}%{}", if p.slot { "絵の枠" } else { "部品" }, l.opacity * 100.0, if linked { "　連動" } else { "" }),
                 None => format!("{}　{:.0}%", l.blend.name(), l.opacity * 100.0),
             };
             q.text(pos2(x, r.center().y + 2.0), Align2::LEFT_TOP, info, font(11.5), ink.gamma_multiply(0.8));
@@ -1672,6 +1697,12 @@ impl App {
         }
         let r = ctx.content_rect();
         let q = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop")));
+        if let (Some(p), Some(t)) = (self.over, self.tab().filter(|_| !self.home)) {
+            q.rect_filled(r, 0.0, Color32::from_black_alpha(90));
+            if crate::slots::target(t, &q, p) {
+                return;
+            }
+        }
         q.rect_filled(r, 0.0, Color32::from_black_alpha(150));
         q.rect_stroke(r.shrink(14.0), 10.0, Pen::new(3.0, crate::theme::PRIMARY), StrokeKind::Inside);
         let text = if self.home || self.tabs.is_empty() { "ここで離すと、絵を開きます" } else { "ここで離すと、今の画面に置きます" };

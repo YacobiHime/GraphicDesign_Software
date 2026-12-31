@@ -700,6 +700,8 @@ pub struct Settings {
     pub keys: crate::keys::Keys,
     /// 窓を最大化して使っているか。次に開く時も同じにする
     pub maximized: bool,
+    /// 新規作成で、前に使った物
+    pub starts: Vec<crate::start::Recent>,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -726,6 +728,7 @@ impl Default for Settings {
             wintab: false,
             keys: Default::default(),
             maximized: true,
+            starts: vec![],
         }
     }
 }

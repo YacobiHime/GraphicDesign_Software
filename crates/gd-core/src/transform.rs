@@ -2,7 +2,7 @@
 
 use kurbo::{Affine, Point};
 
-use crate::{Content, Effects, Layer};
+use crate::{Content, Document, Effects, Layer};
 
 impl Effects {
     /// 縁や影の大きさを`k`倍にする。
@@ -49,5 +49,17 @@ impl Layer {
             }
             l.effects.scale(k);
         });
+    }
+}
+
+impl Document {
+    /// 作品をまるごと`k`倍にする。
+    pub fn scale(&mut self, k: f64) {
+        for s in &mut self.screens {
+            let len = |v: u32| ((v as f64 * k).round() as u32).max(1);
+            (s.width, s.height, s.pos) = (len(s.width), len(s.height), s.pos.map(|v| (v as f64 * k).round() as i32));
+            s.print.iter_mut().for_each(|p| p.dpi *= k);
+            s.layers.iter_mut().for_each(|l| l.transform(Point::ZERO, k, 0.0));
+        }
     }
 }

@@ -17,6 +17,13 @@ impl Tablet {
     }
 }
 
+/// `window`の中での、今のマウスの位置（画素）。
+///
+/// ファイルを引いてきている間は、窓にマウスの動きが届かない。どこで離したかを知るために使う。
+pub fn pointer(window: isize) -> Option<[i32; 2]> {
+    imp::pointer(window)
+}
+
 /// 届いた筆圧を、`n`回のペンの動きに割り当てる。2つは別々に届くので、個数の割合で合わせる。
 /// 動きの間に1つも届いていなければ`last`を使う。`last`が0なら、ペンではなくマウスとみなす。
 pub fn spread(got: &[f32], n: usize, last: f32) -> Vec<Option<f32>> {
@@ -28,6 +35,17 @@ mod imp {
     use std::ffi::{c_int, c_void};
 
     use libloading::Library;
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetCursorPos(at: *mut [i32; 2]) -> c_int;
+        fn ScreenToClient(window: isize, at: *mut [i32; 2]) -> c_int;
+    }
+    pub fn pointer(window: isize) -> Option<[i32; 2]> {
+        let mut at = [0; 2];
+        // どちらも、渡した2つの数を書き換えるだけ
+        unsafe { GetCursorPos(&mut at) != 0 && ScreenToClient(window, &mut at) != 0 }.then_some(at)
+    }
 
     type Open = unsafe extern "system" fn(isize, *mut Setup, c_int) -> isize;
     type Info = unsafe extern "system" fn(u32, u32, *mut c_void) -> u32;
@@ -144,6 +162,9 @@ mod imp {
 #[cfg(not(windows))]
 mod imp {
     pub struct Context;
+    pub fn pointer(_: isize) -> Option<[i32; 2]> {
+        None
+    }
     impl Context {
         pub fn open(_: isize) -> Result<Self, &'static str> {
             Err("WinTabは、Windowsでだけ使えます")

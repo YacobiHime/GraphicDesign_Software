@@ -15,6 +15,8 @@ struct Tile {
     tex: TextureHandle,
     stale: bool,
     used: u64,
+    /// 縮めて見せる時の、滑らかな描き方にしてあるか
+    smooth: bool,
 }
 
 #[derive(Default)]
@@ -55,6 +57,7 @@ impl Tiles {
         let clip = painter.clip_rect();
         // 1画素より小さく縮む時は、先に縮めておいた絵を使う
         let level = (-view.zoom.log2()).floor().clamp(0.0, 12.0) as u32;
+        let smooth = view.zoom < 1.0;
         let quad = |x: f64, y: f64, w: f64, h: f64| -> [Pos2; 4] {
             let o = s.origin();
             [(x, y), (x + w, y), (x + w, y + h), (x, y + h)].map(|(x, y)| view.to_screen(Point::new(x, y) + o))
@@ -74,7 +77,7 @@ impl Tiles {
             })
             .filter(|(_, q)| seen(q))
             .collect();
-        let todo: Vec<Key> = keys.iter().map(|k| k.0).filter(|k| self.map.get(k).is_none_or(|t| t.stale)).collect();
+        let todo: Vec<Key> = keys.iter().map(|k| k.0).filter(|k| self.map.get(k).is_none_or(|t| t.stale || t.smooth != smooth)).collect();
         if !todo.is_empty() {
             scene.ready(level);
         }
@@ -86,15 +89,17 @@ impl Tiles {
             })
             .collect();
         // 拡大した時は、画素の境目がはっきり見えるようにする
-        let options = TextureOptions { magnification: TextureFilter::Nearest, minification: TextureFilter::Linear, wrap_mode: TextureWrapMode::ClampToEdge, mipmap_mode: None };
+        // 縮めて見る時は、どちらも滑らかにする。わずかな縮小を「拡大」として扱う描き方があり、細い線の太さが途中で変わって見えるため
+        let magnification = if smooth { TextureFilter::Linear } else { TextureFilter::Nearest };
+        let options = TextureOptions { magnification, minification: TextureFilter::Linear, wrap_mode: TextureWrapMode::ClampToEdge, mipmap_mode: None };
         let frame = self.frame;
         for (k, img) in made {
             match self.map.get_mut(&k) {
                 Some(t) if t.tex.resolution() == img.resolution() => {
                     t.tex.set(img, options);
-                    t.stale = false;
+                    (t.stale, t.smooth) = (false, smooth);
                 }
-                _ => drop(self.map.insert(k, Tile { tex: ctx.load_texture("tile", img, options), stale: false, used: frame })),
+                _ => drop(self.map.insert(k, Tile { tex: ctx.load_texture("tile", img, options), stale: false, used: frame, smooth })),
             }
         }
         for (k, q) in keys {

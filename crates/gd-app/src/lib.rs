@@ -15,7 +15,10 @@ mod parts;
 mod retouch;
 mod sample;
 pub mod single;
+mod slots;
+pub mod start;
 pub mod state;
+pub mod templates;
 pub mod textedit;
 pub mod theme;
 mod tiles;
@@ -122,6 +125,10 @@ pub struct App {
     cursor_at: Option<egui::Pos2>,
     /// 今のペンの筆圧
     force: Option<f32>,
+    /// このソフトの窓の番号（HWND）
+    window: isize,
+    /// 絵のファイルを引いてきている時の、マウスの場所
+    pub over: Option<egui::Pos2>,
     /// WinTabで筆圧を受け取る窓口。開けなかった時はErr
     tablet: Option<Result<gd_pen::Tablet, ()>>,
     /// この描画までに届いた筆圧と、その最後の値
@@ -197,6 +204,8 @@ impl App {
             curve: 0,
             cursor_at: None,
             force: None,
+            window: 0,
+            over: None,
             tablet: None,
             pressures: vec![],
             pressure: 0.0,
@@ -324,7 +333,8 @@ impl App {
             }
             Ask::Place => {
                 let f = d.set_title("絵を配置").add_filter("絵", &pictures).pick_files();
-                self.read_files(f.unwrap_or_default(), How::Place);
+                let how = self.how_to_place();
+                self.read_files(f.unwrap_or_default(), how);
             }
             Ask::SaveAs { uid } => {
                 let Some(i) = self.tabs.iter().position(|t| t.uid == uid) else { return };
@@ -387,16 +397,17 @@ impl App {
     fn read_tablet(&mut self, frame: &eframe::Frame) {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         self.pressures.clear();
+        if self.window == 0
+            && let Ok(RawWindowHandle::Win32(h)) = frame.window_handle().map(|h| h.as_raw())
+        {
+            self.window = h.hwnd.get();
+        }
         if !self.set.wintab {
             self.tablet = None;
             return;
         }
         if self.tablet.is_none() {
-            let window = match frame.window_handle().map(|h| h.as_raw()) {
-                Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
-                _ => 0,
-            };
-            self.tablet = Some(gd_pen::Tablet::open(window).map_err(|e| self.say(format!("{e}。筆圧はWindows Inkで受け取ります"))));
+            self.tablet = Some(gd_pen::Tablet::open(self.window).map_err(|e| self.say(format!("{e}。筆圧はWindows Inkで受け取ります"))));
         }
         if let Some(Ok(t)) = &mut self.tablet {
             self.pressures = t.read();
@@ -410,7 +421,14 @@ impl App {
         let frame = |c, m| egui::Frame::new().fill(c).inner_margin(m);
         let edge = egui::Margin::symmetric(8, 5);
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_owned()).collect());
-        self.read_files(dropped, How::Place);
+        if !dropped.is_empty() || ctx.input(|i| !i.raw.hovered_files.is_empty()) {
+            // 引いてきている間は、窓にマウスの動きが届かない。絵の行き先を見せるため、自分で調べ続ける
+            let ppp = ctx.pixels_per_point();
+            self.over = gd_pen::pointer(self.window).map(|p| egui::pos2(p[0] as f32 / ppp, p[1] as f32 / ppp)).or_else(|| ctx.input(|i| i.pointer.latest_pos()));
+            ctx.request_repaint();
+        }
+        let how = self.how_to_drop();
+        self.read_files(dropped, how);
 
         egui::Panel::top("menu").exact_size(38.0).frame(frame(p.bar, edge)).show(ui, |ui| self.menu_bar(ui));
         if self.home || self.tabs.is_empty() {

@@ -66,11 +66,37 @@ pub struct Screen {
     pub height: u32,
     /// Noneは透明
     pub background: Option<Color>,
+    /// 印刷する物なら、その細かさと塗り足し
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub print: Option<Print>,
     /// 先頭が一番下
     pub layers: Vec<Layer>,
 }
 
+/// 印刷のための情報。画面の大きさは、いつも画素で持つ。
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Print {
+    /// 1インチ（25.4mm）あたりの画素の数
+    pub dpi: f64,
+    /// 塗り足し（mm）。紙を切る時のずれに備えて、仕上がりの外側に足す幅。画面の大きさに含む
+    pub bleed: f64,
+}
+impl Print {
+    pub fn px(&self, mm: f64) -> f64 {
+        mm / 25.4 * self.dpi
+    }
+    pub fn mm(&self, px: f64) -> f64 {
+        px * 25.4 / self.dpi
+    }
+}
+
 impl Screen {
+    /// 塗り足しを除いた、紙を切った後の四角。塗り足しがなければNone。
+    pub fn trim(&self) -> Option<Rect> {
+        let p = self.print.filter(|p| p.bleed > 0.0)?;
+        let r = self.rect().inset(-p.px(p.bleed));
+        (r.x1 > r.x0 && r.y1 > r.y0).then_some(r)
+    }
     pub fn rect(&self) -> Rect {
         let [x, y] = self.pos.map(f64::from);
         Rect::new(x, y, x + self.width as f64, y + self.height as f64)
@@ -667,7 +693,7 @@ fn place_in(list: &[Layer], id: Id, screen: Id, parent: Option<Id>) -> Option<Pl
 
 impl Document {
     pub fn new(name: &str, width: u32, height: u32, background: Option<Color>) -> Self {
-        let screen = Screen { id: 1, name: name.into(), pos: [0, 0], width, height, background, layers: vec![] };
+        let screen = Screen { id: 1, name: name.into(), pos: [0, 0], width, height, background, print: None, layers: vec![] };
         Document { next_id: 2, screens: vec![screen], assets: BTreeMap::new() }
     }
 

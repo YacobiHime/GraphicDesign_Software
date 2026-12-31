@@ -7,6 +7,7 @@ mod document;
 mod history;
 mod link;
 mod part;
+mod slot;
 pub mod stock;
 mod style;
 mod tile;

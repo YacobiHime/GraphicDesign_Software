@@ -79,7 +79,7 @@ impl Format {
 
 /// 画面1つを書き出す。`scene`は、その画面を重ねられる状態にした物。返すのは、使う人に伝えること。
 pub fn write_screen(doc: &Document, screen: usize, scene: &Scene, path: &Path, size: Option<(u32, u32)>, format: Format, fonts: &Arc<Fonts>) -> Result<Vec<String>> {
-    let picture = |f| gd_io::write_picture(path, scene.width, scene.height, scene.flatten(), size, f).map(|()| vec![]);
+    let picture = |f| gd_io::write_picture(path, scene.width, scene.height, scene.flatten(), size, doc.screens[screen].print.map(|p| p.dpi), f).map(|()| vec![]);
     match format {
         Format::Png => picture(gd_io::Format::Png),
         Format::Jpeg => picture(gd_io::Format::Jpeg),

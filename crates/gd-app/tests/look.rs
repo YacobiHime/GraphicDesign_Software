@@ -323,3 +323,32 @@ fn pictures_of_the_book() {
     s.app().set.dark = false;
     s.shot(&d, "b9-tile");
 }
+
+#[test]
+#[ignore = "人が見るための絵を作る"]
+fn pictures_of_new_works() {
+    let Some((mut s, d)) = begin() else { return };
+    for (i, c) in gd_app::start::CATS.iter().enumerate().skip(2) {
+        s.app().open_new(c);
+        s.steps(2);
+        s.wait("見本", |a| a.jobs.busy == 0);
+        s.shot(&d, &format!("n{i}"));
+    }
+    s.app().dialog = None;
+    let art = d.join("art.png");
+    let px: Vec<u8> = (0..900 * 900).flat_map(|i| [(i % 900 / 4) as u8, (i / 900 / 4) as u8, 200, 255]).collect();
+    gd_io::write_png(&art, 900, 900, &px).unwrap();
+    for (n, name) in ["動画の表紙", "漫画のコマ割り", "メニュー画面"].into_iter().enumerate() {
+        let t = gd_app::templates::TEMPLATES.iter().find(|t| t.name == name).unwrap();
+        let doc = t.build(&s.app().family());
+        s.open(name, doc);
+        s.run(Cmd::Fit);
+        s.shot(&d, &format!("t{n}-empty"));
+        let slot = s.doc().slots(1)[0];
+        s.tab().select(vec![slot]);
+        let how = s.app().how_to_place();
+        s.app().read_files(vec![art.clone()], how);
+        s.wait("読み込み", |a| !a.tabs[a.cur].doc.assets.is_empty());
+        s.shot(&d, &format!("t{n}-full"));
+    }
+}

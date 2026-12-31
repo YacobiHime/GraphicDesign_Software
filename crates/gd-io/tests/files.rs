@@ -358,12 +358,18 @@ fn exported_pictures_have_the_asked_size() {
     // 左半分が赤、右半分が透明
     let px: Vec<u8> = (0..40 * 20).flat_map(|i| if i % 40 < 20 { [255, 0, 0, 255] } else { [0, 255, 0, 0] }).collect();
     let png = dir.path().join("a.png");
-    write_picture(&png, 40, 20, px.clone(), Some((20, 10)), Format::Png).unwrap();
+    write_picture(&png, 40, 20, px.clone(), Some((20, 10)), Some(300.0), Format::Png).unwrap();
     let p = open_picture(&png).unwrap();
     assert_eq!((p.width, p.height), (20, 10));
     assert!(p.pixels.chunks_exact(4).all(|p| p[1] == 0), "透明な所の緑がにじまない");
+    // 半分に縮めたので、300dpiの絵は150dpi（1mあたり5906画素）になる
+    let bytes = std::fs::read(&png).unwrap();
+    assert_eq!(bytes[37..41], *b"pHYs");
+    assert_eq!(bytes[41..50], [0, 0, 23, 18, 0, 0, 23, 18, 1]);
     let jpg = dir.path().join("a.jpg");
-    write_picture(&jpg, 40, 20, px, None, Format::Jpeg).unwrap();
+    write_picture(&jpg, 40, 20, px, None, Some(350.0), Format::Jpeg).unwrap();
+    // JFIFの、細かさの単位（1＝インチ）と値
+    assert_eq!(std::fs::read(&jpg).unwrap()[13..18], [1, 1, 94, 1, 94]);
     let p = open_picture(&jpg).unwrap();
     assert!(p.pixels[39 * 4 + 1] > 240, "透明な所は白になる");
 }

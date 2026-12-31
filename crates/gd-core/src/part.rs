@@ -138,6 +138,9 @@ pub struct Part {
     pub slice: Option<Slice>,
     /// 素材にする時、文字を入れない（文字はゲーム側で重ねる）
     pub no_text: bool,
+    /// 絵を入れる枠。中の図形の形で、入れた絵を切り抜く
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub slot: bool,
     /// 連動する部品なら、その印
     #[serde(skip_serializing_if = "Option::is_none")]
     pub link: Option<Link>,

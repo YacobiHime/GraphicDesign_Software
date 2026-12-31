@@ -140,7 +140,14 @@ impl Renderer {
         if let Some(b) = self.local_box(doc, l) {
             return Some(l.xf.affine().transform_rect_bbox(b));
         }
-        let b = l.children().iter().filter_map(|c| self.bounds(doc, c)).reduce(|a, b| a.union(b))?;
+        // クリッピングした物は、下地の外には見えないので数えない
+        let mut base = false;
+        let seen = l.children().iter().filter(|c| {
+            let cut = c.clip && base;
+            base |= !c.clip;
+            !cut
+        });
+        let b = seen.filter_map(|c| self.bounds(doc, c)).reduce(|a, b| a.union(b))?;
         Some(window(l).map(|w| b.intersect(w)).filter(|r| r.area() > 0.0).unwrap_or(b))
     }
 

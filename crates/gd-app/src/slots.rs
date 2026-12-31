@@ -1,0 +1,193 @@
+//! 絵を入れる枠の操作。
+
+use eframe::egui::{self, Align2, Color32, Painter, Rect as SRect, Stroke as Pen, Ui, pos2, vec2};
+use gd_core::{kurbo::Point, *};
+
+use crate::{
+    App,
+    commands::Cmd,
+    jobs::How,
+    state::Tab,
+    theme::{bold, icon},
+    widgets::{note, section, wide},
+};
+
+/// 画面いっぱいとみなす割合。もう絵が入った背景の枠に、上から置く絵が入ってしまわないようにする
+const FULL: f64 = 0.95;
+
+impl Tab {
+    /// 選んでいる枠。中の絵や形を選んでいる時も、その枠。
+    pub fn slot_selected(&self) -> Option<Id> {
+        let [id] = self.sel[..] else { return None };
+        self.doc.ancestors(id).into_iter().chain([id]).rev().find(|&i| self.doc.layer(i).is_some_and(|l| l.slot().is_some()))
+    }
+    pub fn slot_is_full(&self, id: Id) -> bool {
+        self.doc.layer(id).is_some_and(|l| l.slot_picture().is_some())
+    }
+    /// 枠の形の四隅。作業台の座標。
+    fn slot_quad(&self, id: Id) -> Option<[Point; 4]> {
+        let (l, s) = self.doc.layer(id)?.slot()?;
+        let o = self.doc.place(id).and_then(|p| self.doc.screen(p.screen))?.origin();
+        Some([(0.0, 0.0), (s.w, 0.0), (s.w, s.h), (0.0, s.h)].map(|p| l.xf.affine() * Point::from(p) + o))
+    }
+    /// `d`に絵を落とした時に、入れる枠。
+    pub fn slot_at(&self, d: Point) -> Option<Id> {
+        let s = self.doc.screens.iter().rev().find(|s| s.rect().contains(d))?;
+        let inside = |id: Id| {
+            let Some(q) = self.slot_quad(id) else { return false };
+            let side = |i: usize| (q[(i + 1) % 4] - q[i]).cross(d - q[i]);
+            (0..4).all(|i| side(i) >= 0.0) || (0..4).all(|i| side(i) <= 0.0)
+        };
+        let full = |id: Id| self.slot_quad(id).is_some_and(|q| (q[1] - q[0]).hypot() >= s.width as f64 * FULL && (q[3] - q[0]).hypot() >= s.height as f64 * FULL);
+        self.doc.slots(s.id).into_iter().filter(|&i| !self.is_hidden(i) && inside(i)).find(|&i| !(self.slot_is_full(i) && full(i)))
+    }
+    /// 何枚も絵を入れる時の、入れる順番。`first`の後は、空いている枠を手前から。
+    fn slots_from(&self, first: Id) -> Vec<Id> {
+        let screen = self.doc.place(first).map_or(self.screen, |p| p.screen);
+        let mut rest = self.doc.slots(screen);
+        // 重なりの順で、`first`の次の枠から数える
+        if let Some(i) = rest.iter().position(|&i| i == first) {
+            rest.rotate_left(i);
+        }
+        rest.into_iter().filter(|&i| i == first || (!self.slot_is_full(i) && !self.is_hidden(i))).collect()
+    }
+}
+
+impl App {
+    /// 選んだ絵を置く先。枠を選んでいれば、その枠。
+    pub fn how_to_place(&self) -> How {
+        match self.tab().filter(|_| !self.home).and_then(|t| Some((t, t.slot_selected()?))) {
+            Some((t, id)) => How::Into { uid: t.uid, slots: t.slots_from(id) },
+            None => How::Place,
+        }
+    }
+    /// 絵のファイルを、`self.over`の場所に落とした時の置き先。
+    pub fn how_to_drop(&self) -> How {
+        let slot = self.over.and_then(|p| self.tab().filter(|_| !self.home).and_then(|t| Some((t, t.slot_at(t.view.to_doc(p))?))));
+        match slot {
+            Some((t, id)) => How::Into { uid: t.uid, slots: t.slots_from(id) },
+            None => How::Place,
+        }
+    }
+
+    /// 枠に絵を入れる。
+    pub fn put_in_slot(&mut self, slot: Id, asset: Asset) {
+        let t = &mut self.tabs[self.cur];
+        let again = t.slot_is_full(slot);
+        t.edit(if again { "枠の絵を入れ替え" } else { "枠に絵を入れる" }, None, |d| {
+            let a = d.new_id();
+            d.assets.insert(a, std::sync::Arc::new(asset));
+            d.fill_slot(slot, a);
+        });
+        if t.inside.is_some_and(|i| i != slot && !t.doc.ancestors(slot).contains(&i)) {
+            t.inside = None;
+        }
+        t.select(vec![slot]);
+        self.say_with("枠に絵を入れました。大きさや場所も直せます".into(), "中の絵を動かす", Cmd::SlotInside);
+    }
+
+    pub fn run_slot(&mut self, c: Cmd) {
+        let t = &mut self.tabs[self.cur];
+        match c {
+            Cmd::Slot => {
+                let Some(id) = t.slot_selected().or(t.one().map(|l| l.id)) else { return };
+                let on = t.doc.layer(id).is_some_and(|l| l.slot().is_none());
+                let mut made = None;
+                t.edit(if on { "絵を入れる枠にする" } else { "絵を入れる枠をやめる" }, None, |d| {
+                    made = d.make_slot(id);
+                    if let Some(l) = made.and_then(|i| d.layer_mut(i)).filter(|l| on && l.name.is_empty()) {
+                        l.name = "絵の枠".into();
+                    }
+                });
+                t.select(made.into_iter().collect());
+                self.say(
+                    if on {
+                        "絵を入れる枠にしました。ここへ絵をドラッグすると、形に合わせて入ります"
+                    } else {
+                        "ただの部品に戻しました"
+                    }
+                    .into(),
+                );
+            }
+            Cmd::SlotFit(cover) => {
+                let Some(id) = t.slot_selected() else { return };
+                t.edit(if cover { "枠いっぱいに広げる" } else { "絵の全体を枠に収める" }, None, |d| {
+                    d.fit_slot(id, cover);
+                });
+            }
+            Cmd::SlotInside => {
+                let Some(id) = t.slot_selected() else { return };
+                let Some(p) = t.doc.layer(id).and_then(Layer::slot_picture).map(|l| l.id) else { return };
+                t.enter(id);
+                t.select(vec![p]);
+                self.set_tool(crate::state::Tool::Select);
+                self.say("枠の中の絵だけを動かせます。角の四角で大きさも変えられます。Escで終わります".into());
+            }
+            _ => {}
+        }
+    }
+
+    pub fn slot_props(&mut self, ui: &mut Ui, id: Id, run: &mut Option<Cmd>) {
+        let full = self.tabs[self.cur].slot_is_full(id);
+        let stop = section(ui, "絵の枠", Some("枠をやめる"), |ui| {
+            if wide(ui, if full { "絵を入れ替える…" } else { "絵を入れる…" }).clicked() {
+                *run = Some(Cmd::Place);
+            }
+            if full {
+                for (c, name) in [(Cmd::SlotInside, "中の絵を動かす"), (Cmd::SlotFit(true), "枠いっぱいに広げる"), (Cmd::SlotFit(false), "絵の全体を枠に収める")]
+                {
+                    if wide(ui, name).clicked() {
+                        *run = Some(c);
+                    }
+                }
+            }
+            note(ui, "PSDやPNGの絵を、枠の上へドラッグしても入ります。はみ出した所は、枠の形で切り抜きます。");
+        });
+        if stop {
+            *run = Some(Cmd::Slot);
+        }
+    }
+}
+
+/// 空の枠に、案内を重ねる。書き出す絵には入らない。
+pub fn hints(t: &Tab, q: &Painter) {
+    let v = t.view;
+    for s in &t.doc.screens {
+        for id in t.doc.slots(s.id) {
+            if t.slot_is_full(id) || t.is_hidden(id) {
+                continue;
+            }
+            let Some(c) = t.slot_quad(id) else { continue };
+            let big = (c[1] - c[0]).hypot() >= s.width as f64 * 0.9 && (c[3] - c[0]).hypot() >= s.height as f64 * 0.5;
+            let c = c.map(|p| v.to_screen(p));
+            let mut mid = pos2(c.iter().map(|p| p.x).sum::<f32>() / 4.0, c.iter().map(|p| p.y).sum::<f32>() / 4.0);
+            let (w, h) = ((c[1] - c[0]).length(), (c[3] - c[0]).length());
+            // 背景の枠は、真ん中にほかの物が重なっていることが多いので、案内を上の端に寄せる
+            if big {
+                mid = c[0] + (c[1] - c[0]) * 0.5 + (c[3] - c[0]).normalized() * 24.0;
+            }
+            let name = t.doc.layer(id).map(|l| l.name.clone()).filter(|n| big && !n.is_empty() && n != "絵の枠");
+            let words = q.layout_no_wrap(name.map_or("絵をここへドラッグ".into(), |n| format!("{n}をここへドラッグ")), bold(12.5), Color32::WHITE);
+            let size = vec2(words.size().x + 46.0, 28.0);
+            if w > size.x + 12.0 && h > size.y + 12.0 {
+                let r = SRect::from_center_size(mid, size);
+                q.rect_filled(r, 15.0, Color32::from_black_alpha(150));
+                icon(q, "image", pos2(r.left() + 20.0, r.center().y), 16.0, Color32::WHITE);
+                q.galley(pos2(r.left() + 33.0, r.center().y - words.size().y / 2.0), words, Color32::WHITE);
+            } else if w > 30.0 && h > 30.0 {
+                q.circle_filled(mid, 13.0, Color32::from_black_alpha(130));
+                icon(q, "image", mid, 15.0, Color32::WHITE);
+            }
+        }
+    }
+}
+
+/// 絵のファイルを重ねている間、入る枠を目立たせる。枠の上でなければfalse。
+pub fn target(t: &Tab, q: &Painter, at: egui::Pos2) -> bool {
+    let Some(c) = t.slot_at(t.view.to_doc(at)).and_then(|i| t.slot_quad(i)) else { return false };
+    let c = c.map(|p| t.view.to_screen(p));
+    q.add(egui::Shape::convex_polygon(c.to_vec(), Color32::from_white_alpha(60), Pen::new(4.0, crate::theme::PRIMARY)));
+    let mid = pos2(c.iter().map(|p| p.x).sum::<f32>() / 4.0, c.iter().map(|p| p.y).sum::<f32>() / 4.0);
+    q.text(mid, Align2::CENTER_CENTER, "ここで離すと、この枠に入ります", bold(16.0), Color32::WHITE);
+    true
+}

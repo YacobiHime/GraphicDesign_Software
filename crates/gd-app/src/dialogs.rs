@@ -10,12 +10,15 @@ use crate::{
     App, Ask, Preview,
     commands::{self, COMMANDS, Cmd},
     jobs::{How, Output, file_name},
+    start::NewDoc,
     theme::{bold, checker, font, icon, pal},
     widgets::*,
 };
 
 pub enum Dialog {
     New(NewDoc),
+    /// ひな形として保存する時の名前
+    Template(String),
     Export(ExportState),
     Find {
         query: String,
@@ -31,53 +34,6 @@ pub enum Dialog {
     /// 保存していない作品を閉じる
     CloseTab(u64),
     Quit,
-}
-
-pub struct Preset {
-    cat: &'static str,
-    name: &'static str,
-    w: u32,
-    h: u32,
-    note: &'static str,
-    clear: bool,
-}
-const fn p(cat: &'static str, name: &'static str, w: u32, h: u32, note: &'static str, clear: bool) -> Preset {
-    Preset { cat, name, w, h, note, clear }
-}
-const CATS: [&str; 3] = ["ゲームUI", "イラスト", "アイコン"];
-#[rustfmt::skip]
-pub const PRESETS: &[Preset] = &[
-    p("ゲームUI", "ゲーム画面（フルHD）", 1920, 1080, "PC・家庭用ゲーム機向け", false),
-    p("ゲームUI", "ゲーム画面（HD）", 1280, 720, "軽めのPCゲーム向け", false),
-    p("ゲームUI", "スマホ縦画面", 1080, 1920, "縦持ちのゲーム向け", false),
-    p("ゲームUI", "UI素材シート", 1024, 1024, "ボタンや枠だけを作る", true),
-    p("イラスト", "SNS投稿 横長", 1600, 900, "16:9", false),
-    p("イラスト", "正方形", 2048, 2048, "SNSの投稿やジャケット", false),
-    p("イラスト", "サムネイル", 1280, 720, "動画の表紙", false),
-    p("アイコン", "アプリアイコン", 1024, 1024, "小さくしても見える形に", true),
-    p("アイコン", "アイテムアイコン", 256, 256, "背景は透明", true),
-];
-
-pub struct NewDoc {
-    i: usize,
-    name: String,
-    w: u32,
-    h: u32,
-    clear: bool,
-}
-impl Default for NewDoc {
-    fn default() -> Self {
-        NewDoc::of(0)
-    }
-}
-impl NewDoc {
-    pub fn of(i: usize) -> Self {
-        let q = &PRESETS[i];
-        NewDoc { i, name: String::new(), w: q.w, h: q.h, clear: q.clear }
-    }
-    pub fn category(cat: &str) -> Self {
-        NewDoc::of(PRESETS.iter().position(|p| p.cat == cat).unwrap_or(0))
-    }
 }
 
 #[derive(Default)]
@@ -121,7 +77,7 @@ pub struct Inspect {
 }
 
 /// 大きな押しボタン。
-fn card(ui: &mut Ui, size: egui::Vec2, on: bool, name: &str, draw: impl FnOnce(&mut Ui, Rect)) -> egui::Response {
+pub fn card(ui: &mut Ui, size: egui::Vec2, on: bool, name: &str, draw: impl FnOnce(&mut Ui, Rect)) -> egui::Response {
     let q = pal(ui);
     let (r, res) = ui.allocate_exact_size(size, Sense::click());
     ui.painter().rect(r, 7.0, if on { q.accbg } else { q.field }, Pen::new(1.0, if on || res.hovered() { q.acc } else { q.soft }), StrokeKind::Inside);
@@ -129,7 +85,7 @@ fn card(ui: &mut Ui, size: egui::Vec2, on: bool, name: &str, draw: impl FnOnce(&
     draw(ui, r);
     res
 }
-fn text_in(ui: &Ui, r: Rect, s: &str, f: egui::FontId, c: Color32) -> f32 {
+pub fn text_in(ui: &Ui, r: Rect, s: &str, f: egui::FontId, c: Color32) -> f32 {
     let mut job = egui::text::LayoutJob::simple(s.into(), f.clone(), c, r.width());
     job.sections.iter_mut().for_each(|x| x.format.line_height = Some((f.size * 1.42).round()));
     let g = ui.painter().layout_job(job);
@@ -208,8 +164,8 @@ impl App {
                 if res.clicked() {
                     match n {
                         0 => self.ask = Some(Ask::Open),
-                        1 => self.dialog = Some(Dialog::New(NewDoc::category("ゲームUI"))),
-                        2 => self.dialog = Some(Dialog::New(NewDoc::category("アイコン"))),
+                        1 => self.open_new("ゲーム"),
+                        2 => self.open_new("アイコン"),
                         _ => *run = Some(Cmd::Practice),
                     }
                 }
@@ -281,7 +237,7 @@ impl App {
         }
     }
 
-    fn preview_texture(&mut self, ui: &Ui, p: &std::path::Path) -> Option<(egui::TextureId, egui::Vec2)> {
+    pub fn preview_texture(&mut self, ui: &Ui, p: &std::path::Path) -> Option<(egui::TextureId, egui::Vec2)> {
         let key = format!("recent {}", p.display());
         let Some(Preview::Ready(Some(pic))) = self.previews.get(p) else {
             self.thumbs.named.remove(&key);
@@ -299,6 +255,7 @@ impl App {
         let mut keep = true;
         match &mut d {
             Dialog::New(n) => keep = self.new_dialog(ctx, n),
+            Dialog::Template(name) => keep = self.template_dialog(ctx, name),
             Dialog::Export(e) => keep = self.export_dialog(ctx, e),
             Dialog::Find { query, at } => keep = self.find_dialog(ctx, query, at),
             Dialog::Keys(k) => keep = self.keys_dialog(ctx, k),
@@ -353,81 +310,6 @@ impl App {
         if keep && self.dialog.is_none() {
             self.dialog = Some(d);
         }
-    }
-
-    fn new_dialog(&mut self, ctx: &egui::Context, n: &mut NewDoc) -> bool {
-        let mut make = false;
-        let close = dialog(ctx, "何を作りますか", vec2(840.0, 560.0), |ui| {
-            egui::Frame::new().inner_margin(16).show(ui, |ui| {
-                let cat = CATS.iter().position(|c| *c == PRESETS[n.i].cat).unwrap_or(0);
-                if let Some(c) = seg(ui, &CATS.map(|c| (c, "")), cat, None) {
-                    *n = NewDoc { name: std::mem::take(&mut n.name), ..NewDoc::category(CATS[c]) };
-                }
-                ui.add_space(8.0);
-                ui.horizontal_top(|ui| {
-                    ui.vertical(|ui| {
-                        ui.set_width(520.0);
-                        let list: Vec<usize> = (0..PRESETS.len()).filter(|&i| PRESETS[i].cat == PRESETS[n.i].cat).collect();
-                        for row in list.chunks(2) {
-                            ui.horizontal(|ui| {
-                                for &i in row {
-                                    let q = &PRESETS[i];
-                                    let on = i == n.i;
-                                    let res = card(ui, vec2(254.0, 116.0), on, q.name, |ui, r| {
-                                        let c = pal(ui);
-                                        let ink = if on { c.accink } else { c.ink };
-                                        let k = 62.0 / q.w.max(q.h) as f32;
-                                        let pic = Rect::from_center_size(pos2(r.left() + 46.0, r.center().y), vec2(q.w as f32 * k, q.h as f32 * k));
-                                        ui.painter().rect_filled(pic, 0.0, Color32::WHITE);
-                                        if q.clear {
-                                            checker(ui.painter(), pic, 6.0);
-                                        }
-                                        let t = Rect::from_min_max(pos2(r.left() + 88.0, r.top() + 22.0), r.max - vec2(8.0, 6.0));
-                                        let h = text_in(ui, t, q.name, bold(13.0), ink);
-                                        let h2 = text_in(ui, t.with_min_y(t.top() + h + 4.0), &format!("{} × {}", q.w, q.h), font(12.0), ink);
-                                        text_in(ui, t.with_min_y(t.top() + h + h2 + 6.0), q.note, font(12.0), if on { ink } else { c.sub });
-                                    });
-                                    if res.clicked() {
-                                        *n = NewDoc { name: std::mem::take(&mut n.name), ..NewDoc::of(i) };
-                                    }
-                                    make |= twice(&res);
-                                }
-                            });
-                        }
-                    });
-                    ui.add_space(10.0);
-                    ui.vertical(|ui| {
-                        ui.set_width(236.0);
-                        ui.label("作品の名前");
-                        ui.add(egui::TextEdit::singleline(&mut n.name).align(Align2::LEFT_CENTER).hint_text("新しい作品").desired_width(f32::INFINITY));
-                        ui.add_space(6.0);
-                        ui.label("大きさ（px）");
-                        ui.horizontal(|ui| {
-                            if let Some(v) = number(ui, "幅", n.w as f64, 1.0..=16384.0) {
-                                n.w = v as u32;
-                            }
-                        });
-                        ui.horizontal(|ui| {
-                            if let Some(v) = number(ui, "高さ", n.h as f64, 1.0..=16384.0) {
-                                n.h = v as u32;
-                            }
-                        });
-                        ui.add_space(6.0);
-                        ui.checkbox(&mut n.clear, "背景を透明にする");
-                        ui.add_space(16.0);
-                        make |= primary(ui, "この大きさで作る").clicked();
-                        ui.add_space(8.0);
-                        note(ui, "絵の大きさに合わせたい時は、「開く」から絵を選んでください。大きさは後からでも変えられます。");
-                    });
-                });
-            });
-        });
-        if make {
-            let name = if n.name.trim().is_empty() { "新しい作品" } else { n.name.trim() };
-            self.open_doc(name, Document::new("画面 1", n.w, n.h, (!n.clear).then_some(Color::WHITE)));
-            self.say("作成しました。「文字」か「図形」を選ぶか、絵をここへドラッグしてください".into());
-        }
-        !(make || close)
     }
 
     /// 書き出す1枚ごとの、名前と大きさ。

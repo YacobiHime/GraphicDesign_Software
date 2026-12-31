@@ -97,20 +97,39 @@ pub enum Format {
     Jpeg,
 }
 
-/// 1枚の絵として書き出す。`size`があれば、その大きさに縮める・広げる。
-pub fn write_picture(path: &Path, w: u32, h: u32, px: Vec<u8>, size: Option<(u32, u32)>, format: Format) -> Result<()> {
+/// PNGに、印刷した時の細かさを書き足す。
+fn with_dpi(mut png: Vec<u8>, dpi: f64) -> Vec<u8> {
+    let per_meter = ((dpi / 0.0254).round() as u32).to_be_bytes();
+    let mut body = b"pHYs".to_vec();
+    body.extend(per_meter.iter().chain(&per_meter).chain(&[1]));
+    let mut chunk = 9u32.to_be_bytes().to_vec();
+    chunk.extend(&body);
+    chunk.extend(crc32fast::hash(&body).to_be_bytes());
+    // 決まり通り、先頭の8バイトと大きさの部分（25バイト）のすぐ後に入れる
+    png.splice(33..33, chunk);
+    png
+}
+
+/// 1枚の絵として書き出す。`size`があれば、その大きさに縮める・広げる。`dpi`は、縮める前の細かさ。
+pub fn write_picture(path: &Path, w: u32, h: u32, px: Vec<u8>, size: Option<(u32, u32)>, dpi: Option<f64>, format: Format) -> Result<()> {
+    let dpi = dpi.map(|d| d * size.map_or(1.0, |s| s.0 as f64 / w as f64)).filter(|d| (1.0..=65000.0).contains(d));
     let (w, h, px) = match size {
         Some((nw, nh)) if (nw, nh) != (w, h) => (nw, nh, resize(w, h, &px, nw, nh)),
         _ => (w, h, px),
     };
     match format {
-        Format::Png => write_png(path, w, h, &px),
+        Format::Png => {
+            let b = png(w, h, &px, false)?;
+            write_whole(path, &if let Some(d) = dpi { with_dpi(b, d) } else { b })
+        }
         Format::Jpeg => {
             let rgb: Vec<u8> = px.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]].map(|c| ((c as u32 * p[3] as u32 + 255 * (255 - p[3] as u32) + 127) / 255) as u8)).collect();
             let mut out = vec![];
-            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 93)
-                .write_image(&rgb, w, h, ExtendedColorType::Rgb8)
-                .map_err(|e| Error(format!("JPEGにできませんでした。{e}")))?;
+            let mut to = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 93);
+            if let Some(d) = dpi {
+                to.set_pixel_density(image::codecs::jpeg::PixelDensity::dpi(d.round() as u16));
+            }
+            to.write_image(&rgb, w, h, ExtendedColorType::Rgb8).map_err(|e| Error(format!("JPEGにできませんでした。{e}")))?;
             write_whole(path, &out)
         }
     }

@@ -211,6 +211,7 @@ impl App {
             t.tiles.end();
         }
         self.dim_outside(ui, &q);
+        crate::slots::hints(&self.tabs[self.cur], &q);
         self.overlay(ui, &q);
         self.typing_overlay(ui, &q, focused);
         self.context_menu(&res);
@@ -770,7 +771,7 @@ impl App {
                 let i = *id.get_or_insert_with(|| {
                     let i = t.doc.new_id();
                     let name = format!("画面 {}", t.doc.screens.len() + 1);
-                    t.doc.screens.push(Screen { id: i, name, pos: [0, 0], width: 1, height: 1, background: Some(Color::WHITE), layers: vec![] });
+                    t.doc.screens.push(Screen { id: i, name, pos: [0, 0], width: 1, height: 1, background: Some(Color::WHITE), print: None, layers: vec![] });
                     i
                 });
                 if let Some(s) = t.doc.screen_mut(i) {
@@ -979,6 +980,11 @@ impl App {
         let t = &mut self.tabs[self.cur];
         let Some(leaf) = t.hit(d) else { return };
         let mut id = t.unit(leaf);
+        if t.doc.layer(id).is_some_and(|l| l.slot().is_some()) && !t.slot_is_full(id) {
+            t.select(vec![id]);
+            self.drag = None;
+            return self.ask = Some(crate::Ask::Place);
+        }
         if t.doc.is_part(id) {
             t.enter(id);
             id = t.unit(leaf);
@@ -1027,7 +1033,7 @@ impl App {
 
     /// 新しい文字の書体と太さ。
     pub fn new_font(&self) -> (String, u16) {
-        let family = self.set.font.clone().filter(|f| self.fonts.family(f).is_some()).unwrap_or_else(|| self.fonts.default_family().to_owned());
+        let family = self.family();
         let weight = self.fonts.family(&family).and_then(|f| f.weights.iter().copied().min_by_key(|w| w.abs_diff(700))).unwrap_or(400);
         (family, weight)
     }
@@ -1197,6 +1203,11 @@ impl App {
             if on {
                 line(&c, Pen::new(1.5, p.acc));
             }
+            // 塗り足しがある時は、紙を切る位置を見せる
+            if let Some(r) = s.trim() {
+                let c = [Point::new(r.x0, r.y0), Point::new(r.x1, r.y0), Point::new(r.x1, r.y1), Point::new(r.x0, r.y1)];
+                line(&c, Pen::new(1.0, Color32::from_rgb(235, 80, 80)));
+            }
             let g = q.layout_no_wrap(format!("{}　{}×{}", s.name, s.width, s.height), if on { bold(13.0) } else { font(13.0) }, if on { p.acc } else { p.ink });
             let at = v.to_screen(if v.flip { c[1] } else { c[0] });
             let turn = eframe::emath::Rot2::from_angle((v.rot as f32).to_radians());
@@ -1289,6 +1300,27 @@ impl App {
                     Some(Clip),
                     Some(Lock),
                     None,
+                    Some(ExportSelected),
+                    None,
+                    Some(Delete),
+                ]
+            } else if one.as_ref().is_some_and(|l| l.slot().is_some()) {
+                &[
+                    Some(Place),
+                    Some(SlotInside),
+                    Some(SlotFit(true)),
+                    Some(SlotFit(false)),
+                    Some(Slot),
+                    None,
+                    Some(Duplicate),
+                    Some(Copy),
+                    Some(Paste),
+                    None,
+                    Some(Forward),
+                    Some(Backward),
+                    None,
+                    Some(Lock),
+                    Some(MarkExport),
                     Some(ExportSelected),
                     None,
                     Some(Delete),
@@ -1462,6 +1494,7 @@ impl App {
                             b(ui, Cmd::AddStroke, "shape", "縁取りを追加", true);
                             b(ui, Cmd::Gradient, "fill", if matches!(s.fill, Fill::Gradient { .. }) { "1色に戻す" } else { "グラデーション" }, false);
                             b(ui, Cmd::MakeButton, "part", "文字を入れてボタンにする", false);
+                            b(ui, Cmd::Slot, "image", "絵の枠にする", false);
                         }
                         Some(Content::Image { .. }) => {
                             if self.enabled(Cmd::Sai) {
@@ -1473,6 +1506,14 @@ impl App {
                                 b(ui, Cmd::Tool(Tool::Text), "text", "文字を置く", false);
                             } else {
                                 b(ui, Cmd::MakeButton, "part", "ボタンにする", false);
+                            }
+                        }
+                        Some(Content::Folder(Folder { part: Some(p), .. })) if p.slot => {
+                            let full = self.enabled(Cmd::SlotInside);
+                            b(ui, Cmd::Place, "image", if full { "絵を入れ替える…" } else { "絵を入れる…" }, !full);
+                            if full {
+                                b(ui, Cmd::SlotInside, "edit", "中の絵を動かす", true);
+                                b(ui, Cmd::SlotFit(true), "fit", "枠いっぱいに", false);
                             }
                         }
                         Some(Content::Folder(Folder { part: Some(p), .. })) => {

@@ -17,7 +17,7 @@ use crate::{Error, Picture, Result, file_error, picture, psd};
 /// 仮の拡張子。名前が決まったら変える
 pub const EXTENSION: &str = "gda";
 /// 2から、描いた絵とマスクが入る
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 #[derive(Serialize, Deserialize)]
 struct Header {
