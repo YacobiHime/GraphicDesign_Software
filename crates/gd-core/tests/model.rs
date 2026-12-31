@@ -429,3 +429,45 @@ fn a_folder_in_a_slot_counts_as_its_picture() {
     let l = d.layer(pic).unwrap();
     assert!(matches!(l.content, Content::Image { .. }) && l.blend == BlendMode::Normal && l.clip);
 }
+
+/// 枠の形と「枠の線」は、片方を変えると、もう片方も合う。
+#[test]
+fn the_line_of_a_frame_follows_its_shape() {
+    let mut d = Document::new("a", 400, 300, None);
+    let mut shape = Layer::new(d.new_id(), Content::Shape(Shape { w: 80.0, h: 80.0, fill: Fill::Solid(Color::WHITE), ..Default::default() }));
+    shape.effects.strokes.push(Stroke { color: Color::BLACK, width: 4.0, corner: Corner::Sharp });
+    let id = shape.id;
+    d.screens[0].layers.push(shape);
+    let slot = d.make_slot(id).unwrap();
+    let edge = d.layer(slot).unwrap().children().last().unwrap().id;
+    let look = |d: &Document, i: Id| {
+        let l = d.layer(i).unwrap();
+        let Content::Shape(s) = &l.content else { panic!() };
+        (l.xf.x, s.w, s.fill.clone(), l.effects.strokes.len())
+    };
+    let size = |d: &mut Document, i: Id, x: f64, w: f64| {
+        let l = d.layer_mut(i).unwrap();
+        l.xf.x = x;
+        if let Content::Shape(s) = &mut l.content {
+            s.w = w;
+        }
+    };
+    let white = Fill::Solid(Color::WHITE);
+    for (changed, x, w) in [(id, 30.0, 120.0), (edge, 10.0, 60.0)] {
+        let before = d.clone();
+        size(&mut d, changed, x, w);
+        d.follow_edges(&before);
+        assert_eq!((look(&d, id), look(&d, edge)), ((x, w, white.clone(), 0), (x, w, Fill::None, 1)));
+    }
+    // 部品ごと動かした時は、二重に動かさない
+    let before = d.clone();
+    d.layer_mut(slot).unwrap().translate(kurbo::Vec2::new(5.0, 0.0));
+    d.follow_edges(&before);
+    assert_eq!((look(&d, id).0, look(&d, edge).0), (15.0, 15.0));
+    // 別々の形にしてあれば、合わせない
+    size(&mut d, edge, 0.0, 200.0);
+    let before = d.clone();
+    size(&mut d, id, 50.0, 90.0);
+    d.follow_edges(&before);
+    assert_eq!((look(&d, edge).0, look(&d, edge).1), (0.0, 200.0));
+}

@@ -80,6 +80,8 @@ pub struct Toast {
     pub text: String,
     pub until: f64,
     pub action: Option<(String, Cmd)>,
+    /// ボタンの相手の作品とレイヤー。押すまでに別の物を選んでいたら、選び直す
+    pub on: Option<(u64, Id)>,
     /// 「レイヤーを分けて置く」の相手
     pub split: Option<Id>,
     pub folder: Option<PathBuf>,
@@ -125,7 +127,7 @@ pub struct App {
     /// 離した時に反映する、絵を透明にするやり方
     pub cut_wait: Option<cutout::Waiting>,
     /// クリックした所を透明にしている絵
-    pub spot: Option<gd_core::Id>,
+    pub spot: Option<(u64, gd_core::Id)>,
     /// 最後に調べた絵と、背景が1色か
     plain: Option<(usize, bool)>,
     /// 見本帳から最後に消した物
@@ -301,11 +303,16 @@ impl App {
     pub fn say(&mut self, text: String) {
         // 読み終わる前に消えないよう、長い文は長く出す
         let until = self.time + 4.0 + text.chars().count() as f64 * 0.07;
-        self.toast = Some(Toast { text, until, action: None, split: None, folder: None, inside: None });
+        self.toast = Some(Toast { text, until, action: None, on: None, split: None, folder: None, inside: None });
     }
     pub fn say_with(&mut self, text: String, name: &str, c: Cmd) {
         self.say(text);
-        self.toast.iter_mut().for_each(|t| t.action = Some((name.into(), c)));
+        let on = self.selected_now().filter(|_| matches!(c, Cmd::ClearBack | Cmd::CutSpot | Cmd::SlotInside | Cmd::Lock | Cmd::Visible | Cmd::Unlink | Cmd::EnterPart));
+        self.toast.iter_mut().for_each(|t| (t.action, t.on) = (Some((name.into(), c)), on));
+    }
+    /// 今の作品と、1つだけ選んでいるレイヤー。
+    fn selected_now(&self) -> Option<(u64, Id)> {
+        self.tab().and_then(|t| Some((t.uid, t.one()?.id)))
     }
 
     pub fn open_practice(&mut self) {

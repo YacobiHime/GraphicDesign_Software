@@ -21,6 +21,7 @@ const BIG: usize = 4_000_000;
 
 /// 離した時に反映する、透明にするやり方。
 pub struct Waiting {
+    uid: u64,
     id: Id,
     label: String,
     how: Cut,
@@ -48,7 +49,7 @@ impl App {
     pub fn cut_now(&self) -> Option<Cut> {
         let id = self.cut_target()?;
         match &self.cut_wait {
-            Some(w) if w.id == id => Some(w.how.clone()),
+            Some(w) if w.id == id && self.tab().is_some_and(|t| t.uid == w.uid) => Some(w.how.clone()),
             _ => Some(self.cut_asset()?.cut.as_ref()?.how.clone()),
         }
     }
@@ -87,7 +88,7 @@ impl App {
     fn adjust_cut(&mut self, label: &str, key: &str, how: Cut) {
         let (Some(id), Some(a)) = (self.cut_target(), self.cut_asset()) else { return };
         if a.width as usize * a.height as usize > BIG {
-            self.cut_wait = Some(Waiting { id, label: label.into(), how });
+            self.cut_wait = Some(Waiting { uid: self.tabs[self.cur].uid, id, label: label.into(), how });
         } else {
             self.set_cut(label, Some(key), Some(how));
         }
@@ -95,6 +96,7 @@ impl App {
     /// 待たせていた分を反映する。
     pub fn settle_cut(&mut self) {
         if let Some(w) = self.cut_wait.take()
+            && self.tab().is_some_and(|t| t.uid == w.uid)
             && self.cut_target() == Some(w.id)
         {
             self.set_cut(&w.label, None, Some(w.how));
@@ -146,7 +148,7 @@ impl App {
                     return self.spot = None;
                 }
                 self.set_tool(Tool::Select);
-                (self.spot, self.toast) = (self.cut_target(), None);
+                (self.spot, self.toast) = (self.cut_target().map(|i| (self.tabs[self.cur].uid, i)), None);
             }
             _ => {}
         }
@@ -154,7 +156,15 @@ impl App {
 
     /// クリックした所を透明にしている途中の絵。
     pub fn spotting(&self) -> Option<Id> {
-        self.spot.filter(|&i| self.tool == Tool::Select && self.cut_target() == Some(i))
+        let (uid, id) = self.spot?;
+        (self.tool == Tool::Select && self.tab()?.uid == uid && self.cut_target() == Some(id) && self.can_spot()).then_some(id)
+    }
+    /// クリックした所を消せる絵か。
+    pub fn can_spot(&self) -> bool {
+        // 角を保って伸ばした絵は、押した所と画素の場所が合わない
+        let flat = self.cut_target().and_then(|i| self.tab()?.doc.layer(i)).is_some_and(|l| matches!(l.content, Content::Image { nine: None, .. }));
+        // 線だけを残した絵には、もう背景がない。やり方を替えると、紙が戻ってしまう
+        flat && self.cut_asset().is_some_and(|a| !matches!(a.cut.as_ref().map(|c| &c.how), Some(Cut::Line { .. })))
     }
     /// クリックした所から続く、近い色の所を透明にする。
     pub fn cut_spot(&mut self, id: Id, d: Point) {
@@ -164,10 +174,11 @@ impl App {
         if !(p.x >= 0.0 && p.y >= 0.0 && p.x < a.width as f64 && p.y < a.height as f64) {
             return self.say("透明にしたい所を、絵の上でクリックしてください".into());
         }
-        let at = [p.x as u32, p.y as u32];
-        if a.pixels[(at[1] as usize * a.width as usize + at[0] as usize) * 4 + 3] == 0 {
+        let (x, y) = (p.x as u32, p.y as u32);
+        if a.pixels[(y as usize * a.width as usize + x as usize) * 4 + 3] == 0 {
             return self.say("そこは、もう透明です".into());
         }
+        let at = a.spot(x, y);
         let how = match a.cut.as_ref().map(|c| c.how.clone()) {
             Some(Cut::Back { color, limit, all, mut spots }) => {
                 spots.push(at);

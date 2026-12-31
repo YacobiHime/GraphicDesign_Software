@@ -292,7 +292,7 @@ impl Tab {
         if self.typing.is_none() {
             self.history.record(&self.doc, label, key);
         }
-        let before = self.doc.has_links().then(|| self.doc.clone());
+        let before = (self.doc.has_links() || self.doc.has_slots()).then(|| self.doc.clone());
         f(&mut self.doc);
         before.into_iter().for_each(|b| self.sync(&b));
         self.tidy();
@@ -300,6 +300,7 @@ impl Tab {
     /// `before`から変えた所を、連動する写しへ移す。`edit`を通さずに変えた時に呼ぶ。
     pub fn sync(&mut self, before: &Document) {
         let inside: Vec<Id> = self.inside.into_iter().chain(self.inside.into_iter().flat_map(|i| self.doc.ancestors(i))).collect();
+        self.doc.follow_edges(before);
         self.doc.sync(before, &inside);
     }
     /// `id`と連動している、ほかの部品。

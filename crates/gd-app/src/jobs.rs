@@ -392,7 +392,8 @@ impl App {
     fn arrived(&mut self, files: Vec<(PathBuf, Done<Opened>)>, how: How) {
         self.finish_typing();
         let mut errors = vec![];
-        let (mut psd, mut new, mut plain) = (None, false, false);
+        let (mut psd, mut new, mut placed) = (None, false, false);
+        let first = if let How::Into { slots, .. } = &how { slots.first().copied() } else { None };
         let mut slots = match &how {
             How::Into { uid, slots } if self.tab().is_some_and(|t| t.uid == *uid) && !self.home => slots.clone(),
             _ => vec![],
@@ -442,27 +443,35 @@ impl App {
                         // 開いて見ただけなら、閉じる時に保存を聞かない
                         self.tabs[i].history = History::new();
                         self.tabs[i].sel.clear();
-                    } else if let Some(slot) = slots.find(|&i| self.tabs[self.cur].doc.layer(i).is_some_and(|l| l.slot().is_some())) {
+                    } else if let Some(slot) = slots.find(|&i| {
+                        // 連動する枠には、もう同じ絵が入っている。続きの絵で入れ替えない
+                        let t = &self.tabs[self.cur];
+                        t.doc.layer(i).is_some_and(|l| l.slot().is_some()) && (Some(i) == first || !t.slot_is_full(i))
+                    }) {
                         let source = Some(Source { path: path.clone(), layer: None });
                         self.put_in_slot(slot, Asset { name: file_name(&path), width: p.width, height: p.height, cut: None, origin: [0, 0], source, pixels: p.pixels });
                         continue;
                     } else {
                         self.put_picture(&file_name(&path), Some(path.clone()), p, false);
                     }
-                    plain |= !new && self.has_plain_back();
+                    placed |= !new;
                     if gd_io::is_picture(&path) && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("psd") || e.eq_ignore_ascii_case("psb")) {
                         psd = Some(self.tabs[self.cur].doc.next_id - 1);
                     }
                 }
             }
         }
+        // 案内のボタンは、最後に置いて選ばれている絵に効く
+        let plain = placed && self.has_plain_back();
         if let Some(id) = psd {
             self.say("絵を置きました。描き直してsai2で上書き保存すると、ここにも反映されます".into());
             if let Some(t) = &mut self.toast {
                 t.split = Some(id);
             }
+            let on = self.selected_now();
             if plain && let Some(t) = &mut self.toast {
                 t.action = Some(("背景を透明にする".into(), crate::Cmd::ClearBack));
+                t.on = on;
             }
         } else if plain {
             self.say_with("絵を置きました。1色の背景は、透明にできます".into(), "背景を透明にする", crate::Cmd::ClearBack);
@@ -484,6 +493,7 @@ impl App {
     }
     pub fn show_tab(&mut self, i: usize) {
         self.finish_typing();
+        self.settle_cut();
         (self.cur, self.home, self.drag, self.hover) = (i, false, None, None);
     }
 
@@ -586,6 +596,7 @@ impl App {
                         sum.updated += r.updated;
                         sum.added.extend(r.added);
                         sum.removed.extend(r.removed);
+                        sum.kept += r.kept;
                     }
                     Err(e) => text = Some(e.0.clone()),
                 }
@@ -600,6 +611,9 @@ impl App {
                 }
                 if !sum.removed.is_empty() {
                     s += &format!("　なくなったレイヤー：{}", sum.removed.join("、"));
+                }
+                if sum.kept > 0 {
+                    s += &format!("　クリックで消した所のうち{}か所は、別の色になったので消していません。残っていたら、もう一度クリックしてください", sum.kept);
                 }
                 text = Some(s);
             }

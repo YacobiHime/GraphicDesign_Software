@@ -430,8 +430,7 @@ impl App {
             Cmd::Slot => t.slot_selected().is_some() || one.is_some_and(|l| matches!(l.content, Content::Shape(_))),
             Cmd::SlotSwap => t.slot_selected().is_some(),
             Cmd::ClearBack | Cmd::LineOnly => self.cut_target().is_some(),
-            // 角を保って伸ばした絵は、押した所と画素の場所が合わない
-            Cmd::CutSpot => self.cut_target().and_then(|i| t.doc.layer(i)).is_some_and(|l| matches!(l.content, Content::Image { nine: None, .. })),
+            Cmd::CutSpot => self.can_spot(),
             Cmd::Uncut => self.cut_now().is_some(),
             Cmd::BookBack => self.removed.is_some(),
             Cmd::SlotInside => t.slot_selected().is_some_and(|i| t.slot_is_full(i)),

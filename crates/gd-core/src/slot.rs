@@ -15,6 +15,23 @@ impl Layer {
         let (shape, _) = self.slot()?;
         self.children().iter().skip_while(|l| l.id != shape.id).find(|l| l.clip && matches!(l.content, Content::Image { .. } | Content::Folder(_)))
     }
+    /// 枠の形に重ねてある「枠の線」。
+    fn slot_edge(&self) -> Option<&Layer> {
+        let (shape, _) = self.slot()?;
+        let line = |l: &&Layer| l.id != shape.id && !l.effects.strokes.is_empty() && matches!(&l.content, Content::Shape(s) if s.fill == Fill::None);
+        let mut all = self.children().iter().filter(line).filter(|l| same_outline(shape, l, 1.0));
+        // いくつも重ねてある時は、わざと分けているとみなす
+        all.next().filter(|_| all.next().is_none())
+    }
+}
+
+/// 形と場所が同じか。大きさは`slack`までの違いを許す。
+fn same_outline(a: &Layer, b: &Layer, slack: f64) -> bool {
+    let (Content::Shape(s), Content::Shape(t)) = (&a.content, &b.content) else { return false };
+    let near = |a: f64, b: f64, by: f64| (a - b).abs() <= by.max(1e-6);
+    let place = near(a.xf.x, b.xf.x, slack) && near(a.xf.y, b.xf.y, slack) && near(a.xf.sx, b.xf.sx, 0.0) && near(a.xf.sy, b.xf.sy, 0.0) && near(a.xf.rot, b.xf.rot, 0.0);
+    let size = near(s.w, t.w, slack) && near(s.h, t.h, slack) && near(s.radius, t.radius, 0.0);
+    place && size && s.kind == t.kind && s.closed == t.closed && s.nodes == t.nodes && s.more == t.more
 }
 
 impl Document {
@@ -52,6 +69,33 @@ impl Document {
         let mut new = Layer { xf, name: "枠の線".into(), ..Layer::new(self.new_id(), Content::Shape(s)) };
         new.effects.strokes = strokes;
         Some(new)
+    }
+
+    /// 枠の形と、同じ形で重ねた「枠の線」の、片方だけを変えた時に、もう片方も合わせる。
+    pub fn follow_edges(&mut self, before: &Document) {
+        let mut todo = vec![];
+        for s in &self.screens {
+            s.layers.iter().for_each(|l| {
+                l.visit(&mut |l| {
+                    let Some(old) = l.slot().and_then(|_| before.layer(l.id)).filter(|old| *old != l) else { return };
+                    let Some((id, edge)) = old.slot().and_then(|(s, _)| Some((s.id, old.slot_edge()?.id))) else { return };
+                    let find = |l: &Layer, id: Id| l.children().iter().find(|c| c.id == id).cloned();
+                    let (Some(s0), Some(e0), Some(s1), Some(e1)) = (find(old, id), find(old, edge), find(l, id), find(l, edge)) else { return };
+                    match (same_outline(&s0, &s1, 0.0), same_outline(&e0, &e1, 0.0)) {
+                        (false, true) => todo.push((edge, s1)),
+                        (true, false) => todo.push((id, e1)),
+                        _ => {}
+                    }
+                })
+            });
+        }
+        for (id, from) in todo {
+            let (Some(to), Content::Shape(s)) = (self.layer_mut(id), from.content) else { continue };
+            to.xf = from.xf;
+            if let Content::Shape(t) = &mut to.content {
+                *t = Shape { fill: std::mem::replace(&mut t.fill, Fill::None), line: t.line, ..s };
+            }
+        }
     }
 
     /// 枠に絵を入れる。もう入っていれば、入れ替える。
@@ -100,6 +144,9 @@ impl Document {
         true
     }
 
+    pub fn has_slots(&self) -> bool {
+        self.screens.iter().any(|s| !self.slots(s.id).is_empty())
+    }
     /// 画面にある、絵を入れる枠。上から見て手前の物から順に並べる。
     pub fn slots(&self, screen: Id) -> Vec<Id> {
         let mut out = vec![];

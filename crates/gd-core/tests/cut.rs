@@ -99,7 +99,7 @@ fn face() -> Asset {
         mix(if r < 30.0 { skin } else { WHITE }, [0.0; 3], ring(x, y, 30.0) - 0.5)
     })
 }
-fn how(limit: f64, all: bool, spots: Vec<[u32; 2]>) -> Option<Cut> {
+fn how(limit: f64, all: bool, spots: Vec<Spot>) -> Option<Cut> {
     Some(Cut::Back { color: Color::WHITE, limit, all, spots })
 }
 
@@ -132,9 +132,9 @@ fn enclosed_places_go_when_asked() {
     let b = a.with_cut(how(4.0, true, vec![]));
     assert_eq!((at(&b, 50, 50), at(&b, 65, 50)), ([0; 4], [255, 219, 199, 255]));
     // 押した所だけを抜く。違う色でもよい
-    let b = a.with_cut(how(4.0, false, vec![[50, 50]]));
+    let b = a.with_cut(how(4.0, false, vec![a.spot(50, 50)]));
     assert_eq!((at(&b, 50, 50), at(&b, 65, 50), at(&b, 2, 2)), ([0; 4], [255, 219, 199, 255], [0; 4]));
-    let b = a.with_cut(how(4.0, false, vec![[65, 50], [999, 0]]));
+    let b = a.with_cut(how(4.0, false, vec![a.spot(65, 50), Spot { at: [999, 0], color: [0; 3] }, Spot { at: [-1, 5], color: [0; 3] }]));
     assert_eq!((at(&b, 50, 50), at(&b, 65, 50)), ([255; 4], [0; 4]));
     // 描き直しても、同じやり方が残る
     let c = b.renew(200, 50, Arc::new([255, 255, 255, 255].repeat(200 * 50)));
@@ -162,4 +162,21 @@ fn only_plain_edges_are_called_plain() {
         a.with_cut(Some(Cut::Line { faint: 5.0, strong: 100.0, color: None, even: true }));
         a.with_cut(Some(a.guess_back().how));
     }
+}
+
+/// クリックで消した所に別の色を描いたら、描いた物を消さない。
+#[test]
+fn a_repainted_place_is_not_cut_again() {
+    let a = face();
+    let b = a.with_cut(how(4.0, false, vec![a.spot(50, 50)]));
+    assert_eq!((at(&b, 50, 50), b.kept_spots()), ([0; 4], 0));
+    // 目の所を青く塗った
+    let blue = asset(100, 100, |x, y| if (x - 50.0).hypot(y - 50.0) < 12.0 { [0.0, 0.0, 1.0, 1.0] } else { at(&a, x as usize, y as usize).map(|v| v as f64 / 255.0) });
+    let c = b.renew(100, 100, blue.pixels.clone());
+    assert_eq!((at(&c, 50, 50), at(&c, 2, 2), c.kept_spots()), ([0, 0, 255, 255], [0; 4], 1));
+    // 元の絵に戻れば、また消える
+    let d = c.renew(100, 100, a.pixels.clone());
+    assert_eq!((at(&d, 50, 50), d.kept_spots()), ([0; 4], 0));
+    // 消す色の幅を0にしても、押した所は消える
+    assert_eq!(at(&a.with_cut(how(0.0, false, vec![a.spot(50, 50)])), 50, 50), [0; 4]);
 }

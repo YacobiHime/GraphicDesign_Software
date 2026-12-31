@@ -33,8 +33,17 @@ pub enum Cut {
         all: bool,
         /// ほかに抜く所。そこから続く、近い色の所を抜く
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        spots: Vec<[u32; 2]>,
+        spots: Vec<Spot>,
     },
+}
+
+/// クリックして消した所。
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Spot {
+    /// 押した画素。描き直してレイヤーの範囲が変わると、絵の外を指すこともある
+    pub at: [i32; 2],
+    /// 押した時の色。描き直して別の物が来ていたら、そこは消さない
+    pub color: [u8; 3],
 }
 
 /// 絵に掛けた切り抜き方と、掛ける前の画素。
@@ -82,6 +91,18 @@ impl Asset {
     pub fn renew(&self, width: u32, height: u32, pixels: Arc<Vec<u8>>) -> Asset {
         Asset { width, height, pixels, cut: None, ..self.clone() }.with_cut(self.cut.as_ref().map(|c| c.how.clone()))
     }
+    /// 画素`x`、`y`を押した印。
+    pub fn spot(&self, x: u32, y: u32) -> Spot {
+        let i = (y as usize * self.width as usize + x as usize) * 4;
+        let c = &self.raw()[i..i + 3];
+        Spot { at: [x as i32, y as i32], color: [c[0], c[1], c[2]] }
+    }
+    /// クリックして消した所のうち、今は別の色が描いてあるので、消していない所の数。
+    pub fn kept_spots(&self) -> usize {
+        let Some(Cut::Back { limit, spots, .. }) = self.cut.as_ref().map(|c| &c.how) else { return 0 };
+        let look = Look::new(self.width, self.height, self.raw());
+        spots.iter().filter(|s| look.inside(s).is_some_and(|i| look.get(i)[3] > 0) && look.find(s, *limit).is_none()).count()
+    }
     pub fn guess_line(&self) -> Cut {
         Look::new(self.width, self.height, self.raw()).line()
     }
@@ -91,6 +112,12 @@ impl Asset {
 }
 
 impl Cut {
+    /// 絵の左上が動いた時に、消した所の印を合わせる。
+    pub fn shift(&mut self, x: i32, y: i32) {
+        if let Cut::Back { spots, .. } = self {
+            spots.iter_mut().for_each(|s| s.at = [s.at[0].saturating_add(x), s.at[1].saturating_add(y)]);
+        }
+    }
     fn run(&self, w: u32, h: u32, px: &[u8]) -> Vec<u8> {
         let look = Look::new(w, h, px);
         match self {
@@ -364,7 +391,17 @@ impl<'a> Look<'a> {
         }
     }
 
-    fn cut_back(&self, color: Color, limit: f64, all: bool, spots: &[[u32; 2]]) -> Vec<u8> {
+    fn inside(&self, s: &Spot) -> Option<usize> {
+        let [x, y] = s.at.map(|v| usize::try_from(v).unwrap_or(usize::MAX));
+        (x < self.w && y < self.h).then(|| y * self.w + x)
+    }
+    /// 押した所に、まだ同じ色があれば、その画素。
+    fn find(&self, s: &Spot, limit: f64) -> Option<usize> {
+        self.inside(s).filter(|&i| self.get(i)[3] > 0 && self.diff(i, s.color) <= (limit * 2.55) as f32)
+    }
+
+    fn cut_back(&self, color: Color, limit: f64, all: bool, spots: &[Spot]) -> Vec<u8> {
+        let found: Vec<(usize, [u8; 3])> = spots.iter().filter_map(|s| Some((self.find(s, limit)?, s.color))).take(250).collect();
         let limit = (limit * 2.55) as f32;
         let (w, h) = (self.w, self.h);
         let mut colors = vec![[color.0[0], color.0[1], color.0[2]]];
@@ -375,11 +412,8 @@ impl<'a> Look<'a> {
         } else if color.0[3] > 0 {
             self.spread(&mut marks, self.border(), 1, |i| self.diff(i, colors[0]) <= limit);
         }
-        for s in spots.iter().filter(|s| (s[0] as usize) < w && (s[1] as usize) < h).take(250) {
-            let i = s[1] as usize * w + s[0] as usize;
-            let c = self.get(i);
-            if marks[i] == 0 && c[3] > 0 {
-                let c = [c[0], c[1], c[2]];
+        for (i, c) in found {
+            if marks[i] == 0 {
                 colors.push(c);
                 self.spread(&mut marks, std::iter::once(i), colors.len() as u8, |i| self.diff(i, c) <= limit);
             }

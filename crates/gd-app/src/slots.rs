@@ -79,12 +79,19 @@ impl App {
     /// 枠に絵を入れる。
     pub fn put_in_slot(&mut self, slot: Id, asset: Asset) {
         let t = &mut self.tabs[self.cur];
-        let again = t.slot_is_full(slot);
+        let (again, mut put) = (t.slot_is_full(slot), 0);
         t.edit(if again { "枠の絵を入れ替え" } else { "枠に絵を入れる" }, None, |d| {
             let a = d.new_id();
             d.assets.insert(a, std::sync::Arc::new(asset));
             d.fill_slot(slot, a);
+            put = a;
         });
+        // 連動する写しにも同じ絵が入る。大きさは、それぞれの枠に合わせる
+        let same = |t: &Tab, i: Id| i != slot && t.doc.layer(i).and_then(Layer::slot_picture).and_then(Layer::asset) == Some(put);
+        let screens: Vec<Id> = t.doc.screens.iter().map(|s| s.id).collect();
+        for i in screens.into_iter().flat_map(|s| t.doc.slots(s)).filter(|&i| same(t, i)).collect::<Vec<_>>() {
+            t.doc.fit_slot(i, true);
+        }
         if t.inside.is_some_and(|i| i != slot && !t.doc.ancestors(slot).contains(&i)) {
             t.inside = None;
         }

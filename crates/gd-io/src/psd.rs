@@ -62,6 +62,8 @@ pub struct Refresh {
     pub updated: usize,
     pub added: Vec<String>,
     pub removed: Vec<String>,
+    /// クリックして消した所のうち、別の色が描かれたので、消すのをやめた所の数
+    pub kept: usize,
 }
 
 fn read(bytes: &[u8], name: &str, opts: &raw::ReadOptions) -> Result<raw::Psd> {
@@ -178,7 +180,7 @@ impl PsdFile {
 
     /// レイヤーを分けて、1つのフォルダとして作品に入れる。まだどこにも置かれていない。
     pub fn to_folder(&self, doc: &mut Document, path: &Path) -> Layer {
-        let children = self.layers.iter().map(|l| build(l, doc, path, &mut HashMap::new())).collect();
+        let children = self.layers.iter().map(|l| build(l, doc, path, &mut HashMap::new(), &mut 0)).collect();
         let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let id = doc.new_id();
         let mut f = Layer::new(id, Content::Folder(Folder { psd: Some(path.to_owned()), ..Folder::new(children) }));
@@ -212,21 +214,31 @@ impl PsdFile {
 /// 前からあったレイヤーのうち、使い回す物。鍵はPSDの中での呼び名。
 type Old = HashMap<String, Layer>;
 
-fn build(l: &PsdLayer, doc: &mut Document, path: &Path, old: &mut Old) -> Layer {
+fn build(l: &PsdLayer, doc: &mut Document, path: &Path, old: &mut Old, kept: &mut usize) -> Layer {
     let before = old.remove(&l.key);
     let content = match &l.kind {
         Kind::Folder { children, open } => {
             let open = before.as_ref().map_or(*open, |b| if let Content::Folder(f) = &b.content { f.open } else { *open });
             let part = before.as_ref().and_then(|b| b.part().cloned());
-            let children = children.iter().map(|c| build(c, doc, path, old)).collect();
+            let children = children.iter().map(|c| build(c, doc, path, old, kept)).collect();
             Content::Folder(Folder { open, psd_key: Some(l.key.clone()), part, ..Folder::new(children) })
         }
         Kind::Pixels { x, y, width, height, pixels } => {
             let source = Some(Source { path: path.to_owned(), layer: Some(l.key.clone()) });
             let a = Asset { name: l.name.clone(), width: *width, height: *height, cut: None, origin: [*x, *y], source, pixels: pixels.clone() };
             // 背景や紙を透明にしてあれば、描き直した絵にも同じようにする
-            let how = before.as_ref().and_then(|b| Some(doc.assets.get(&b.asset()?)?.cut.as_ref()?.how.clone()));
-            let a = if how.is_some() { a.with_cut(how) } else { a };
+            let was = before.as_ref().and_then(|b| doc.assets.get(&b.asset()?)).filter(|a| a.cut.is_some());
+            let a = match was {
+                Some(was) => {
+                    let mut how = was.cut.as_ref().map(|c| c.how.clone());
+                    // 左や上に描き足すと、絵の左上の場所が変わる
+                    how.iter_mut().for_each(|h| h.shift(was.origin[0] - x, was.origin[1] - y));
+                    let a = a.with_cut(how);
+                    *kept += a.kept_spots().saturating_sub(was.kept_spots());
+                    a
+                }
+                None => a,
+            };
             let asset = doc.new_id();
             doc.assets.insert(asset, Arc::new(a));
             // 角を保って伸ばしてあれば、描き直した絵も同じ大きさに伸ばす
@@ -263,6 +275,7 @@ impl Refresh {
                 continue;
             }
             let a = old.renew(new.width, new.height, new.pixels.clone());
+            out.kept += a.kept_spots().saturating_sub(old.kept_spots());
             doc.assets.insert(id, Arc::new(a));
             out.updated += 1;
         }
@@ -287,7 +300,7 @@ impl Refresh {
             let (mut old, mut own) = (Old::new(), vec![]);
             take_apart(&before, None, doc, &mut old, &mut own);
             let known: HashSet<String> = old.keys().cloned().collect();
-            let mut children: Vec<Layer> = new.layers.iter().map(|l| build(l, doc, path, &mut old)).collect();
+            let mut children: Vec<Layer> = new.layers.iter().map(|l| build(l, doc, path, &mut old, &mut out.kept)).collect();
             fn names(l: &[PsdLayer], f: &mut impl FnMut(&PsdLayer)) {
                 l.iter().for_each(|l| {
                     f(l);

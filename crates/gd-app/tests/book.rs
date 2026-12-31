@@ -643,3 +643,53 @@ fn colors_never_go_nowhere() {
     s.steps(2);
     s.h.get_by_label("押すと、次に描く物の色になります。");
 }
+
+/// 壊れた一覧を残してある間は、その一覧が使う絵を片付けない。
+#[test]
+fn a_broken_list_keeps_its_pictures_for_later() {
+    use gd_app::library::Item;
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path().join("library");
+    std::fs::create_dir_all(&at).unwrap();
+    let png = at.join(format!("{}.png", (1u64 << 32) + 7));
+    gd_io::write_png(&png, 1, 1, &[1, 2, 3, 255]).unwrap();
+    for n in 1..4 {
+        std::fs::write(at.join("library.json"), format!("{{ {n}")).unwrap();
+        let (mut l, said) = Library::load(dir.path(), &Default::default());
+        assert!(said.is_some());
+        l.add(MINE, "赤", Item::Color(Color::BLACK));
+        l.save(dir.path()).unwrap();
+        // 新しい一覧ができた後に、もう一度始める
+        let (l, said) = Library::load(dir.path(), &Default::default());
+        assert_eq!((l.entries.len(), said, png.exists()), (1, None, true));
+    }
+    // 2回目に壊れた物で、前に残した物を上書きしない
+    assert_eq!(std::fs::read(at.join("library-読めなかった物.json")).unwrap(), b"{ 1");
+    assert_eq!(std::fs::read(at.join("library-読めなかった物（3）.json")).unwrap(), b"{ 3");
+}
+
+/// 絵を読めなかった見本は、隠すだけにして、読めるようになったら戻す。
+#[test]
+fn a_tile_that_cannot_be_read_comes_back() {
+    use gd_app::library::Item;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut l, _) = Library::load(dir.path(), &Default::default());
+    let id = l.add_picture("柄", 1, 1, vec![9, 8, 7, 255]);
+    let tile = Fill::Pattern { tile: Tile::Image(id), size: 10.0, angle: 0.0, a: Color::BLACK, b: Color::WHITE };
+    l.add(MINE, "柄", Item::Fill(tile));
+    l.save(dir.path()).unwrap();
+    let png = dir.path().join(format!("library/{id}.png"));
+    let good = std::fs::read(&png).unwrap();
+    std::fs::write(&png, b"").unwrap();
+    for n in 0..3 {
+        let (mut l, said) = Library::load(dir.path(), &Default::default());
+        // 伝えるのは最初だけ
+        assert_eq!((l.entries.len(), said.is_some(), png.exists()), (n, n == 0, true));
+        l.add(MINE, "赤", Item::Color(Color::BLACK));
+        l.remove(&Default::default(), &Default::default());
+        l.save(dir.path()).unwrap();
+    }
+    std::fs::write(&png, good).unwrap();
+    let (l, said) = Library::load(dir.path(), &Default::default());
+    assert_eq!((l.entries.len(), l.pictures.contains_key(&id), said), (4, true, None));
+}

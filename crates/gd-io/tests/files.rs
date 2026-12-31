@@ -412,3 +412,53 @@ fn a_cut_picture_keeps_its_original() {
     let got = load(&dir.path().join("欠け.gda")).unwrap().document;
     assert!(got.assets[&id].cut.is_none() && got.assets[&id].pixels == a.pixels);
 }
+
+/// レイヤーを分けた絵で、左上に描き足して範囲が変わっても、クリックで消した所はずれない。
+#[test]
+fn cut_spots_stay_when_a_layer_grows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.psd");
+    let (skin, white, ink) = ([250, 210, 190, 255], [255; 4], [0, 0, 0, 255]);
+    // 画面の(8,8)から4×4が白い穴、(1,1)から3×3が別の白。残りは肌色
+    let put = |x0: i32, y0: i32, hole: [u8; 4]| {
+        let (w, h) = ((20 - x0) as u32, (20 - y0) as u32);
+        let mut l = layer("体", x0, y0, w, h, skin);
+        for (i, c) in l.image_data.as_mut().unwrap().data.chunks_exact_mut(4).enumerate() {
+            let (x, y) = (i as i32 % w as i32 + x0, i as i32 / w as i32 + y0);
+            let within = |a: i32, n: i32| (a..a + n).contains(&x) && (a..a + n).contains(&y);
+            if within(8, 4) {
+                c.copy_from_slice(&hole);
+            } else if within(1, 3) {
+                c.copy_from_slice(&white);
+            }
+        }
+        write(&path, vec![l], pixels(20, 20, skin));
+    };
+    put(6, 6, white);
+    let mut doc = Document::new("画面", 100, 100, None);
+    let f = open_psd(&path).unwrap().to_folder(&mut doc, &path);
+    let root = f.id;
+    doc.screens[0].layers.push(f);
+    let body = |doc: &Document| doc.assets[&doc.layer(root).unwrap().children()[0].asset().unwrap()].clone();
+    // 画面の座標の画素が透明か
+    let gone = |doc: &Document, x: i32, y: i32| {
+        let a = body(doc);
+        a.pixels[(((y - a.origin[1]) * a.width as i32 + x - a.origin[0]) * 4 + 3) as usize] == 0
+    };
+    let a = body(&doc);
+    let id = doc.layer(root).unwrap().children()[0].asset().unwrap();
+    let how = Cut::Back { color: Color([255, 255, 255, 0]), limit: 4.0, all: false, spots: vec![a.spot(3, 3)] };
+    doc.assets.insert(id, Arc::new(a.with_cut(Some(how))));
+    assert!(gone(&doc, 9, 9) && !gone(&doc, 7, 7));
+
+    put(0, 0, white);
+    let r = Refresh::layers(&mut doc, &path, &open_psd(&path).unwrap());
+    assert_eq!((r.updated, r.kept, body(&doc).origin), (1, 0, [0, 0]));
+    assert!(gone(&doc, 9, 9) && !gone(&doc, 2, 2) && !gone(&doc, 7, 7));
+    // 穴に別の色を描いたら、そこは消さずに知らせる。続けて保存しても、知らせるのは1回
+    for kept in [1, 0] {
+        put(0, 0, if kept == 1 { ink } else { [0, 0, 90, 255] });
+        let r = Refresh::layers(&mut doc, &path, &open_psd(&path).unwrap());
+        assert_eq!((r.kept, gone(&doc, 9, 9), gone(&doc, 2, 2)), (kept, false, false));
+    }
+}

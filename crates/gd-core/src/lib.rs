@@ -16,7 +16,7 @@ mod transform;
 
 pub use blend::BlendMode;
 pub use cells::*;
-pub use cut::{Cut, Cutout, Guess};
+pub use cut::{Cut, Cutout, Guess, Spot};
 pub use document::*;
 pub use history::History;
 pub use kurbo;

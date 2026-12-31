@@ -120,6 +120,9 @@ pub struct Library {
     pub recent: Vec<Entry>,
     /// 閉じているまとまり
     pub closed: BTreeSet<String>,
+    /// 絵のファイルを読めなかった見本。次に始めた時に、もう一度読む
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unread: Vec<Entry>,
     next: u64,
     /// 柄の絵の名前
     names: BTreeMap<Id, String>,
@@ -148,9 +151,12 @@ impl Removed {
 }
 impl Default for Library {
     fn default() -> Self {
-        Library { entries: vec![], recent: vec![], closed: BTreeSet::new(), next: OWN, names: BTreeMap::new(), pictures: BTreeMap::new(), frozen: false }
+        Library { entries: vec![], recent: vec![], closed: BTreeSet::new(), unread: vec![], next: OWN, names: BTreeMap::new(), pictures: BTreeMap::new(), frozen: false }
     }
 }
+
+/// 読めなかった一覧を残しておく時の名前。
+const BROKEN: &str = "library-読めなかった物";
 
 impl Library {
     /// `keep`は、見本帳の外（持っているブラシ）で使っている絵。
@@ -172,14 +178,24 @@ impl Library {
         };
         let Ok(mut l) = serde_json::from_slice::<Library>(&bytes) else {
             // 読めない物を上書きして消さないよう、別の名前で残す
-            let moved = std::fs::rename(dir.join("library.json"), dir.join("library-読めなかった物.json")).is_ok();
-            let s = "自分の見本帳のファイルが壊れていたので、空の見本帳で始めました。元のファイルは、設定の場所に「library-読めなかった物.json」として残してあります。";
-            return (empty(!moved), Some(s.into()));
+            let name = (1..).map(|n| if n == 1 { format!("{BROKEN}.json") } else { format!("{BROKEN}（{n}）.json") }).find(|n| !dir.join(n).exists()).unwrap_or_default();
+            let moved = std::fs::rename(dir.join("library.json"), dir.join(&name)).is_ok();
+            let s = if moved {
+                format!("元のファイルは、設定の場所に「{name}」として残してあります。")
+            } else {
+                "元の見本帳を守るため、今回足した見本は残りません。".into()
+            };
+            return (empty(!moved), Some(format!("自分の見本帳のファイルが壊れていたので、空の見本帳で始めました。{s}")));
         };
+        let unread = std::mem::take(&mut l.unread);
+        let known: BTreeSet<u64> = unread.iter().map(|e| e.id).collect();
+        l.entries.extend(unread);
         let used: BTreeSet<Id> = l.entries.iter().chain(&l.recent).filter_map(|e| e.item.picture()).chain(keep.iter().copied()).collect();
         l.names.retain(|id, _| used.contains(id));
-        // 消した見本の絵は、戻せるように残しておき、次に始めた時に片付ける
-        files().filter(|p| number(p).is_some_and(|n| !used.contains(&n))).for_each(|p| drop(std::fs::remove_file(p)));
+        // 消した見本の絵は、戻せるように残しておき、次に始めた時に片付ける。
+        // 壊れた一覧を残してある間は、その一覧で使う絵かもしれないので片付けない
+        let broken = files().any(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(BROKEN)));
+        files().filter(|_| !broken).filter(|p| number(p).is_some_and(|n| !used.contains(&n))).for_each(|p| drop(std::fs::remove_file(p)));
         // ブラシの先端は数が多くなるので、使う時に読む
         let tips = l.tips();
         for (&id, name) in l.names.iter().filter(|(id, _)| !tips.contains(id)) {
@@ -187,12 +203,18 @@ impl Library {
                 l.pictures.insert(id, Arc::new(Asset { name: name.clone(), width: p.width, height: p.height, cut: None, origin: [0, 0], source: None, pixels: p.pixels }));
             }
         }
-        // 絵がなくなった柄は使えない
-        let ok = |e: &Entry| e.item.picture().is_none_or(|p| l.pictures.contains_key(&p) || (tips.contains(&p) && dir.join(format!("{p}.png")).exists()));
-        l.entries.retain(ok);
+        // 絵を読めない柄は使えない。ほかのソフトが使っているだけかもしれないので、ファイルがある物は覚えておく
+        let there = |p: Id| dir.join(format!("{p}.png")).try_exists().unwrap_or(true);
+        let ok = |e: &Entry| e.item.picture().is_none_or(|p| l.pictures.contains_key(&p) || (tips.contains(&p) && there(p)));
+        let (entries, out): (Vec<_>, Vec<_>) = std::mem::take(&mut l.entries).into_iter().partition(ok);
         l.recent.retain(ok);
+        l.entries = entries;
+        l.unread = out.into_iter().filter(|e| e.item.picture().is_some_and(there)).collect();
         l.next = l.next.max(empty(false).next);
-        (l, None)
+        // 同じ見本のことは、1回だけ伝える
+        let n = l.unread.iter().filter(|e| !known.contains(&e.id)).count();
+        let s = (n > 0).then(|| format!("自分の見本のうち{n}個は、絵のファイルを読めなかったので、今は出していません。ほかのソフトを閉じて開き直すと、戻ることがあります。"));
+        (l, s)
     }
     pub fn save(&self, dir: &Path) -> Result<(), gd_io::Error> {
         if self.frozen {
@@ -255,7 +277,7 @@ impl Library {
         };
         let (entries, recent) = (take(&mut self.entries), take(&mut self.recent));
         // 使わなくなった絵は、覚えておくのをやめる
-        let used: BTreeSet<Id> = self.entries.iter().chain(&self.recent).filter_map(|e| e.item.picture()).chain(keep.iter().copied()).collect();
+        let used: BTreeSet<Id> = self.entries.iter().chain(&self.recent).chain(&self.unread).filter_map(|e| e.item.picture()).chain(keep.iter().copied()).collect();
         let names = self.names.iter().filter(|(id, _)| !used.contains(id)).map(|(id, n)| (*id, n.clone())).collect();
         let pictures = self.pictures.iter().filter(|(id, _)| !used.contains(id)).map(|(id, a)| (*id, a.clone())).collect();
         self.pictures.retain(|id, _| used.contains(id));

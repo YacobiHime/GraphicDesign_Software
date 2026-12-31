@@ -396,3 +396,70 @@ fn the_template_is_made_from_the_asked_document() {
     s.wait("保存", |a| a.jobs.saving == 0 && a.toast.as_ref().is_some_and(|t| t.text.contains("ひな形「一")));
     assert_eq!(gd_io::load(&dir.path().join("templates/一.gda")).unwrap().document.screens[0].layers.len(), 1);
 }
+
+/// 漫画のコマの形を変えると、線も一緒に変わる。
+#[test]
+fn the_line_of_a_panel_follows_its_shape() {
+    let mut s = start(None);
+    let mut d = TEMPLATES.iter().find(|t| t.name == "漫画のコマ割り").unwrap().build("BIZ UDPGothic");
+    let slot = *d.slots(d.screens[0].id).first().unwrap();
+    d.scale(0.2);
+    s.open("漫画", d);
+    let two = |s: &mut Window| {
+        let l = s.doc().layer(slot).unwrap().clone();
+        let list: Vec<_> = l.children().iter().filter_map(|c| if let Content::Shape(q) = &c.content { Some((c.id, c.xf.x, q.w, q.h)) } else { None }).collect();
+        assert_eq!(list.len(), 2);
+        (list[0], list[1])
+    };
+    let (a, _) = two(&mut s);
+    s.tab().enter(slot);
+    s.tab().select(vec![a.0]);
+    s.steps(2);
+    // 右の辺を引く
+    let b = s.tab().bounds(a.0).unwrap();
+    s.drag([b.x1, b.center().y], [b.x1 - 40.0, b.center().y]);
+    let (c, e) = two(&mut s);
+    assert!((a.2 - c.2 - 40.0).abs() < 2.0, "{a:?} {c:?}");
+    assert_eq!((c.1, c.2, c.3), (e.1, e.2, e.3));
+    s.run(Cmd::Undo);
+    assert_eq!(two(&mut s).0, a);
+}
+
+/// 連動する枠の絵を入れ替えると、写しの方も、それぞれの枠いっぱいに入る。
+#[test]
+fn linked_frames_all_fit_the_new_picture() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = start(None);
+    let ready = |s: &mut Window| {
+        s.open("a", page(vec![shape(2, 50.0, 50.0, 200.0, 100.0, 0xcccccc)]));
+        s.tab().select(vec![2]);
+        s.run(Cmd::Slot);
+        s.run(Cmd::LinkCopy);
+        let part = s.tab().sel[0];
+        let b = s.tab().bounds(part).unwrap();
+        s.tab().edit("動かす", None, |d| d.layer_mut(part).unwrap().translate(kurbo::Vec2::new(400.0 - b.x0, 300.0 - b.y0)));
+        let slots = s.doc().slots(1);
+        assert_eq!(slots.len(), 2);
+        slots
+    };
+    let slots = ready(&mut s);
+    let art = |w: u32, h: u32, c: [u8; 4]| Asset { name: "絵".into(), width: w, height: h, cut: None, origin: [0, 0], source: None, pixels: Arc::new(c.repeat((w * h) as usize)) };
+    for (w, h, c) in [(400, 200, [255, 0, 0, 255]), (60, 60, [0, 0, 255, 255]), (900, 30, [0, 255, 0, 255])] {
+        s.app().put_in_slot(slots[0], art(w, h, c));
+        for (x, y) in [(50.0, 50.0), (400.0, 300.0)] {
+            for (dx, dy) in [(4.0, 4.0), (196.0, 96.0), (4.0, 96.0), (100.0, 50.0)] {
+                assert_eq!(s.tab().color_at(kurbo::Point::new(x + dx, y + dy)).unwrap().0, c, "{w} {x} {dx} {dy}");
+            }
+        }
+        assert_eq!(out_of_step(&s.doc()), None);
+        let k: Vec<f64> = s.doc().slots(1).iter().map(|&i| s.doc().layer(i).unwrap().slot_picture().unwrap().xf.sx).collect();
+        assert!((k[0] - k[1]).abs() < 1e-6, "{k:?}");
+    }
+    // 連動する枠へまとめて落としても、最初の絵が続きの絵で入れ替わらない
+    let red = picture(dir.path(), "赤.png", 100, 50, [255, 0, 0, 255]);
+    let blue = picture(dir.path(), "青.png", 40, 40, [0, 0, 255, 255]);
+    ready(&mut s);
+    drop_at(&mut s, 150.0, 100.0, vec![red, blue]);
+    assert_eq!([seen(&mut s, 60, 60), seen(&mut s, 590, 390)], [[255, 0, 0, 255]; 2]);
+    assert_eq!(s.doc().screens[0].layers.len(), 3);
+}

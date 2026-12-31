@@ -246,3 +246,77 @@ fn a_placed_picture_offers_to_clear_its_back() {
     assert!(s.app().toast.as_ref().unwrap().text.contains("もう透明"));
     assert!(s.app().cut_now().is_none());
 }
+
+/// 線だけを残した絵に、クリックで消すやり方を重ねて、紙を戻してしまわない。
+#[test]
+fn clicking_does_not_undo_the_lines() {
+    let mut s = start(None);
+    s.open("a", with_art());
+    s.tab().select(vec![6]);
+    s.run(Cmd::LineOnly);
+    let how = s.app().cut_now();
+    assert!(!s.app().enabled(Cmd::CutSpot));
+    s.run(Cmd::ClearBack);
+    s.press("クリックした所を消す");
+    assert!(s.app().spotting().is_some());
+    // 元に戻して線だけの絵になったら、クリックで消すのも終わる
+    s.run(Cmd::Undo);
+    s.steps(2);
+    assert!(s.app().spot.is_none());
+    s.click(160.0, 120.0);
+    assert_eq!(s.app().cut_now(), how);
+}
+
+/// クリックで消している途中で別の作品に移ったら、そちらの絵は消さない。
+#[test]
+fn clicking_ends_with_the_document() {
+    let mut s = start(None);
+    s.open("a", with_art());
+    s.open("b", with_art());
+    for i in [1, 0] {
+        s.app().show_tab(i);
+        s.tab().select(vec![6]);
+    }
+    s.press("クリックした所を消す");
+    s.app().show_tab(1);
+    s.click(160.0, 140.0);
+    assert!(s.app().spotting().is_none() && s.app().tabs.iter().all(|t| t.doc.assets.values().all(|a| a.cut.is_none())));
+}
+
+/// 何枚か置いた時や、別の物を選んだ後でも、案内のボタンは違う絵に効かない。
+#[test]
+fn the_offer_is_about_its_own_picture() {
+    let dir = tempfile::tempdir().unwrap();
+    let (plain, photo) = (dir.path().join("1.png"), dir.path().join("2.png"));
+    gd_io::write_png(&plain, 60, 60, &drawing()).unwrap();
+    let px: Vec<u8> = (0..3600u32).flat_map(|i| [(i % 60 * 4) as u8, (i / 60 * 4) as u8, 90, 255]).collect();
+    gd_io::write_png(&photo, 60, 60, &px).unwrap();
+    let mut s = start(None);
+    s.open("a", page(vec![shape(2, 0.0, 0.0, 800.0, 600.0, 0x0000ff)]));
+    let place = |s: &mut Window, files: Vec<std::path::PathBuf>| {
+        let n = s.doc().assets.len() + files.len();
+        let how = s.app().how_to_place(false);
+        s.app().read_files(files, how);
+        s.wait("読み込み", |a| a.tabs[a.cur].doc.assets.len() == n);
+        s.steps(2);
+        s.app().toast.as_ref().and_then(|t| t.action.as_ref()).map(|a| a.1)
+    };
+    // 最後が写真なら、案内しない
+    assert_eq!(place(&mut s, vec![plain.clone(), photo.clone()]), None);
+    let other = s.tab().sel[0];
+    assert_eq!(place(&mut s, vec![photo, plain]), Some(Cmd::ClearBack));
+    let own = s.tab().sel[0];
+    s.tab().select(vec![other]);
+    s.steps(2);
+    // 同じ名前のボタンが「プロパティ」にもあるので、案内の中の方を押す
+    let toast = s.app().toast_box;
+    let at = s.h.get_all_by_label("背景を透明にする").map(|n| n.rect().center()).find(|p| toast.contains(*p)).unwrap();
+    s.click_at(at);
+    s.steps(2);
+    assert_eq!(s.tab().sel, [own]);
+    let cut = |s: &mut Window, id: Id| {
+        let d = s.doc();
+        d.assets[&d.layer(id).unwrap().asset().unwrap()].cut.is_some()
+    };
+    assert_eq!((cut(&mut s, own), cut(&mut s, other)), (true, false));
+}

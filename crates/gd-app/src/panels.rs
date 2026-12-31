@@ -1669,12 +1669,13 @@ impl App {
 
     pub fn toast_area(&mut self, ctx: &egui::Context, low: f32) {
         let Some(t) = &self.toast else { return };
-        if ctx.input(|i| i.time) > t.until || t.inside.is_some() && self.tab().and_then(|n| n.inside) != t.inside {
+        let gone = t.on.is_some_and(|(uid, id)| self.tab().is_none_or(|n| n.uid != uid || n.doc.layer(id).is_none()));
+        if ctx.input(|i| i.time) > t.until || gone || t.inside.is_some() && self.tab().and_then(|n| n.inside) != t.inside {
             self.toast = None;
             return;
         }
         ctx.request_repaint_after(std::time::Duration::from_millis(500));
-        let (text, action, split, folder) = (t.text.clone(), t.action.clone(), t.split, t.folder.clone());
+        let (text, action, split, folder, on) = (t.text.clone(), t.action.clone(), t.split, t.folder.clone(), t.on);
         let mut run = None;
         let mut close = false;
         // キャンバスの上に出し、横のパネルや見本帳のボタンを隠さない
@@ -1699,6 +1700,11 @@ impl App {
                     if let Some((name, c)) = &action
                         && button(ui, name).clicked()
                     {
+                        if let (Some((_, id)), Some(t)) = (on, self.tabs.get_mut(self.cur))
+                            && t.sel != [id]
+                        {
+                            t.select(vec![id]);
+                        }
                         run = Some(*c);
                     }
                     if let Some(id) = split
