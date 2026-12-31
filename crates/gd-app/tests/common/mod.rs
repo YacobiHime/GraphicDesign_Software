@@ -1,6 +1,8 @@
 //! 画面を実際に操作する検査の道具。
 #![allow(dead_code)]
 
+pub mod art;
+
 use std::{
     path::Path,
     sync::Arc,

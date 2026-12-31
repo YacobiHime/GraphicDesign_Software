@@ -377,7 +377,7 @@ fn logos_look_the_same_in_other_software() {
     let s = same_svg("bent", &d, 0.6, 0.3);
     assert!(!s.contains("<image") && s.contains("#ff5070"), "曲げても、色を変えても、線のまま");
     let l = add(&mut d, "板", [60.0, 200.0], rect(160.0, 70.0, hex(0x40a0ff)));
-    l.effects = Effects { inner: Some(Shadow::INNER), ..(STYLES[1].effects)(1.0) };
+    l.effects = Effects { inner: Some(Shadow::INNER), rim: Some(Rim::default()), ..(STYLES[1].effects)(1.0) };
     let l = add(&mut d, "札", [260.0, 200.0], rect(160.0, 70.0, hex(0xe0a020)));
     (l.xf.rot, l.effects.bevel) = (6.0, Some(Bevel::default()));
     let s = same_svg("raised", &d, 0.7, 0.4);

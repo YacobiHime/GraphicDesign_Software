@@ -10,6 +10,7 @@ mod cut;
 mod layout;
 mod psd;
 mod svg;
+mod variants;
 
 use std::{
     collections::BTreeMap,
@@ -27,6 +28,7 @@ pub use cut::{Cut, Pixels, cut, render};
 pub use layout::{AtlasSpot, Image, LayoutFile, NineSlice, RubyInfo, ScreenInfo, TextInfo};
 pub use psd::psd;
 pub use svg::{Svg, svg};
+pub use variants::{VARIANT_MAX, VariantOptions, variant_files, variant_list, write_variants};
 
 /// 書き出し方の設定。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -83,7 +85,12 @@ pub fn write_screen(doc: &Document, screen: usize, scene: &Scene, path: &Path, s
     match format {
         Format::Png => picture(gd_io::Format::Png),
         Format::Jpeg => picture(gd_io::Format::Jpeg),
-        Format::Psd => write_whole(path, &psd(doc, screen, fonts)?).map(|()| vec![]),
+        Format::Psd => {
+            let mut any = false;
+            doc.screens[screen].layers.iter().for_each(|l| l.visit(&mut |l| any |= l.finish().is_some()));
+            let note = "仕上げ（色味や光）は、絵のレイヤーにして重ねました。下の絵を描き直したら、もう一度書き出してください";
+            write_whole(path, &psd(doc, screen, fonts)?).map(|()| any.then(|| note.into()).into_iter().collect())
+        }
         Format::Svg => {
             let s = svg(doc, screen, fonts)?;
             write_whole(path, s.text.as_bytes()).map(|()| s.notes)
@@ -239,7 +246,7 @@ pub fn write(doc: &Document, doc_name: &str, items: &[Item], dir: &Path, opt: &O
         let done: Vec<Vec<String>> = list
             .par_iter()
             .map(|(i, c, s)| {
-                let v = svg::draw(doc, &[c.shown(*s)], c.rect, None, fonts)?;
+                let v = svg::item(doc, i.id, c.shown(*s), c.rect, fonts)?;
                 write_whole(&dir.join(i.svg(*s)), v.text.as_bytes()).map(|()| v.notes)
             })
             .collect::<Result<_>>()?;

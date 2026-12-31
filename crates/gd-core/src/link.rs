@@ -293,8 +293,8 @@ impl Copying<'_> {
         };
         if drawn || (geo && a0.mask != a1.mask) {
             b.mask.clone_from(&a1.mask);
-            // フォルダのマスクは画面の座標で持つ。ほかは、自分の形に対する場所で持つ
-            if let Some(m) = b.mask.as_mut().filter(|_| a1.is_folder()) {
+            // フォルダと仕上げのマスクは、画面の座標で持つ。ほかは、自分の形に対する場所で持つ
+            if let Some(m) = b.mask.as_mut().filter(|_| a1.floats()) {
                 m.at = map * m.at;
             }
         }
@@ -359,7 +359,7 @@ impl Copying<'_> {
 /// 中身・画素・マスクを除いた写し。
 fn bare(l: &Layer) -> Layer {
     let content = match &l.content {
-        Content::Folder(f) => Content::Folder(crate::Folder { children: vec![], open: f.open, psd: f.psd.clone(), psd_key: f.psd_key.clone(), part: f.part.clone() }),
+        Content::Folder(f) => Content::Folder(crate::Folder { children: vec![], open: f.open, psd: f.psd.clone(), psd_key: f.psd_key.clone(), part: f.part.clone(), one: f.one }),
         Content::Paint { .. } => Content::Paint { px: Default::default() },
         c => c.clone(),
     };
@@ -376,6 +376,7 @@ fn bare(l: &Layer) -> Layer {
         effects: l.effects.clone(),
         export: l.export.clone(),
         twin: l.twin,
+        keep: l.keep,
         ..Layer::new(l.id, content)
     }
 }

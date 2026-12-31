@@ -218,8 +218,20 @@ fn sample(dir: &Path) -> (Document, PathBuf) {
         x.bend = Bend { curve: Curve::Arc, amount: 0.4, slant: 0.1, ..Default::default() };
     }
     t.effects.inner = Some(Shadow::INNER);
+    t.effects.rim = Some(Rim { angle: -30.0, ..Default::default() });
     t.effects.bevel = Some(Bevel::default());
     doc.screens[0].layers.push(t);
+    // 絵の仕上げと、差分のフォルダ
+    for kind in [FinishKind::Tint, FinishKind::Rays, FinishKind::Trace] {
+        let id = doc.new_id();
+        let mut l = Layer::new(id, Content::Finish(Finish { power: 0.4, angle: 12.0, ..Finish::new(kind) }));
+        l.blend = kind.blend();
+        doc.screens[0].layers.push(l);
+    }
+    let list: Vec<Layer> =
+        (0..3).map(|i| Layer { visible: i != 1, keep: i == 2, ..Layer::new(doc.new_id(), Content::Shape(Shape { w: 4.0, h: 4.0, ..Default::default() })) }).collect();
+    let id = doc.new_id();
+    doc.screens[0].layers.push(Layer::new(id, Content::Folder(Folder { one: true, ..Folder::new(list) })));
     (doc, art)
 }
 

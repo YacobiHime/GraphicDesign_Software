@@ -7,6 +7,7 @@ pub mod commands;
 pub mod cutout;
 pub mod dialogs;
 mod fills;
+mod finishes;
 mod icons;
 pub mod jobs;
 pub mod keys;
@@ -27,6 +28,7 @@ pub mod templates;
 pub mod textedit;
 pub mod theme;
 mod tiles;
+mod variants;
 pub mod widgets;
 
 use std::{
@@ -66,6 +68,8 @@ pub enum Ask {
     ExportDir,
     /// ゲームの素材を書き出す場所
     GameDir,
+    /// 差分の組み合わせを書き出す場所
+    VariantDir,
     ExportSelected,
     Sai {
         then: Option<PathBuf>,
@@ -110,6 +114,8 @@ pub struct App {
     nibs: std::cell::RefCell<Vec<(gd_core::Id, std::sync::Arc<gd_core::brush::Mask>)>>,
     /// 描いた筆の数。ばらつきを、筆ごとに変えるため
     strokes: u64,
+    /// 仕上げの見本を続けて押した時に、重ねるか
+    pub pile: bool,
     pub color: Color,
     /// 色を自分で選んだか。選ぶまでは、置く場所で見える色にする
     pub color_own: bool,
@@ -219,6 +225,7 @@ impl App {
             stamp: None,
             nibs: Default::default(),
             strokes: 0,
+            pile: false,
             book: None,
             book_area: egui::Rect::NOTHING,
             work: egui::Rect::NOTHING,
@@ -434,6 +441,14 @@ impl App {
                 let near = if now.is_dir() { Some(now) } else { now.parent().map(Path::to_owned) };
                 if let Some(p) = near.into_iter().fold(d, |d, n| d.set_directory(n)).pick_folder() {
                     self.set_game_dir(p);
+                }
+            }
+            Ask::VariantDir => {
+                let d = d.set_title("差分を書き出す場所");
+                let now = self.variant_dir();
+                let near = if now.is_dir() { Some(now) } else { now.parent().map(Path::to_owned) };
+                if let Some(p) = near.into_iter().fold(d, |d, n| d.set_directory(n)).pick_folder() {
+                    self.tabs.get_mut(self.cur).into_iter().for_each(|t| t.variant_dir = Some(p.clone()));
                 }
             }
             Ask::ExportSelected => {

@@ -264,7 +264,7 @@ fn a_folder_can_have_one_outline_around_everything() {
     let (mut one, mut two) = (Layer::new(x, p), Layer::new(y, q));
     (one.xf.x, one.xf.y) = (100.0, 100.0);
     (two.xf.x, two.xf.y) = (140.0, 100.0);
-    let f = b.push(Content::Folder(Folder { children: vec![one, two], open: true, psd: None, psd_key: None, part: None }));
+    let f = b.push(Content::Folder(Folder::new(vec![one, two])));
     b.layer(f).effects.strokes = vec![Stroke { width: 6.0, color: Color::WHITE, corner: Corner::Round }];
     near(b.at(97, 140), [255, 255, 255, 255]);
     near(b.at(223, 140), [255, 255, 255, 255]);
@@ -310,7 +310,7 @@ fn passing_folders_with_masks_and_tones() {
     let p = b.picture(100, 100, |_, _| [100, 200, 50, 255]);
     let mut l = Layer::new(b.doc.new_id(), p);
     l.blend = BlendMode::Multiply;
-    let f = b.push(Content::Folder(Folder { children: vec![l], open: true, psd: None, psd_key: None, part: None }));
+    let f = b.push(Content::Folder(Folder::new(vec![l])));
     b.layer(f).blend = BlendMode::PassThrough;
     near(b.at(20, 20), [78, 78, 10, 255]);
     let l = b.layer(f);

@@ -331,3 +331,32 @@ fn links_from_another_work_get_new_marks() {
         .collect();
     assert_eq!((other.linked_with(ids[0]), other.linked_with(c).len()), (ids, 2));
 }
+
+#[test]
+fn variants_switch_in_every_copy() {
+    let (mut d, a, b) = two();
+    let one = |on: bool| {
+        move |d: &mut Document, id: Id| {
+            if let Content::Folder(f) = &mut d.layer_mut(id).unwrap().content {
+                f.one = on;
+            }
+        }
+    };
+    edit(&mut d, &[a], |d| {
+        one(true)(d, a);
+        d.settle_variants(&d.clone());
+    });
+    let seen = |d: &Document, i: Id| d.layer(i).unwrap().children().iter().map(|l| l.visible).collect::<Vec<_>>();
+    assert!(d.layer(b).unwrap().is_variant());
+    assert_eq!((seen(&d, a), seen(&d, b)), (vec![false, true], vec![false, true]));
+    let first = kid(&d, b, 0).id;
+    edit(&mut d, &[b], |d| d.show_option(b, Some(first)));
+    assert_eq!((seen(&d, a), seen(&d, b)), (vec![true, false], vec![true, false]));
+    edit(&mut d, &[a], |d| d.layer_mut(a).unwrap().children_mut().unwrap()[0].keep = true);
+    assert!(kid(&d, b, 0).keep);
+    edit(&mut d, &[a], |d| {
+        d.layer_mut(a).unwrap().children_mut().unwrap()[0].keep = false;
+        one(false)(d, a);
+    });
+    assert!(!kid(&d, b, 0).keep && !d.layer(b).unwrap().is_variant());
+}

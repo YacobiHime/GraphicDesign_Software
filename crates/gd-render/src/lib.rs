@@ -7,6 +7,7 @@
 
 mod blend;
 mod effects;
+mod finish;
 mod leaf;
 mod nib;
 mod paint;
@@ -19,12 +20,13 @@ mod warp;
 use std::{collections::HashMap, sync::Arc};
 
 use gd_core::{
-    Asset, Cells, Content, Document, Effects, Id, Layer, Part, Text, Xf,
+    Asset, BlendMode, Cells, Color, Content, Document, Effects, Finish, FinishKind, Id, Layer, Part, Text, Xf,
     kurbo::{Affine, Point, Rect},
 };
 use gd_text::{Fonts, Layout};
 use rayon::prelude::*;
 
+use finish::{Glow, Ready, Source};
 use leaf::Veil;
 pub use leaf::{Tone, nine_patch};
 pub use nib::nib_mask;
@@ -87,11 +89,46 @@ pub struct Renderer {
     assets: HashMap<Id, (Arc<Asset>, Arc<Raster>)>,
     masks: HashMap<Id, Fitted>,
     wholes: HashMap<Id, Whole>,
+    glows: HashMap<Id, Glowing>,
+}
+
+/// 仕上げの、下の絵をぼかした物。
+struct Glowing {
+    /// ぼかす前の、下の絵
+    under: Scene,
+    /// ぼかし方に効く値だけを残した設定
+    finish: Finish,
+    source: Source,
+    glow: Arc<Glow>,
+}
+
+/// 画面の、どこを組み立てているか。
+#[derive(Clone)]
+struct Stage {
+    w: u32,
+    h: u32,
+    background: Option<Color>,
+    /// 外側の、もう重ねた物。中だけで重ねるフォルダでは空
+    under: Vec<scene::Node>,
+    /// 中だけで重ねるフォルダの外も含めた、下にある物と画面の色。線の色に使う
+    below: Vec<scene::Node>,
+    paper: Option<Color>,
+    /// 外側のフォルダが、全部見えているか
+    seen: bool,
 }
 
 impl Renderer {
     pub fn new(fonts: Arc<Fonts>) -> Self {
-        Renderer { fonts, ghost: None, leaves: HashMap::new(), layouts: HashMap::new(), assets: HashMap::new(), masks: HashMap::new(), wholes: HashMap::new() }
+        Renderer {
+            fonts,
+            ghost: None,
+            leaves: HashMap::new(),
+            layouts: HashMap::new(),
+            assets: HashMap::new(),
+            masks: HashMap::new(),
+            wholes: HashMap::new(),
+            glows: HashMap::new(),
+        }
     }
 
     /// 文字の配置。変わっていなければ前の結果を返す。
@@ -132,6 +169,7 @@ impl Renderer {
                 })
             }
             Content::Shape(s) => Some(s.rect()),
+            Content::Finish(_) => None,
             Content::Paint { px } => px.ink().map(|[a, b, c, d]| Rect::new(a as f64, b as f64, c as f64, d as f64)),
             Content::Folder(_) => None,
         }
@@ -196,7 +234,11 @@ impl Renderer {
         fn walk<'a>(list: &'a [Layer], leaves: &mut Vec<&'a Layer>, alive: &mut Vec<Id>) {
             for l in list {
                 alive.push(l.id);
-                if l.is_folder() { walk(l.children(), leaves, alive) } else { leaves.push(l) }
+                match &l.content {
+                    Content::Folder(f) => walk(&f.children, leaves, alive),
+                    Content::Finish(_) => {}
+                    _ => leaves.push(l),
+                }
             }
         }
         doc.screens.iter().for_each(|s| walk(&s.layers, &mut leaves, &mut alive));
@@ -204,6 +246,7 @@ impl Renderer {
         self.layouts.retain(|id, _| alive.contains(id));
         self.masks.retain(|id, _| alive.contains(id));
         self.wholes.retain(|id, _| alive.contains(id));
+        self.glows.retain(|id, _| alive.contains(id));
         self.assets.retain(|id, _| doc.assets.contains_key(id));
         for (id, a) in &doc.assets {
             if self.assets.get(id).is_none_or(|(old, _)| old != a) {
@@ -238,7 +281,13 @@ impl Renderer {
             })
             .collect();
         self.leaves.extend(done);
-        doc.screens.iter().map(|s| Scene { width: s.width, height: s.height, background: s.background, nodes: self.nodes(doc, &s.layers, [0, 0]) }).collect()
+        doc.screens
+            .iter()
+            .map(|s| {
+                let stage = Stage { w: s.width, h: s.height, background: s.background, under: vec![], below: vec![], paper: s.background, seen: true };
+                Scene { width: s.width, height: s.height, background: s.background, nodes: self.nodes(doc, &s.layers, [0, 0], &stage) }
+            })
+            .collect()
     }
 
     /// 端数だけにした位置と、整数ぶんの位置。
@@ -279,7 +328,7 @@ impl Renderer {
             self.masks.insert(l.id, Fitted { src: src.clone(), m, clip: [0; 4], out: src.clone() });
             return Some(Veil { px: src, x: near(c[4]), y: near(c[5]) });
         }
-        let whole = if l.is_folder() { [c[4].floor(), c[5].floor()] } else { [0.0; 2] };
+        let whole = if l.floats() { [c[4].floor(), c[5].floor()] } else { [0.0; 2] };
         let at = Veil { px: src.clone(), x: whole[0] as f32, y: whole[1] as f32 };
         let m = Affine::translate((-whole[0], -whole[1])) * m;
         let clip = self.clip(doc, l, whole);
@@ -297,7 +346,10 @@ impl Renderer {
     /// マスクが要る範囲。中身の外側まで作っても使わない。
     fn clip(&mut self, doc: &Document, l: &Layer, whole: [f64; 2]) -> [i32; 4] {
         let spread = 2.0 + l.effects.blur * 3.0;
-        let r = if l.is_folder() {
+        let r = if l.finish().is_some() {
+            // 仕上げは、画面の全体に掛かる
+            doc.place(l.id).and_then(|p| doc.screen(p.screen)).map(|s| Rect::new(0.0, 0.0, s.width as f64, s.height as f64) - gd_core::kurbo::Vec2::new(whole[0], whole[1]))
+        } else if l.is_folder() {
             let mut b: Option<Rect> = None;
             for c in l.children() {
                 let one = self.bounds(doc, c).map(|r| r.inflate(c.effects.stroke_width() + spread, c.effects.stroke_width() + spread));
@@ -319,26 +371,111 @@ impl Renderer {
         r.map_or([0; 4], |r| warp::reach(Affine::IDENTITY, [r.x0.floor() as i32, r.y0.floor() as i32, r.x1.ceil() as i32, r.y1.ceil() as i32], 1.0))
     }
 
-    fn nodes(&mut self, doc: &Document, list: &[Layer], at: [i32; 2]) -> Vec<scene::Node> {
-        list.iter()
-            .filter_map(|l| {
-                let edge = l.effects.has_edge();
-                let veil = self.veil(doc, l);
-                if !l.is_folder() {
-                    let whole = Self::split(l).1;
-                    let at = [at[0] + whole[0], at[1] + whole[1]];
-                    let leaf = self.leaves.get(&l.id)?;
-                    let body = scene::Body::Leaf { raster: leaf.raster.clone(), x: at[0] + leaf.offset[0], y: at[1] + leaf.offset[1] };
-                    return Some(scene::Node::new(l, body, veil.filter(|_| !edge).map(|v| v.moved(at)), None, self.ghost));
+    fn nodes(&mut self, doc: &Document, list: &[Layer], at: [i32; 2], stage: &Stage) -> Vec<scene::Node> {
+        let mut out: Vec<scene::Node> = vec![];
+        let flat = unfold(list);
+        let list = flat.as_deref().unwrap_or(list);
+        for (i, l) in list.iter().enumerate() {
+            let edge = l.effects.has_edge();
+            let veil = self.veil(doc, l);
+            if let Content::Finish(f) = &l.content {
+                let glow = if f.kind.needs_blur() && l.visible && stage.seen { self.glow(l, f, &out, stage) } else { None };
+                let body = scene::Body::Finish(Arc::new(Ready::new(f, stage.w, stage.h, glow)));
+                out.push(scene::Node::new(l, body, veil.map(|v| v.moved(at)), None, self.ghost));
+                continue;
+            }
+            if !l.is_folder() {
+                let whole = Self::split(l).1;
+                let at = [at[0] + whole[0], at[1] + whole[1]];
+                let Some(leaf) = self.leaves.get(&l.id) else { continue };
+                let body = scene::Body::Leaf { raster: leaf.raster.clone(), x: at[0] + leaf.offset[0], y: at[1] + leaf.offset[1] };
+                out.push(scene::Node::new(l, body, veil.filter(|_| !edge).map(|v| v.moved(at)), None, self.ghost));
+                continue;
+            }
+            let d = shift(l);
+            let at = [at[0] + d[0], at[1] + d[1]];
+            let own = l.blend != BlendMode::PassThrough || scene::stands_alone(l) || l.clip || list.get(i + 1).is_some_and(|c| c.clip);
+            let mut inner = Stage { under: vec![], below: vec![], seen: stage.seen && l.visible, background: stage.background.filter(|_| !own), ..*stage };
+            // 下の絵をぼかす仕上げが中にある時だけ、下の物を渡す
+            if blurs(l) {
+                if !own {
+                    inner.under = stage.under.iter().chain(&out).cloned().collect();
                 }
-                let d = shift(l);
-                let at = [at[0] + d[0], at[1] + d[1]];
-                let children = self.nodes(doc, l.children(), at);
-                let veil = veil.map(|v| v.moved(at));
-                let baked = (edge || l.effects.blur > 0.0).then(|| self.whole(l, &children, veil.clone().filter(|_| edge)));
-                Some(scene::Node::new(l, scene::Body::Group(children), veil.filter(|_| !edge), baked, self.ghost))
-            })
-            .collect()
+                inner.below = stage.below.iter().chain(&out).cloned().collect();
+            }
+            let children = self.nodes(doc, l.children(), at, &inner);
+            let veil = veil.map(|v| v.moved(at));
+            let baked = (edge || l.effects.blur > 0.0).then(|| self.whole(l, &children, veil.clone().filter(|_| edge)));
+            out.push(scene::Node::new(l, scene::Body::Group(children), veil.filter(|_| !edge), baked, self.ghost));
+        }
+        out
+    }
+
+    /// 仕上げ`l`の下に重なった絵を、縮めてぼかす。下の絵が変わらなければ、前の結果を使う。
+    fn glow(&mut self, l: &Layer, f: &Finish, out: &[scene::Node], stage: &Stage) -> Option<Arc<Glow>> {
+        let base = scene::under_clip(out).filter(|_| l.clip);
+        let all = |n: usize| stage.under.iter().chain(&out[..n]).cloned().collect();
+        let (nodes, background) = match (f.kind, base) {
+            // 線の下にある塗りの色を使う
+            (FinishKind::Trace, Some(b)) => (stage.below.iter().chain(&out[..b]).cloned().collect(), stage.paper),
+            (FinishKind::Trace, None) => return None,
+            (_, Some(b)) => (scene::clip_scope(&out[b..]), None),
+            (_, None) => (all(out.len()), stage.background),
+        };
+        let under = Scene { width: stage.w, height: stage.h, background, nodes };
+        let finish = Finish { power: 1.0, at: [0.0; 2], angle: 0.0, vary: 0.0, from: if f.kind == FinishKind::Bloom { f.from } else { 0.0 }, ..f.clone() };
+        let level = Source::level_for(&finish);
+        let old = self.glows.get(&l.id).filter(|o| o.source.level == level && (o.under.width, o.under.height) == (stage.w, stage.h));
+        let part = old.map(|o| under.changed(&o.under));
+        if let (Some(o), Some(None)) = (old, part)
+            && o.finish == finish
+        {
+            return Some(o.glow.clone());
+        }
+        let source = match (old, part) {
+            (Some(o), Some(None)) => o.source.clone(),
+            (o, r) => {
+                let (w, h) = under.size_at(level);
+                let px = under.small(level, o.zip(r.flatten()).map(|(o, r)| (&**o.source.px, r)));
+                Source { level, w: w as usize, h: h as usize, px: Arc::new(px) }
+            }
+        };
+        let since = old.filter(|o| o.finish == finish).zip(part.flatten()).map(|(o, r)| (&o.glow, r));
+        let glow = Arc::new(source.glow(&finish, since));
+        self.glows.insert(l.id, Glowing { under, finish, source, glow: glow.clone() });
+        Some(glow)
+    }
+
+    /// 仕上げのレイヤーを、同じ見た目になる絵のレイヤーに置き換えた作品。仕上げを知らない形式で書き出す時に使う。
+    /// 画面`screen`に仕上げがなければNone。
+    pub fn settle(&mut self, doc: &Document, screen: usize) -> Option<Document> {
+        let mut doc = doc.clone();
+        spread(&mut doc.screens[screen].layers);
+        let doc = &doc;
+        let mut ids = vec![];
+        doc.screens[screen].layers.iter().for_each(|l| l.visit(&mut |l| ids.extend(l.finish().map(|_| l.id))));
+        if ids.is_empty() {
+            return None;
+        }
+        let scene = self.scenes(doc).swap_remove(screen);
+        let mut out = doc.clone();
+        for id in ids {
+            // 隠してある物は、空の絵にする
+            let shown = doc.layer(id).is_some_and(|l| l.visible);
+            let px = scene.coat(id).filter(|_| shown);
+            let asset = px.map(|px| {
+                let a = out.new_id();
+                let name = doc.layer(id).map_or(String::new(), |l| doc.layer_name(l));
+                out.assets.insert(a, Arc::new(Asset { name, width: scene.width, height: scene.height, cut: None, origin: [0, 0], source: None, pixels: Arc::new(px) }));
+                a
+            });
+            let name = doc.layer(id).map(|l| doc.layer_name(l)).unwrap_or_default();
+            if let Some(l) = out.layer_mut(id) {
+                l.content = asset.map_or_else(|| Content::Paint { px: Arc::default() }, |asset| Content::Image { asset, nine: None });
+                (l.name, l.xf, l.effects) = (name, Xf::default(), Effects::default());
+            }
+        }
+        Some(out)
     }
 
     /// フォルダを1枚の絵にして、縁取りやぼかしを付ける。中身ごと動かしただけなら、前の結果をずらして使う。
@@ -397,6 +534,51 @@ impl Renderer {
         let q = at.inverse() * p;
         m.hide.get(q.x.floor() as i32, q.y.floor() as i32)[0] > 240
     }
+}
+
+/// クリッピングした「通過」のフォルダに仕上げが入っている時は、中の物を1つずつクリッピングした物とみなす。
+/// フォルダの中だけで重ねると、掛ける相手がなくなってしまう。
+fn unfold(list: &[Layer]) -> Option<Vec<Layer>> {
+    let loose = |l: &Layer| {
+        let bare = l.clip && l.is_folder() && l.blend == BlendMode::PassThrough && !scene::stands_alone(l);
+        bare && l
+            .children()
+            .iter()
+            .any(|c| !c.clip && (c.finish().is_some() || c.is_folder() && c.blend == BlendMode::PassThrough && unfold(&[Layer { clip: true, ..c.clone() }]).is_some()))
+    };
+    if !list.iter().any(loose) {
+        return None;
+    }
+    let mut out = vec![];
+    for l in list {
+        if !loose(l) {
+            out.push(l.clone());
+            continue;
+        }
+        for c in l.children() {
+            let mut c = c.clone();
+            (c.clip, c.visible, c.opacity) = (true, c.visible && l.visible, c.opacity * l.opacity);
+            if c.floats() && c.mask.is_none() {
+                c.mask.clone_from(&l.mask);
+            }
+            out.push(c);
+        }
+    }
+    Some(unfold(&out).unwrap_or(out))
+}
+/// `unfold`を、フォルダの中まで行う。
+fn spread(list: &mut Vec<Layer>) {
+    if let Some(l) = unfold(list) {
+        *list = l;
+    }
+    list.iter_mut().filter_map(Layer::children_mut).for_each(spread);
+}
+
+/// 下の絵をぼかす仕上げが、中にあるか。
+fn blurs(l: &Layer) -> bool {
+    let mut any = false;
+    l.visit(&mut |l| any |= l.finish().is_some_and(|f| f.kind.needs_blur()));
+    any
 }
 
 /// 囲んだ所だけを残した物の、残した範囲（画面座標）。

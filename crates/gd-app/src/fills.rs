@@ -1,7 +1,7 @@
 //! 塗りの変え方。1色・グラデーション・柄の切り替えと、色の並びの編集。
 
 use eframe::egui::{self, Align as EAlign, Color32, CursorIcon, Layout, Mesh, Rect, Response, RichText, Sense, Stroke as Pen, StrokeKind, Ui, pos2, vec2};
-use gd_core::{Color, Content, Document, Fill, Layer, Shape, Stops, Tile, Xf};
+use gd_core::{Color, Content, Document, Fill, FinishKind, Layer, Shape, Stops, Tile, Xf};
 
 use crate::{
     App,
@@ -161,7 +161,7 @@ impl App {
     }
 
     /// 色の並び。つまみを押すとその色を変えられ、帯を押すと色が増える。
-    fn ramp_box(&mut self, ui: &mut Ui, f: &Fill) {
+    pub fn ramp_box(&mut self, ui: &mut Ui, f: &Fill) {
         let p = pal(ui);
         let stops = f.stops();
         let n = stops.len();
@@ -283,6 +283,17 @@ impl App {
         if t.sel.is_empty() {
             self.backdrop = Some(fill);
             return self.say_with("塗る相手がありません。文字・図形・絵を選んでから押してください".into(), "画面いっぱいに敷く", Cmd::Backdrop);
+        }
+        if let Some(f) = t.one().and_then(Layer::finish) {
+            // 仕上げには、使える塗りが決まっている
+            let kind = f.kind;
+            let ok = matches!(fill, Fill::Gradient { .. }) && matches!(kind, FinishKind::Tint | FinishKind::Map | FinishKind::Wash);
+            if !ok {
+                return self.say(format!("「{}」には、その見本は使えません。色は、カラーサークルで選べます", kind.name()));
+            }
+            t.edit_sel(&format!("「{name}」の色にする"), None, |l| l.fill_mut().into_iter().for_each(|f| *f = fill));
+            t.target = Target::Fill;
+            return;
         }
         let sel = t.sel.clone();
         let boxes: Vec<_> = sel.iter().map(|&i| (i, t.bounds(i), t.origin(i))).collect();

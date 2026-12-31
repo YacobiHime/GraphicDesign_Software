@@ -48,11 +48,11 @@ impl Document {
         let part = self.make_part(&[id])?;
         // 縁取りや影は、枠の外側に付ける。形に付けたままだと、入れた絵がその上にはみ出す
         let shape = self.layer_mut(id)?;
-        let Effects { strokes, shadow, glow, inner, bevel, .. } = &mut shape.effects;
-        let (strokes, shadow, glow, inner, bevel) = (std::mem::take(strokes), shadow.take(), glow.take(), inner.take(), bevel.take());
+        let Effects { strokes, shadow, glow, inner, bevel, rim, .. } = &mut shape.effects;
+        let (strokes, shadow, glow, inner, bevel, rim) = (std::mem::take(strokes), shadow.take(), glow.take(), inner.take(), bevel.take(), rim.take());
         let sharp = strokes.iter().any(|s| s.corner == Corner::Sharp).then(|| self.sharp_edge(id, strokes.clone())).flatten();
         let l = self.layer_mut(part)?;
-        l.effects = Effects { shadow, glow, inner, bevel, ..std::mem::take(&mut l.effects) };
+        l.effects = Effects { shadow, glow, inner, bevel, rim, ..std::mem::take(&mut l.effects) };
         match (sharp, &mut l.content) {
             (Some(s), Content::Folder(f)) => f.children.push(s),
             _ => l.effects.strokes = strokes,

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use common::*;
 use eframe::egui::{Key, Modifiers};
 use egui_kittest::Harness;
-use gd_app::{App, commands::Cmd};
+use gd_app::{App, commands::Cmd, library::Page};
 use gd_core::*;
 use gd_text::Fonts;
 
@@ -540,4 +540,94 @@ fn pictures_of_logos() {
     s.run(Cmd::Bevel);
     s.run(Cmd::Inner);
     s.shot(&d, "7-joined");
+}
+
+#[test]
+#[ignore = "人が見るための絵を作る"]
+fn pictures_of_finishes() {
+    let Some((mut s, d)) = begin() else { return };
+    let mut doc = Document::new("一枚絵", 1280, 720, Some(Color::WHITE));
+    let art = art::art(&mut doc, 1.0);
+    let (line, paint): (Vec<_>, Vec<_>) = art.into_iter().partition(|l| l.name.contains('線') || l.name == "口" || l.name == "まつげ");
+    let folder = |d: &mut Document, name: &str, list| Layer { name: name.into(), ..Layer::new(d.new_id(), Content::Folder(Folder { open: false, ..Folder::new(list) })) };
+    let (a, b) = (folder(&mut doc, "塗り", paint), folder(&mut doc, "線画", line));
+    let (paint, lines) = (a.id, b.id);
+    doc.screens[0].layers = vec![a, b];
+    s.open("一枚絵", doc);
+    s.run(Cmd::Fit);
+    s.press("絵に仕上げを掛ける");
+    s.steps(30);
+    s.shot(&d, "1-book");
+    s.press("仕上げ アニメの夕方");
+    s.steps(30);
+    s.shot(&d, "2-set");
+    s.app().book.as_mut().unwrap().query = "差し込む".into();
+    s.press("仕上げ 差し込む光");
+    s.steps(30);
+    s.shot(&d, "3-rays");
+    s.run(Cmd::Book(Page::Finish));
+    s.tab().select(vec![lines]);
+    s.run(Cmd::LineTone);
+    s.shot(&d, "4-trace");
+    s.run(Cmd::Finish(FinishKind::Tint));
+    s.shot(&d, "5-tint");
+    s.run(Cmd::Finish(FinishKind::Wash));
+    s.shot(&d, "6-wash");
+    s.run(Cmd::Finish(FinishKind::Map));
+    s.shot(&d, "7-map");
+    s.run(Cmd::Finish(FinishKind::Flare));
+    s.shot(&d, "8-flare");
+    s.tab().select(vec![paint]);
+}
+
+#[test]
+#[ignore = "人が見るための絵を作る"]
+fn pictures_of_variants() {
+    let Some((mut s, d)) = begin() else { return };
+    let mut doc = Document::new("立ち絵", 1280, 720, None);
+    let mut art = art::art(&mut doc, 1.0);
+    art.iter().for_each(|l| println!("{}", l.name));
+    let mut take = |names: &[&str]| {
+        let (a, b): (Vec<_>, Vec<_>) = std::mem::take(&mut art).into_iter().partition(|l| names.iter().any(|n| l.name.contains(n)));
+        art = b;
+        a
+    };
+    let back = take(&["空", "雲", "山", "丘", "家", "壁", "屋根", "窓", "草", "地面"]);
+    drop(back);
+    let mouth = take(&["口"]);
+    let folder =
+        |d: &mut Document, name: &str, one: bool, list| Layer { name: name.into(), ..Layer::new(d.new_id(), Content::Folder(Folder { one, open: one, ..Folder::new(list) })) };
+    let mut list = vec![];
+    for (i, (name, bend)) in [("笑顔", 1.0), ("びっくり", 1.6), ("むっとする", 0.6)].into_iter().enumerate() {
+        let mut m = mouth.clone();
+        for l in &mut m {
+            (l.id, l.name, l.visible) = (doc.new_id(), name.into(), i == 0);
+            l.xf.sy = bend;
+        }
+        list.append(&mut m);
+    }
+    let face = folder(&mut doc, "表情", true, list);
+    let mut ribbons = take(&["リボン"]);
+    ribbons.iter_mut().for_each(|l| l.name = "赤いリボン".into());
+    let mut blue = ribbons.clone();
+    for l in &mut blue {
+        (l.id, l.visible, l.name) = (doc.new_id(), false, "青いリボン".into());
+        l.fill_mut().into_iter().for_each(|f| *f = Fill::Solid(Color::hex(0x3b6fd8)));
+    }
+    ribbons.extend(blue);
+    let ribbon = folder(&mut doc, "リボン", true, ribbons);
+    let rest = std::mem::take(&mut art);
+    let mut body = folder(&mut doc, "体", false, rest);
+    body.effects.rim = Some(Rim { width: 9.0, blur: 4.0, ..Default::default() });
+    let ids = (body.id, face.id);
+    doc.screens[0].layers = vec![body, ribbon, face];
+    s.open("立ち絵", doc);
+    s.run(Cmd::Fit);
+    s.shot(&d, "v1-screen");
+    s.tab().select(vec![ids.1]);
+    s.shot(&d, "v2-folder");
+    s.tab().select(vec![ids.0]);
+    s.shot(&d, "v3-rim");
+    s.run(Cmd::ExportVariants);
+    s.shot(&d, "v4-export");
 }

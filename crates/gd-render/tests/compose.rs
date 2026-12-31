@@ -457,3 +457,22 @@ fn colored_letters_share_the_edges() {
     let (min, max) = (reds.iter().min().unwrap(), reds.iter().max().unwrap());
     assert!(reds.len() > 200 && *min >= 108 && *max <= 192, "2文字目だけが赤い: {} {min} {max}", reds.len());
 }
+
+#[test]
+fn rim_light_falls_on_the_side_of_the_light() {
+    for (angle, lit, dark) in [(0.0, (40, 22), (40, 57)), (90.0, (57, 40), (22, 40)), (180.0, (40, 57), (40, 22)), (-90.0, (22, 40), (57, 40))] {
+        for picture in [false, true] {
+            let mut t = Bench::new(80, 80, None);
+            let l = if picture {
+                t.image(40, 40, |_, _| [40, 40, 80, 255])
+            } else {
+                t.push(Content::Shape(Shape { w: 40.0, h: 40.0, fill: Fill::Solid(Color([40, 40, 80, 255])), ..Default::default() }))
+            };
+            l.xf = Xf::at(20.0, 20.0);
+            l.effects.rim = Some(Rim { angle, width: 6.0, blur: 0.0, opacity: 1.0, color: Color::hex(0xffe0a0) });
+            near(t.at(lit.0, lit.1), [255, 224, 160, 255]);
+            near(t.at(dark.0, dark.1), [40, 40, 80, 255]);
+            assert_eq!((t.at(40, 40), t.at(18, 40)[3]), ([40, 40, 80, 255], 0));
+        }
+    }
+}

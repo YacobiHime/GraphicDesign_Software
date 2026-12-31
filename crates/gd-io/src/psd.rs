@@ -180,10 +180,11 @@ impl PsdFile {
 
     /// レイヤーを分けて、1つのフォルダとして作品に入れる。まだどこにも置かれていない。
     pub fn to_folder(&self, doc: &mut Document, path: &Path) -> Layer {
-        let children = self.layers.iter().map(|l| build(l, doc, path, &mut HashMap::new(), &mut 0)).collect();
+        let mut inside = Folder::new(self.layers.iter().map(|l| build(l, doc, path, &mut HashMap::new(), &mut 0)).collect());
+        inside.read_marks();
         let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let id = doc.new_id();
-        let mut f = Layer::new(id, Content::Folder(Folder { psd: Some(path.to_owned()), ..Folder::new(children) }));
+        let mut f = Layer::new(id, Content::Folder(Folder { psd: Some(path.to_owned()), ..inside }));
         f.name = name;
         f
     }
@@ -220,8 +221,12 @@ fn build(l: &PsdLayer, doc: &mut Document, path: &Path, old: &mut Old, kept: &mu
         Kind::Folder { children, open } => {
             let open = before.as_ref().map_or(*open, |b| if let Content::Folder(f) = &b.content { f.open } else { *open });
             let part = before.as_ref().and_then(|b| b.part().cloned());
-            let children = children.iter().map(|c| build(c, doc, path, old, kept)).collect();
-            Content::Folder(Folder { open, psd_key: Some(l.key.clone()), part, ..Folder::new(children) })
+            let mut inside = Folder::new(children.iter().map(|c| build(c, doc, path, old, kept)).collect());
+            match &before {
+                Some(b) => stay(b, &mut inside),
+                None => inside.read_marks(),
+            }
+            Content::Folder(Folder { open, psd_key: Some(l.key.clone()), part, ..inside })
         }
         Kind::Pixels { x, y, width, height, pixels } => {
             let source = Some(Source { path: path.to_owned(), layer: Some(l.key.clone()) });
@@ -254,6 +259,15 @@ fn build(l: &PsdLayer, doc: &mut Document, path: &Path, old: &mut Old, kept: &mu
     n.name.clone_from(&l.name);
     (n.visible, n.opacity, n.fill, n.ps_alpha, n.blend, n.clip) = (l.visible, l.opacity, l.fill, l.ps_alpha, l.blend, l.clip);
     n
+}
+
+/// 差分のフォルダでは、PSDを読み直しても、こちらで選んでいる物を見せたままにする。
+fn stay(before: &Layer, new: &mut Folder) {
+    new.one = before.is_variant();
+    let now = before.options().find(|o| o.visible).map(|o| o.id);
+    if new.one {
+        new.children.iter_mut().filter(|l| l.is_option()).for_each(|l| l.visible = Some(l.id) == now);
+    }
 }
 
 fn psd_key(l: &Layer, doc: &Document) -> Option<String> {
@@ -296,7 +310,8 @@ impl Refresh {
             });
         }
         for id in folders {
-            let Some(before) = doc.layer(id).map(|l| l.children().to_vec()) else { continue };
+            let Some(root) = doc.layer(id).cloned() else { continue };
+            let before = root.children().to_vec();
             let (mut old, mut own) = (Old::new(), vec![]);
             take_apart(&before, None, doc, &mut old, &mut own);
             let known: HashSet<String> = old.keys().cloned().collect();
@@ -318,8 +333,10 @@ impl Refresh {
             for (below, layer) in own {
                 put_back(&mut children, below.as_ref(), layer, doc);
             }
+            let mut inside = Folder::new(children);
+            stay(&root, &mut inside);
             if let Some(c) = doc.layer_mut(id).and_then(Layer::children_mut) {
-                *c = children;
+                *c = inside.children;
             }
             out.updated += 1;
         }

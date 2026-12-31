@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 use kurbo::{Affine, BezPath, Cap, Join, PathEl, Point, Rect, Shape as _, StrokeOpts, Vec2};
 use serde::{Deserialize, Serialize};
 
-use crate::{Bend, BlendMode, Cells, Color, Effects, Fill, Mark, Nine, Part, Tile};
+use crate::{Bend, BlendMode, Cells, Color, Effects, Fill, Finish, Mark, Nine, Part, Tile};
 
 pub type Id = u64;
 
@@ -502,10 +502,13 @@ pub struct Folder {
     /// 部品なら、その設定
     #[serde(default)]
     pub part: Option<Part>,
+    /// 中身を1つだけ見せる（差分）
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub one: bool,
 }
 impl Folder {
     pub fn new(children: Vec<Layer>) -> Self {
-        Folder { children, open: true, psd: None, psd_key: None, part: None }
+        Folder { children, open: true, psd: None, psd_key: None, part: None, one: false }
     }
 }
 fn yes() -> bool {
@@ -527,6 +530,8 @@ pub enum Content {
         #[serde(skip)]
         px: Arc<Cells<4>>,
     },
+    /// 下にある絵の全体に掛ける仕上げ。自分の形はない
+    Finish(Finish),
     Folder(Folder),
 }
 
@@ -564,6 +569,9 @@ pub struct Layer {
     /// 連動する部品の中で、対になる物どうしが持つ同じ番号
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub twin: Option<Id>,
+    /// 差分のフォルダの中で、切り替えに入れずにいつも見せる
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep: bool,
     pub content: Content,
 }
 
@@ -593,6 +601,7 @@ impl Layer {
             export: None,
             mask: None,
             twin: None,
+            keep: false,
             content,
         }
     }
@@ -612,11 +621,19 @@ impl Layer {
     pub fn is_folder(&self) -> bool {
         matches!(self.content, Content::Folder(_))
     }
+    /// 自分の位置がなく、マスクを画面の座標で持つ物か。
+    pub fn floats(&self) -> bool {
+        matches!(self.content, Content::Folder(_) | Content::Finish(_))
+    }
+    pub fn finish(&self) -> Option<&Finish> {
+        if let Content::Finish(f) = &self.content { Some(f) } else { None }
+    }
 
     pub fn fill_mut(&mut self) -> Option<&mut Fill> {
         match &mut self.content {
             Content::Text(t) => Some(&mut t.fill),
             Content::Shape(s) => Some(&mut s.fill),
+            Content::Finish(f) if f.kind.has_color() => Some(&mut f.fill),
             _ => None,
         }
     }
@@ -624,6 +641,7 @@ impl Layer {
         match &self.content {
             Content::Text(t) => Some(&t.fill),
             Content::Shape(s) => Some(&s.fill),
+            Content::Finish(f) if f.kind.has_color() => Some(&f.fill),
             _ => None,
         }
     }
@@ -650,7 +668,7 @@ impl Layer {
     /// マスクの土台の座標から、画面座標へ。文字や図形の大きさを変えると、マスクも一緒に伸びる。
     fn mask_base(&self, xf: &Xf) -> Affine {
         let size = match &self.content {
-            Content::Folder(_) => return Affine::IDENTITY,
+            Content::Folder(_) | Content::Finish(_) => return Affine::IDENTITY,
             Content::Text(t) => (t.size, t.size),
             Content::Shape(s) => (s.w, s.h),
             _ => (1.0, 1.0),
@@ -667,7 +685,7 @@ impl Layer {
     }
     /// 新しいマスク。拡大して見せているレイヤーでも、粗くならない細かさにする。
     pub fn new_mask(&self) -> Mask {
-        let m = if self.is_folder() {
+        let m = if self.floats() {
             Affine::IDENTITY
         } else {
             let k = (self.xf.sx * self.xf.sy).abs().sqrt().max(1.0);
@@ -684,9 +702,9 @@ impl Layer {
             mask.at = base.inverse() * m;
         }
     }
-    /// フォルダには自分の位置がないので、マスクだけを動かす。
+    /// フォルダと仕上げには自分の位置がないので、マスクだけを動かす。
     pub(crate) fn move_mask(&mut self, m: Affine) {
-        if self.is_folder()
+        if self.floats()
             && let Some(mask) = &mut self.mask
         {
             mask.at = m * mask.at;
@@ -939,6 +957,7 @@ impl Document {
             }
             .into(),
             Content::Paint { .. } => "描いた絵".into(),
+            Content::Finish(f) => f.kind.name().into(),
             Content::Folder(f) => match &f.part {
                 None => "フォルダ".into(),
                 Some(p) => {

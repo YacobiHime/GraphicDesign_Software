@@ -114,7 +114,8 @@ fn body(j: &Job) -> Option<Drawn> {
             (lines(&l.outline, l.tints(), l.bounds, &t.fill)?, true)
         }
         Content::Shape(s) => (lines(&s.outline(), None, s.rect(), &s.fill)?, true),
-        Content::Folder(_) => return None,
+        // 仕上げは、重ねる時に計算する
+        Content::Folder(_) | Content::Finish(_) => return None,
     };
     if !edge || (vector && j.veil.is_none()) {
         return Some(drawn);
@@ -272,6 +273,7 @@ fn compose(w: u32, h: u32, body: &[u8], strokes: Vec<Vec<u8>>, fx: &Effects, hol
         shape
     };
     let inner = fx.inner.map(|s| (effects::blur(body, wu, hu, s.blur.max(0.0) / 2.0), s));
+    let rim = fx.rim.map(|r| (effects::blur(body, wu, hu, r.blur.max(0.0) / 2.0), r, r.shift()));
     let slope = fx.bevel.map(|b| (effects::slope(body, wu, hu, &b), b));
     let shadow = fx.shadow.map(|s| (effects::blur(shape, wu, hu, s.blur.max(0.0) / 2.0), s));
     let glow = fx.glow.map(|g| (effects::blur(shape, wu, hu, g.blur.max(0.0) / 2.0), g));
@@ -292,6 +294,9 @@ fn compose(w: u32, h: u32, body: &[u8], strokes: Vec<Vec<u8>>, fx: &Effects, hol
         }
         if let Some((v, b)) = &slope {
             lay(f(if v[i] > 0.0 { b.light } else { b.shade }), v[i].abs() * b.power as f32);
+        }
+        if let Some((v, r, d)) = &rim {
+            lay(f(r.color), (1.0 - shifted(v, wu, hu, x as f64 - d[0], y as f64 - d[1])) * r.opacity as f32);
         }
         c
     };

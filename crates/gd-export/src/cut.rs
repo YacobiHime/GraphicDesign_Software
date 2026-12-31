@@ -122,13 +122,16 @@ pub fn cut(doc: &Document, item: &Item, scales: &[u32], fonts: &Arc<Fonts>) -> O
     }
     let texts = texts.iter().filter_map(|t| Some((t.id, r.bounds(doc, t)?))).collect();
 
+    // 中の仕上げは画面の大きさで計算するので、元の画面と同じ大きさの紙に描く
+    let size = doc.place(item.id).and_then(|p| doc.screen(p.screen)).map_or([1, 1], |s| [s.width, s.height]);
     let mut work = Document::new("", 1, 1, None);
     let mut assets = vec![];
     l.visit(&mut |l| {
         assets.extend(l.asset());
     });
     work.assets = assets.into_iter().filter_map(|a| Some((a, doc.assets.get(&a)?.clone()))).collect();
-    let mut scenes = |l: &Layer| -> Vec<gd_render::Scene> {
+    let mut scenes = |l: &Layer, k: u32| -> Vec<gd_render::Scene> {
+        (work.screens[0].width, work.screens[0].height) = (size[0].saturating_mul(k), size[1].saturating_mul(k));
         item.states
             .iter()
             .map(|&s| {
@@ -139,7 +142,7 @@ pub fn cut(doc: &Document, item: &Item, scales: &[u32], fonts: &Arc<Fonts>) -> O
     };
 
     // どの状態でも同じ大きさと位置になるよう、全部が入る範囲にする
-    let plain = scenes(&l);
+    let plain = scenes(&l, 1);
     let all = plain.iter().filter_map(|s| s.bounds()).reduce(union)?;
     if (all[2] as i64 - all[0] as i64) > LIMIT || (all[3] as i64 - all[1] as i64) > LIMIT {
         return None;
@@ -181,7 +184,7 @@ pub fn cut(doc: &Document, item: &Item, scales: &[u32], fonts: &Arc<Fonts>) -> O
             } else {
                 let mut l = l.clone();
                 l.transform(Point::ZERO, k as f64, 0.0);
-                big = scenes(&l);
+                big = scenes(&l, k);
                 &big
             };
             let q = rect.map(|v| v * k as i32);

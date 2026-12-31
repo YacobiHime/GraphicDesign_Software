@@ -7,7 +7,7 @@ use std::{
 };
 
 use gd_core::{
-    Asset, Color, Curves, Effects, Fill, Id, STYLES, Shape, TILES, Tile,
+    Asset, Coat, Color, Curves, Effects, Fill, Id, STYLES, Shape, TILES, Tile,
     brush::{Nib, Stamp},
     stock,
 };
@@ -24,16 +24,18 @@ pub enum Page {
     Style,
     Figure,
     Brush,
+    Finish,
 }
 impl Page {
     /// `(ページ, 見出し, 読み上げの名前, 中身の呼び名)`
-    pub const ALL: [(Page, &'static str, &'static str, &'static str); 6] = [
+    pub const ALL: [(Page, &'static str, &'static str, &'static str); 7] = [
         (Page::Color, "色", "色の見本", "色"),
         (Page::Ramp, "グラデ", "グラデーションの見本", "グラデーション"),
         (Page::Tile, "柄", "柄の見本", "柄"),
         (Page::Style, "スタイル", "スタイルの見本", "スタイル"),
         (Page::Figure, "図形", "図形の見本", "図形"),
         (Page::Brush, "ブラシ", "ブラシの見本", "ブラシ"),
+        (Page::Finish, "仕上げ", "仕上げの見本", "仕上げ"),
     ];
 }
 
@@ -49,6 +51,8 @@ pub enum Item {
     Figure(Shape),
     Curves(Curves),
     Brush(BrushSet),
+    /// 絵の仕上げ。長さは、短い辺が1000pxの画面に合わせた時の物
+    Finish(Vec<Coat>),
 }
 impl Item {
     pub fn page(&self) -> Option<Page> {
@@ -59,6 +63,7 @@ impl Item {
             Item::Style { .. } => Page::Style,
             Item::Figure(_) => Page::Figure,
             Item::Brush(_) => Page::Brush,
+            Item::Finish(_) => Page::Finish,
             Item::Curves(_) => return None,
         })
     }
@@ -107,6 +112,7 @@ pub fn stock() -> &'static [Entry] {
         out.extend(STYLES.iter().skip(1).map(|s| (s.name.into(), s.group, Item::Style { fill: s.fill, effects: (s.effects)(1.0) })));
         out.extend(stock::FIGURES.iter().map(|f| (f.name.into(), f.group, Item::Figure(f.shape()))));
         out.extend(crate::brushes::stock().into_iter().map(|(name, group, b)| (name.into(), group, Item::Brush(b))));
+        out.extend(gd_core::recipes().into_iter().map(|r| (r.name.into(), r.group, Item::Finish(r.coats))));
         out.into_iter().enumerate().map(|(i, (name, group, item))| Entry { id: i as u64, name, group: group.into(), item, from: None }).collect()
     })
 }
@@ -313,6 +319,7 @@ impl Library {
             Page::Style => "スタイル",
             Page::Figure => "図形",
             Page::Brush => "ブラシ",
+            Page::Finish => "仕上げ",
         };
         (n + 1..).map(|n| format!("{what} {n}")).find(|s| self.entries.iter().all(|e| e.name != *s)).unwrap_or_default()
     }

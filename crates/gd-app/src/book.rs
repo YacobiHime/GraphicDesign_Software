@@ -81,12 +81,16 @@ impl App {
                             Page::Style => "今の見た目を保存",
                             Page::Figure => "選んだ図形を保存",
                             Page::Brush => "今のブラシを保存",
+                            Page::Finish => "選んだ仕上げを保存",
                         };
                         if button(ui, what).clicked() {
                             self.keep(b.page);
                         }
                         if b.page == Page::Brush && button(ui, "選んだ絵をブラシにする").clicked() {
                             self.make_nib();
+                        }
+                        if b.page == Page::Finish {
+                            self.finish_mode(ui);
                         }
                     });
                     ui.horizontal(|ui| {
@@ -111,6 +115,7 @@ impl App {
         };
         let s = match page {
             Page::Figure => "押して選び、キャンバスで引くと描けます。".into(),
+            Page::Finish => return self.finish_note(ui),
             Page::Brush if self.tool == Tool::Eraser => "押すと、その形の消しゴムになります。".into(),
             Page::Brush => "押すと、そのブラシに持ち替えます。".into(),
             Page::Color if !self.colors_layer() => "押すと、ブラシの色になります。".into(),
@@ -130,6 +135,9 @@ impl App {
     fn book_list(&mut self, ui: &mut Ui, b: &mut Book) {
         let q = fold(&b.query);
         let page = b.page;
+        if page == Page::Finish {
+            self.start_tries(ui);
+        }
         let ok = |e: &&Entry| e.item.page() == Some(page) && (q.is_empty() || fold(&e.name).contains(&q) || fold(&e.group).contains(&q));
         let mut groups: Vec<(String, Vec<Entry>)> = vec![];
         let recent: Vec<Entry> = self.library.recent.iter().filter(ok).cloned().collect();
@@ -194,6 +202,7 @@ impl App {
             Page::Style => (4, 48.0, true),
             Page::Figure => (5, 50.0, true),
             Page::Brush => (2, 46.0, true),
+            Page::Finish => (3, 62.0, true),
         };
         let gap = if label { 6.0 } else { 4.0 };
         let w = ((ui.available_width() - gap * (cols - 1) as f32) / cols as f32).floor();
@@ -215,6 +224,10 @@ impl App {
                                 checker(ui.painter(), r, 5.0);
                             }
                             ui.painter().rect_filled(r, 3.0, color32(*c));
+                        }
+                        Item::Finish(c) => {
+                            ui.painter().rect_filled(r, 4.0, p.field);
+                            self.finish_sample(ui, e.id, c, r);
                         }
                         item => {
                             let clear = matches!(item, Item::Fill(f) if !f.is_solid());
@@ -341,7 +354,7 @@ impl App {
                 let at = ((fw - s.w) / 2.0, (fh - s.h) / 2.0);
                 layer(Content::Shape(s), at.0, at.1)
             }
-            Item::Color(_) | Item::Curves(_) | Item::Brush(_) => return ColorImage::filled([1, 1], Color32::TRANSPARENT),
+            Item::Color(_) | Item::Curves(_) | Item::Brush(_) | Item::Finish(_) => return ColorImage::filled([1, 1], Color32::TRANSPARENT),
         };
         d.screens[0].layers.push(l);
         let s = Renderer::new(self.fonts.clone()).scenes(&d).remove(0);
@@ -363,6 +376,7 @@ impl App {
             }
             Item::Curves(_) => {}
             Item::Brush(b) => self.pick_brush(&e.name, *b),
+            Item::Finish(c) => self.put_finish(&e.name, c),
         }
         self.library.used(e);
     }
@@ -407,6 +421,7 @@ impl App {
                 _ => Err("図形か、ペンで描いた線を、1つ選んでください"),
             },
             Page::Brush => Ok(Item::Brush(self.brush())),
+            Page::Finish => self.kept_finish().map(Item::Finish).ok_or("仕上げのレイヤーか、仕上げだけをまとめたフォルダを選んでください"),
         };
         let mut item = match item {
             Ok(i) => i,

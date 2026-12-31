@@ -17,6 +17,9 @@ impl Effects {
         if let Some(b) = &mut self.bevel {
             b.size *= k;
         }
+        if let Some(r) = &mut self.rim {
+            (r.width, r.blur) = (r.width * k, r.blur * k);
+        }
         self.blur *= k;
     }
 }
@@ -37,6 +40,10 @@ impl Layer {
                     (s.w, s.h, s.radius) = (s.w * k, s.h * k, s.radius * k);
                     s.line.iter_mut().for_each(|w| *w *= k);
                     s.fill.scale(k);
+                }
+                Content::Finish(f) => {
+                    f.scale(k);
+                    l.move_mask(whole);
                 }
                 Content::Folder(f) => {
                     f.part.iter_mut().for_each(|p| p.scale(k));

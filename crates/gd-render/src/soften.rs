@@ -118,3 +118,29 @@ fn once(src: &[[f32; 4]], dst: &mut [[f32; 4]], r: f32, clamp: bool) {
         (0..4).for_each(|j| sum[j] += b[j] as f64 - gone[j] as f64);
     }
 }
+
+/// アルファを掛けた色を、大きさを変えずにぼかす。外側は、端の色が続いているとみなす。
+pub(crate) fn melt(px: &mut Vec<[f32; 4]>, w: usize, h: usize, sigma: f64) {
+    if sigma < 0.05 || w == 0 || h == 0 {
+        return;
+    }
+    let r = (((4.0 * sigma * sigma + 1.0).sqrt() - 1.0) / 2.0) as f32;
+    let pass = |src: &mut Vec<[f32; 4]>, w: usize, h: usize| {
+        src.par_chunks_mut(w).for_each_init(
+            || (vec![], vec![]),
+            |(a, b), row| {
+                a.clear();
+                a.extend_from_slice(row);
+                b.resize(w, [0.0; 4]);
+                thrice(a, b, r, true);
+                row.copy_from_slice(a);
+            },
+        );
+        // 縦横を入れ替えて、次は縦をぼかす
+        let mut out = vec![[0f32; 4]; w * h];
+        out.par_chunks_mut(h).enumerate().for_each(|(x, col)| col.iter_mut().enumerate().for_each(|(y, o)| *o = src[y * w + x]));
+        *src = out;
+    };
+    pass(px, w, h);
+    pass(px, h, w);
+}

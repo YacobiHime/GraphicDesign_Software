@@ -64,9 +64,11 @@ impl App {
     }
 
     /// 上の切り替え。まるごとと素材のどちらを書き出すか。
-    pub fn export_kind(ui: &mut Ui, e: &mut ExportState) {
-        if seg(ui, &[("画面をまるごと", ""), ("ゲームの素材", "")], e.game as usize, None).is_some() {
-            e.game = !e.game;
+    pub fn export_kind(ui: &mut Ui, e: &mut ExportState, variants: bool) {
+        let list = [("画面をまるごと", ""), ("ゲームの素材", ""), ("差分の組み合わせ", "")];
+        let list = &list[..if variants || e.vary { 3 } else { 2 }];
+        if let Some(n) = seg(ui, list, if e.vary { 2 } else { e.game as usize }, None) {
+            (e.game, e.vary) = (n == 1, n == 2);
         }
         ui.add_space(8.0);
     }
@@ -75,7 +77,7 @@ impl App {
         let mut go = false;
         let close = dialog(ctx, "書き出し", vec2(900.0, 640.0), |ui| {
             egui::Frame::new().inner_margin(16).show(ui, |ui| {
-                App::export_kind(ui, e);
+                App::export_kind(ui, e, self.has_variants());
                 let all = self.game_items(&[]);
                 if all.is_empty() {
                     ui.add_space(20.0);

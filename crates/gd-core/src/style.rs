@@ -244,6 +244,30 @@ impl Shadow {
     pub const INNER: Shadow = Shadow { color: Color::BLACK, opacity: 0.45, dx: 0.0, dy: 4.0, blur: 6.0 };
 }
 
+/// 後ろや横からの光が、形の縁だけに当たった見え方（リムライト）。
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Rim {
+    pub color: Color,
+    pub opacity: f64,
+    /// 光が来る向き（度）。0で上、90で右
+    pub angle: f64,
+    pub width: f64,
+    pub blur: f64,
+}
+impl Default for Rim {
+    fn default() -> Self {
+        Rim { color: Color::hex(0xfff2cc), opacity: 0.9, angle: 50.0, width: 8.0, blur: 3.0 }
+    }
+}
+impl Rim {
+    /// 形をこれだけずらして、はみ出した所が光る。
+    pub fn shift(&self) -> [f64; 2] {
+        let a = self.angle.to_radians();
+        [-a.sin() * self.width, a.cos() * self.width]
+    }
+}
+
 /// 縁を斜めに削って、盛り上がって見せる。
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -364,6 +388,8 @@ pub struct Effects {
     pub inner: Option<Shadow>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bevel: Option<Bevel>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rim: Option<Rim>,
     pub adjust: Adjust,
     #[serde(skip_serializing_if = "Curves::is_default")]
     pub curves: Curves,
@@ -378,7 +404,7 @@ impl Effects {
     }
     /// 塗りの上に重なる効果があるか。
     pub fn has_inside(&self) -> bool {
-        self.inner.is_some() || self.bevel.is_some()
+        self.inner.is_some() || self.bevel.is_some() || self.rim.is_some()
     }
     /// 縁取りの幅の合計
     pub fn stroke_width(&self) -> f64 {

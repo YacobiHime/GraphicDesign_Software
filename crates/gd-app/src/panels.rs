@@ -36,8 +36,10 @@ pub fn kind_name(l: &Layer) -> (&'static str, &'static str) {
         Content::Shape(s) if s.kind == ShapeKind::Path && !s.closed => ("pen", "線"),
         Content::Shape(_) => ("shape", "図形"),
         Content::Paint { .. } => ("brush", "描いた絵"),
+        Content::Finish(_) => ("finish", "仕上げ"),
         Content::Folder(f) if f.part.as_ref().is_some_and(|p| p.slot) => ("image", "絵の枠"),
         Content::Folder(f) if f.part.is_some() => ("part", if f.part.as_ref().is_some_and(|p| p.states.is_some()) { "ボタン" } else { "部品" }),
+        Content::Folder(_) if crate::finishes::is_set(l) => ("finish", "仕上げ"),
         Content::Folder(_) => ("folder", "フォルダ"),
     }
 }
@@ -239,6 +241,7 @@ impl App {
                         }
                     }
                 }
+                Content::Finish(f) => self.finish_bar(ui, f, &mut run),
                 Content::Folder(f) => {
                     if l.slot().is_some() {
                         let full = self.enabled(Cmd::SlotInside);
@@ -263,7 +266,7 @@ impl App {
             if let Some(v) = Bar::new("不透明度", 0.0..=100.0, "%").width(150.0).show(ui, l.opacity * 100.0) {
                 self.tabs[self.cur].edit_sel("不透明度", Some("opacity"), |l| l.opacity = (v / 100.0).clamp(0.0, 1.0));
             }
-            if ui.available_width() > 190.0 {
+            if ui.available_width() > 190.0 && l.finish().is_none() && !crate::finishes::is_set(&l) {
                 self.align_buttons(ui, &mut run);
             }
         });
@@ -514,6 +517,8 @@ impl App {
                     Some(Content::Folder(Folder { part: Some(_), .. })) => {
                         &[("ダブルクリック", "中を編集"), ("ドラッグ", "動かす"), ("Ctrl＋Shift＋クリック", "中のものを直接選ぶ")]
                     }
+                    Some(Content::Finish(f)) if f.kind.has_spot() => &[("丸い印をドラッグ", "光や影の中心を動かす"), ("Ctrl+Z", "戻す")],
+                    Some(Content::Finish(_)) => &[("右のプロパティ", "強さや色を変える"), ("見本帳", "別の仕上げに入れ替える")],
                     Some(Content::Folder(_)) => &[("ドラッグ", "フォルダごと動かす"), ("クリック", "中のものを選ぶ"), ("Ctrl+Shift+G", "まとまりを解除")],
                     Some(_) => &[("ドラッグ", "動かす"), ("角をドラッグ", "大きさを変える"), ("Alt＋ドラッグ", "複製"), ("Shift＋クリック", "一緒に選ぶ")],
                 },
@@ -718,10 +723,9 @@ impl App {
         } else if line {
             self.set_line_color(c);
         } else if t.sel.len() > 1 {
-            t.edit_sel("色", Some("color"), |l| {
-                if let Some(f) = l.fill_mut() {
-                    *f = Fill::Solid(c)
-                }
+            t.edit_sel("色", Some("color"), |l| match &mut l.content {
+                Content::Finish(f) => f.recolor(c),
+                _ => l.fill_mut().into_iter().for_each(|f| *f = Fill::Solid(c)),
             });
         }
         (self.color, self.color_own) = (c, true);
@@ -946,6 +950,8 @@ impl App {
                 note(ui, "画素の数はそのままで、紙での大きさが変わります。赤い線は紙を切る位置で、書き出す絵には入りません。");
             });
         }
+        self.screen_variants(ui, run);
+        let t = &mut self.tabs[self.cur];
         section(ui, "背景", None, |ui| {
             if seg(ui, &[("色を付ける", ""), ("透明", "")], s.background.is_none() as usize, None).is_some() {
                 let to = if s.background.is_some() { None } else { Some(Color::WHITE) };
@@ -982,6 +988,10 @@ impl App {
     fn props_of(&mut self, ui: &mut Ui, l: &Layer, run: &mut Option<Cmd>) {
         let pro = self.set.pro;
         let cur = self.cur;
+        if let Content::Finish(f) = &l.content {
+            self.finish_props(ui, l, f, run);
+            return self.variant_props(ui, l, run);
+        }
         if let Content::Text(x) = &l.content {
             let rewrite = section(ui, "文字", Some("書き換える"), |ui| {
                 self.font_button(ui, &x.font, ui.available_width());
@@ -1019,6 +1029,8 @@ impl App {
             self.letter_props(ui, x, run);
             self.ruby_props(ui, l.id, x);
         }
+        self.set_props(ui, l, run);
+        self.variant_props(ui, l, run);
         self.paint_props(ui, l, run);
         self.part_props(ui, l, run);
         if let Some(path) = self.source_of(l) {
@@ -1323,6 +1335,7 @@ impl App {
             let items = [
                 (Cmd::Tool(Tool::Text), "text", "文字を置く"),
                 (Cmd::Place, "image", "絵を配置"),
+                (Cmd::Book(Page::Finish), "finish", "絵に仕上げを掛ける"),
                 (Cmd::Group, "folder", "フォルダにまとめる"),
                 (Cmd::Duplicate, "copy", "複製"),
                 (Cmd::Lock, if locked { "unlock" } else { "lock" }, if locked { "固定を外す" } else { "動かないように固定" }),
@@ -1475,7 +1488,17 @@ impl App {
         let eye = Rect::from_min_size(r.min, vec2(28.0, r.height()));
         let er = ui.interact(eye, res.id.with("eye"), Sense::click());
         er.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name}を{}", if l.visible { "隠す" } else { "表示する" })));
-        icon(ui.painter(), if l.visible { "eye" } else { "eyeoff" }, eye.center(), 17.0, if er.hovered() { p.acc } else { ink });
+        let option = l.is_option() && t.doc.place(id).and_then(|p| t.doc.layer(p.parent?)).is_some_and(Layer::is_variant);
+        let mark = if er.hovered() { p.acc } else { ink };
+        if option {
+            // 差分は、どれか1つを選ぶ丸い印にする
+            ui.painter().circle_stroke(eye.center(), 6.5, Pen::new(1.6, mark));
+            if l.visible {
+                ui.painter().circle_filled(eye.center(), 3.6, mark);
+            }
+        } else {
+            icon(ui.painter(), if l.visible { "eye" } else { "eyeoff" }, eye.center(), 17.0, mark);
+        }
         if er.clicked() {
             let v = !l.visible;
             self.tabs[self.cur].edit(if v { "表示する" } else { "隠す" }, None, |d| d.layer_mut(id).into_iter().for_each(|l| l.visible = v));
@@ -1504,12 +1527,16 @@ impl App {
                 ui.painter().rect_stroke(th, 0.0, Pen::new(1.0, p.line), StrokeKind::Outside);
                 x = th.right() + 7.0;
             } else {
-                icon(ui.painter(), "folder", pos2(x + 32.0, r.center().y), 20.0, ink);
+                icon(ui.painter(), if crate::finishes::is_set(&l) { "finish" } else { "folder" }, pos2(x + 32.0, r.center().y), 20.0, ink);
                 x += 48.0;
             }
         } else {
             let th = Rect::from_min_size(pos2(x, r.top() + 4.0), vec2(44.0, r.height() - 8.0));
-            checker(ui.painter(), th, 6.0);
+            if let Some(f) = l.finish() {
+                self.finish_thumb(ui, th, f, ink);
+            } else {
+                checker(ui.painter(), th, 6.0);
+            }
             if let Some(tex) = self.layer_thumb(ui, &l, th.size()) {
                 ui.painter().image(tex, th, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             }
@@ -1545,6 +1572,10 @@ impl App {
             let linked = !self.tabs[self.cur].linked(id).is_empty();
             let info = match l.part() {
                 Some(p) => format!("{}　{:.0}%{}", if p.slot { "絵の枠" } else { "部品" }, l.opacity * 100.0, if linked { "　連動" } else { "" }),
+                None if l.is_variant() => {
+                    let now = l.options().rev().find(|o| o.visible).map_or("なし".into(), |o| self.tabs[self.cur].doc.layer_name(o));
+                    format!("差分　{}", plain_name(&now))
+                }
                 None => format!("{}　{:.0}%", l.blend.name(), l.opacity * 100.0),
             };
             q.text(pos2(x, r.center().y + 2.0), Align2::LEFT_TOP, info, font(11.5), ink.gamma_multiply(0.8));
@@ -1678,7 +1709,7 @@ impl App {
             self.thumbs.layers.retain(|(uid, id), _| tabs.iter().any(|t| t.uid == *uid && t.doc.layer(*id).is_some()));
         }
         let tabs = &self.tabs;
-        self.thumbs.parts.retain(|(uid, id), _| tabs.iter().any(|t| t.uid == *uid && t.doc.is_part(*id)));
+        self.thumbs.parts.retain(|(uid, id), _| tabs.iter().any(|t| t.uid == *uid && t.doc.layer(*id).is_some()));
         if self.thumbs.stretched.as_ref().is_some_and(|(uid, ..)| !tabs.iter().any(|t| t.uid == *uid)) {
             self.thumbs.stretched = None;
         }

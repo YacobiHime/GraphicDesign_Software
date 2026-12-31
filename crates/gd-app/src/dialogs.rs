@@ -50,6 +50,9 @@ pub struct ExportState {
     pub off: Vec<Id>,
     /// 素材の見本。中身が空ならNone
     pub pics: HashMap<Id, Option<Pic>>,
+    /// 差分の組み合わせを書き出すか
+    pub vary: bool,
+    pub mix: Mix,
 }
 pub struct Pic {
     pub tex: egui::TextureHandle,
@@ -368,13 +371,16 @@ impl App {
         if self.tabs.is_empty() {
             return false;
         }
+        if e.vary {
+            return self.variant_dialog(ctx, e);
+        }
         if e.game {
             return self.game_dialog(ctx, e);
         }
         let mut go = false;
         let close = dialog(ctx, "書き出し", vec2(620.0, 600.0), |ui| {
             foot(ui, |ui| {
-                App::export_kind(ui, e);
+                App::export_kind(ui, e, self.has_variants());
                 let list = self.outputs(&[]);
                 if list.len() > 1 {
                     ui.label(RichText::new("書き出す画面").font(bold(13.0)));

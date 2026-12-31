@@ -408,12 +408,12 @@ impl App {
         if check(ui, "内側の影", l.effects.inner.is_some()) {
             *run = Some(Cmd::Inner);
         }
-        let on = t.target == Target::Inner;
+        let on = t.target;
         if let Some(s) = l.effects.inner {
             let mut set = |key: &str, f: &dyn Fn(&mut Shadow)| t.edit_sel("内側の影", Some(key), |l| l.effects.inner.iter_mut().for_each(f));
             let mut pick = false;
             ui.horizontal(|ui| {
-                pick = chip(ui, &Fill::Solid(s.color), on, "内側の影").clicked();
+                pick = chip(ui, &Fill::Solid(s.color), on == Target::Inner, "内側の影").clicked();
                 if let Some(v) = Bar::new("内側の影の濃さ", 0.0..=100.0, "%").show(ui, s.opacity * 100.0) {
                     set("inner opacity", &|s| s.opacity = (v / 100.0).clamp(0.0, 1.0));
                 }
@@ -430,6 +430,31 @@ impl App {
             }
             if pick {
                 t.target = Target::Inner;
+            }
+        }
+        if check(ui, "リムライト", l.effects.rim.is_some()) {
+            *run = Some(Cmd::Rim);
+        }
+        if let Some(r) = l.effects.rim {
+            let mut set = |key: &str, f: &dyn Fn(&mut Rim)| t.edit_sel("リムライト", Some(key), |l| l.effects.rim.iter_mut().for_each(f));
+            let mut pick = false;
+            ui.horizontal(|ui| {
+                pick = chip(ui, &Fill::Solid(r.color), on == Target::Rim, "リムライト").clicked();
+                if let Some(v) = Bar::new("リムライトの強さ", 0.0..=100.0, "%").show(ui, r.opacity * 100.0) {
+                    set("rim opacity", &|r| r.opacity = (v / 100.0).clamp(0.0, 1.0));
+                }
+            });
+            if let Some(v) = Bar::new("光が来る向き", -180.0..=180.0, "°").show(ui, r.angle) {
+                set("rim angle", &|r| r.angle = v);
+            }
+            if let Some(v) = Bar::new("光の幅", 1.0..=(r.width * 2.0).max(40.0).round(), "px").show(ui, r.width) {
+                set("rim width", &|r| r.width = v.clamp(0.5, 500.0));
+            }
+            if let Some(v) = Bar::new("光のぼかし", 0.0..=(r.blur * 2.0).max(30.0).round(), "px").show(ui, r.blur) {
+                set("rim blur", &|r| r.blur = v.clamp(0.0, 500.0));
+            }
+            if pick {
+                t.target = Target::Rim;
             }
         }
         if check(ui, "立体的な縁", l.effects.bevel.is_some()) {

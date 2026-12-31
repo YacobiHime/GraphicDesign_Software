@@ -15,7 +15,7 @@ use gd_core::{
     kurbo::{Affine, BezPath, PathEl, Point, Rect},
 };
 use gd_io::Result;
-use gd_render::{Tone, shift};
+use gd_render::{Renderer, Tone, shift};
 use gd_text::Fonts;
 use rayon::prelude::*;
 
@@ -29,6 +29,10 @@ pub struct Svg {
 
 /// 画面1つをSVGにする。
 pub fn svg(doc: &Document, screen: usize, fonts: &Arc<Fonts>) -> Result<Svg> {
+    // 仕上げは、重ねると同じ見た目になる絵に置き換える
+    let settled = Renderer::new(fonts.clone()).settle(doc, screen);
+    let finished = settled.is_some();
+    let doc = settled.as_ref().unwrap_or(doc);
     let s = &doc.screens[screen];
     let mut out = draw(doc, &s.layers, [0, 0, s.width as i32, s.height as i32], s.background, fonts)?;
     if let Some(p) = s.print {
@@ -37,7 +41,25 @@ pub fn svg(doc: &Document, screen: usize, fonts: &Arc<Fonts>) -> Result<Svg> {
         let (from, to) = (format!("width=\"{}\" height=\"{}\" viewBox", s.width, s.height), format!("width=\"{}mm\" height=\"{}mm\" viewBox", len(s.width), len(s.height)));
         out.text = out.text.replacen(&from, &to, 1);
     }
+    if finished {
+        out.notes.push("仕上げ（色味や光）は、画像にして重ねました。その所は、拡大するとぼやけます".into());
+    }
     Ok(out)
+}
+
+/// 素材1つを、`rect`の範囲のSVGにする。
+pub(crate) fn item(doc: &Document, id: Id, l: Layer, rect: [i32; 4], fonts: &Arc<Fonts>) -> Result<Svg> {
+    let Some(n) = doc.place(id).and_then(|p| doc.screens.iter().position(|s| s.id == p.screen)) else { return draw(doc, &[l], rect, None, fonts) };
+    let mut any = false;
+    l.visit(&mut |l| any |= l.finish().is_some());
+    if !any {
+        return draw(doc, &[l], rect, None, fonts);
+    }
+    let mut work = doc.clone();
+    let s = &mut work.screens[n];
+    (s.background, s.layers) = (None, vec![l]);
+    let work = Renderer::new(fonts.clone()).settle(&work, n).unwrap_or(work);
+    draw(&work, &work.screens[n].layers, rect, None, fonts)
 }
 
 /// `rect`の範囲を切り取って、SVGにする。
@@ -259,6 +281,8 @@ impl Writer<'_> {
             Content::Paint { .. } => !edge,
             // 絵の端までぴったり塗ったフォルダは、SVGのぼかしだと端が透けてしまう
             Content::Folder(_) => !edge && fx.blur <= 0.0,
+            // 先に絵に置き換えてある
+            Content::Finish(_) => return Ok(()),
         };
         let mut attr = if outer { self.look(l, false) } else { String::new() };
         let mut inner = String::new();
@@ -292,6 +316,7 @@ impl Writer<'_> {
                         inner = if m == Affine::IDENTITY { image(&s, &s.pixels)? } else { format!(r#"<g transform="{}">{}</g>"#, matrix(m), image(&s, &s.pixels)?) };
                     }
                 }
+                Content::Finish(_) => {}
                 Content::Folder(_) => {
                     self.list(&mut inner, l.children())?;
                     let look = l.part().and_then(Part::shown);
@@ -498,7 +523,7 @@ impl Writer<'_> {
         if let Content::Text(t) = &mut l.content {
             t.marks.iter_mut().for_each(|m| m.color = None);
         }
-        l.effects = Effects { inner: l.effects.inner, bevel: l.effects.bevel, ..Default::default() };
+        l.effects = Effects { inner: l.effects.inner, bevel: l.effects.bevel, rim: l.effects.rim, ..Default::default() };
         let far = self.far();
         if let Some(s) = self.b.bake(&l, far) {
             let _ = writeln!(out, "{}", image(&s, &s.pixels)?);

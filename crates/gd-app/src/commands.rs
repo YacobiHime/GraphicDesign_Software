@@ -167,6 +167,18 @@ pub enum Cmd {
     Inner,
     /// 立体的な縁
     Bevel,
+    /// 縁に当たる光
+    Rim,
+    /// 絵の全体に、仕上げを掛ける
+    Finish(FinishKind),
+    /// 線の色を、下の塗りになじませる
+    LineTone,
+    /// 中身を1つだけ見せるフォルダにする・やめる
+    Variant,
+    /// 次か前の差分を見せる
+    NextVariant,
+    PrevVariant,
+    ExportVariants,
     /// くっきり・ふんわりを決めて、ブラシを選ぶ
     Hard,
     Soft,
@@ -193,7 +205,20 @@ pub const COMMANDS: &[Info] = &[
     i(Cmd::Shadow, "影を付ける・外す", "", "ドロップシャドウ シャドウ かげ"),
     i(Cmd::Glow, "光彩を付ける・外す", "", "グロー 外側 発光 ネオン ひかり"),
     i(Cmd::Inner, "内側の影を付ける・外す", "", "シャドウ インナー シャドウ（内側） へこみ くぼみ かげ"),
+    i(Cmd::Rim, "リムライトを付ける・外す", "", "逆光 縁の光 ふちの光 光の縁 バックライト 輪郭光 照り返し"),
     i(Cmd::Bevel, "立体的な縁を付ける・外す", "", "ベベル エンボス 3D 立体 ふくらみ 浮き彫り 盛り上げる ぷっくり"),
+    i(Cmd::Book(Page::Finish), "絵に仕上げを掛ける…", "", "フィルター 撮影処理 コンポジット 調整レイヤー 色調補正 雰囲気 見本帳 エフェクト グロー効果 夕方 夜 時間帯"),
+    i(Cmd::Finish(FinishKind::Tint), "仕上げ：色味を変える", "", "調整レイヤー 色調補正 カラーバランス 夕方 夜 朝 時間帯 色かぶせ レンズフィルター"),
+    i(Cmd::Finish(FinishKind::Map), "仕上げ：明るさごとに色を置き換える", "", "グラデーションマップ 調整レイヤー セピア 白黒"),
+    i(Cmd::Finish(FinishKind::Wash), "仕上げ：色を重ねる（パラ）", "", "パラ パラフィン グラデーション 照り返し 空気遠近 フレア"),
+    i(Cmd::Finish(FinishKind::Bloom), "仕上げ：明るい所の光をにじませる", "", "グロー ブルーム 発光 透過光 グロー効果"),
+    i(Cmd::Finish(FinishKind::Soft), "仕上げ：ふんわり光らせる", "", "ディフュージョン ソフトフォーカス グロー 撮影処理 オートン"),
+    i(Cmd::Finish(FinishKind::Rays), "仕上げ：差し込む光", "", "ゴッドレイ 光芒 木漏れ日 天使のはしご 光線 入射光"),
+    i(Cmd::Finish(FinishKind::Flare), "仕上げ：レンズの光", "", "レンズフレア 逆光 ゴースト 太陽"),
+    i(Cmd::Finish(FinishKind::Shift), "仕上げ：色をずらす", "", "色収差 RGBずらし グリッチ"),
+    i(Cmd::Finish(FinishKind::Edge), "仕上げ：周りを暗くする", "", "ビネット 周辺減光 四隅"),
+    i(Cmd::Finish(FinishKind::Grain), "仕上げ：粒子を足す", "", "ノイズ ざらざら フィルム グレイン"),
+    i(Cmd::LineTone, "線の色を、下の塗りになじませる", "", "色トレス 色トレース 線画 主線 実線 カラートレス 不透明度保護 線の色"),
     i(Cmd::Gradient, "グラデーション・1色", "", "グラデ 塗り"),
     i(Cmd::Books, "見本帳を開く・閉じる", "F6", "素材 スウォッチ ライブラリ テンプレート カタログ パターン シェイプ"),
     i(Cmd::Book(Page::Color), "見本帳：色", "", "スウォッチ カラー パレット"),
@@ -297,6 +322,10 @@ pub const COMMANDS: &[Info] = &[
     i(Cmd::Backward, "後ろへ", "Ctrl+[", "重ね順 下へ"),
     i(Cmd::Front, "一番前へ", "Ctrl+Shift+]", "重ね順 最前面"),
     i(Cmd::Back, "一番後ろへ", "Ctrl+Shift+[", "重ね順 最背面"),
+    i(Cmd::Variant, "差分にする・やめる（1つだけ見せる）", "", "表情 衣装 切り替え レイヤーカンプ バリエーション 立ち絵 目パチ 口パク"),
+    i(Cmd::NextVariant, "次の差分を見せる", "", "表情 衣装 切り替え 立ち絵"),
+    i(Cmd::PrevVariant, "前の差分を見せる", "", "表情 衣装 切り替え 立ち絵"),
+    i(Cmd::ExportVariants, "差分をまとめて書き出す…", "", "表情 衣装 立ち絵 組み合わせ 一括 バリエーション 全パターン"),
     i(Cmd::Group, "フォルダにまとめる", "Ctrl+G", "グループ化 レイヤーセット"),
     i(Cmd::Ungroup, "まとまりを解除", "Ctrl+Shift+G", "グループ解除"),
     i(Cmd::Clip, "下のレイヤーでクリッピング", "Ctrl+Alt+G", "クリッピングマスク クリップ"),
@@ -354,12 +383,13 @@ pub fn info(c: Cmd) -> Option<&'static Info> {
 
 #[rustfmt::skip]
 pub const MENUS: &[(&str, &[Option<Cmd>])] = &[
-    ("ファイル", &[Some(Cmd::New), Some(Cmd::Open), Some(Cmd::Home), None, Some(Cmd::Place), Some(Cmd::LoadPack), None, Some(Cmd::Save), Some(Cmd::SaveAs), Some(Cmd::SaveTemplate), Some(Cmd::CloseTab), None, Some(Cmd::Export), Some(Cmd::ExportSelected), Some(Cmd::ExportGame), None, Some(Cmd::Settings)]),
+    ("ファイル", &[Some(Cmd::New), Some(Cmd::Open), Some(Cmd::Home), None, Some(Cmd::Place), Some(Cmd::LoadPack), None, Some(Cmd::Save), Some(Cmd::SaveAs), Some(Cmd::SaveTemplate), Some(Cmd::CloseTab), None, Some(Cmd::Export), Some(Cmd::ExportSelected), Some(Cmd::ExportGame), Some(Cmd::ExportVariants), None, Some(Cmd::Settings)]),
     ("編集", &[Some(Cmd::Undo), Some(Cmd::Redo), None, Some(Cmd::Cut), Some(Cmd::Copy), Some(Cmd::Paste), Some(Cmd::Duplicate), Some(Cmd::Delete), None, Some(Cmd::Transform), Some(Cmd::FlipH), Some(Cmd::FlipV), None, Some(Cmd::Restore), Some(Cmd::RestoreBit)]),
-    ("レイヤー", &[Some(Cmd::Forward), Some(Cmd::Backward), Some(Cmd::Front), Some(Cmd::Back), None, Some(Cmd::Group), Some(Cmd::Ungroup), Some(Cmd::Clip), Some(Cmd::Lock), Some(Cmd::Visible), None, Some(Cmd::Join(Join::Add)), Some(Cmd::Join(Join::Cut)), Some(Cmd::Join(Join::Overlap)), Some(Cmd::Join(Join::Exclude)), None, Some(Cmd::Sai), Some(Cmd::Reload), Some(Cmd::Split), None, Some(Cmd::AddScreen), Some(Cmd::DuplicateScreen), Some(Cmd::DeleteScreen)]),
+    ("レイヤー", &[Some(Cmd::Forward), Some(Cmd::Backward), Some(Cmd::Front), Some(Cmd::Back), None, Some(Cmd::Group), Some(Cmd::Ungroup), Some(Cmd::Clip), Some(Cmd::Lock), Some(Cmd::Visible), None, Some(Cmd::Variant), Some(Cmd::NextVariant), Some(Cmd::PrevVariant), None, Some(Cmd::Join(Join::Add)), Some(Cmd::Join(Join::Cut)), Some(Cmd::Join(Join::Overlap)), Some(Cmd::Join(Join::Exclude)), None, Some(Cmd::Sai), Some(Cmd::Reload), Some(Cmd::Split), None, Some(Cmd::AddScreen), Some(Cmd::DuplicateScreen), Some(Cmd::DeleteScreen)]),
     ("部品", &[Some(Cmd::MakePart), Some(Cmd::MakeButton), Some(Cmd::Slot), None, Some(Cmd::EnterPart), Some(Cmd::LeavePart), None, Some(Cmd::LinkCopy), Some(Cmd::LinkSame), Some(Cmd::Unlink), None, Some(Cmd::Slice), Some(Cmd::DropStates), None, Some(Cmd::MarkExport), Some(Cmd::ExportGame)]),
     ("選択", &[Some(Cmd::SelectAll), Some(Cmd::Deselect), None, Some(Cmd::Tool(Tool::Region)), Some(Cmd::RegionKeep), Some(Cmd::RegionCut), Some(Cmd::RegionSplit)]),
-    ("効果", &[Some(Cmd::AddStroke), Some(Cmd::Shadow), Some(Cmd::Glow), Some(Cmd::Inner), Some(Cmd::Bevel), Some(Cmd::Gradient), Some(Cmd::Blur), Some(Cmd::Line), None, Some(Cmd::ClearBack), Some(Cmd::LineOnly), Some(Cmd::CutSpot), Some(Cmd::Uncut), None, Some(Cmd::ResetAdjust), Some(Cmd::ResetCurves)]),
+    ("効果", &[Some(Cmd::AddStroke), Some(Cmd::Shadow), Some(Cmd::Glow), Some(Cmd::Inner), Some(Cmd::Bevel), Some(Cmd::Rim), Some(Cmd::Gradient), Some(Cmd::Blur), Some(Cmd::Line), None, Some(Cmd::ClearBack), Some(Cmd::LineOnly), Some(Cmd::CutSpot), Some(Cmd::Uncut), None, Some(Cmd::ResetAdjust), Some(Cmd::ResetCurves)]),
+    ("仕上げ", &[Some(Cmd::Book(Page::Finish)), None, Some(Cmd::Finish(FinishKind::Tint)), Some(Cmd::Finish(FinishKind::Map)), Some(Cmd::Finish(FinishKind::Wash)), None, Some(Cmd::Finish(FinishKind::Bloom)), Some(Cmd::Finish(FinishKind::Soft)), Some(Cmd::Finish(FinishKind::Rays)), Some(Cmd::Finish(FinishKind::Flare)), None, Some(Cmd::Finish(FinishKind::Edge)), Some(Cmd::Finish(FinishKind::Shift)), Some(Cmd::Finish(FinishKind::Grain)), None, Some(Cmd::LineTone)]),
     ("文字", &[Some(Cmd::Tool(Tool::Text)), Some(Cmd::EditText), None, Some(Cmd::Vertical), Some(Cmd::Ruby), None, Some(Cmd::Bend), Some(Cmd::Letters), Some(Cmd::Bounce), Some(Cmd::Level), None, Some(Cmd::ToShape(false)), Some(Cmd::ToShape(true))]),
     ("表示", &[Some(Cmd::ZoomIn), Some(Cmd::ZoomOut), Some(Cmd::Fit), Some(Cmd::FitScreen), Some(Cmd::Actual), None, Some(Cmd::FlipView), Some(Cmd::ResetRotation), Some(Cmd::HidePanels), Some(Cmd::Books), None, Some(Cmd::LayersSide), Some(Cmd::Look), Some(Cmd::Labels), Some(Cmd::Pro)]),
     ("ヘルプ", &[Some(Cmd::Find), Some(Cmd::Keys), Some(Cmd::Practice), None, Some(Cmd::Inspect)]),
@@ -422,7 +452,39 @@ impl App {
         let one = t.one();
         let is_text = one.is_some_and(|l| matches!(l.content, Content::Text(_)));
         let source = one.and_then(|l| self.source_of(l));
+        // 仕上げには自分の形がないので、縁取りや素材にする命令は使えない
+        let formless = !t.sel.is_empty() && t.sel.iter().all(|&i| t.doc.layer(i).is_some_and(|l| l.finish().is_some()));
+        if formless
+            && matches!(
+                c,
+                Cmd::AddStroke
+                    | Cmd::Shadow
+                    | Cmd::Glow
+                    | Cmd::Inner
+                    | Cmd::Bevel
+                    | Cmd::Rim
+                    | Cmd::Blur
+                    | Cmd::Gradient
+                    | Cmd::Style(_)
+                    | Cmd::Align(_)
+                    | Cmd::Spread(_)
+                    | Cmd::FlipH
+                    | Cmd::FlipV
+                    | Cmd::Transform
+                    | Cmd::MarkExport
+                    | Cmd::ExportSelected
+                    | Cmd::MakePart
+                    | Cmd::MakeButton
+                    | Cmd::Slice
+                    | Cmd::RegionSplit
+            )
+        {
+            return false;
+        }
         match c {
+            Cmd::Variant => one.is_some_and(Layer::can_vary) || t.sel.len() > 1,
+            Cmd::NextVariant | Cmd::PrevVariant | Cmd::ExportVariants => t.doc.has_variants(),
+            Cmd::LineTone => one.is_some_and(|l| l.finish().is_none() && l.part().is_none()),
             Cmd::Undo => t.history.can_undo() || t.typing.is_some(),
             Cmd::Redo => t.history.can_redo(),
             Cmd::NextTab | Cmd::PrevTab => self.tabs.len() > 1,
@@ -464,7 +526,7 @@ impl App {
             Cmd::SlotInside => t.slot_selected().is_some_and(|i| t.slot_is_full(i)),
             // レイヤーを分けたPSDは、1枚の絵としての大きさを持たない
             Cmd::SlotFit(_) => t.slot_selected().and_then(|i| t.doc.layer(i)?.slot_picture()).is_some_and(|l| !l.is_folder()),
-            Cmd::AddStroke | Cmd::Shadow | Cmd::Glow | Cmd::Inner | Cmd::Bevel | Cmd::Blur => !t.sel.is_empty(),
+            Cmd::AddStroke | Cmd::Shadow | Cmd::Glow | Cmd::Inner | Cmd::Bevel | Cmd::Rim | Cmd::Blur => !t.sel.is_empty(),
             Cmd::Join(_) => t.can_join(),
             Cmd::ToShape(each) => t.can_be_shape(each),
             Cmd::Level => one.is_some_and(|l| matches!(&l.content, Content::Text(x) if x.marks.iter().any(|m| !m.is_level()))),
@@ -775,11 +837,26 @@ impl App {
                 let (on, k) = (t.one().is_none_or(|l| l.effects.glow.is_none()), t.one().map_or(1.0, look_scale));
                 t.edit_sel("光彩を切り替え", None, |l| l.effects.glow = on.then(|| gd_core::Glow { blur: (14.0 * k).round(), ..Default::default() }));
             }
+            Cmd::Finish(k) => return self.add_finish(k),
+            Cmd::LineTone => return self.line_tone(),
+            Cmd::Variant => return self.make_variant(),
+            Cmd::NextVariant => return self.step_variant(false),
+            Cmd::PrevVariant => return self.step_variant(true),
+            Cmd::ExportVariants => return self.dialog = Some(Dialog::Export(crate::dialogs::ExportState { vary: true, ..Default::default() })),
             Cmd::Inner => {
                 let (on, k) = (t.one().is_none_or(|l| l.effects.inner.is_none()), t.one().map_or(1.0, look_scale));
                 t.edit_sel("内側の影を切り替え", None, |l| {
                     let s = gd_core::Shadow::INNER;
                     l.effects.inner = on.then(|| gd_core::Shadow { dy: (s.dy * k).round().max(1.0), blur: (s.blur * k).round().max(1.0), ..s })
+                });
+            }
+            Cmd::Rim => {
+                // 人物の絵でも細すぎないように、大きさに合わせる
+                let side = t.sel.first().copied().and_then(|i| t.bounds(i)).map_or(300.0, |b| b.width().min(b.height()));
+                let on = t.one().is_none_or(|l| l.effects.rim.is_none());
+                t.edit_sel("リムライトを切り替え", None, |l| {
+                    let w = (side * 0.02).clamp(2.0, 40.0).round();
+                    l.effects.rim = on.then(|| gd_core::Rim { width: w, blur: (w * 0.4).round().max(1.0), ..Default::default() })
                 });
             }
             Cmd::Bevel => {
@@ -1008,7 +1085,7 @@ pub fn look_scale(l: &Layer) -> f64 {
     match &l.content {
         Content::Text(t) => (t.size / 80.0).max(0.2),
         Content::Shape(s) => (s.w.min(s.h) / 120.0).clamp(0.3, 6.0),
-        Content::Image { .. } | Content::Paint { .. } | Content::Folder(_) => 1.0,
+        Content::Image { .. } | Content::Paint { .. } | Content::Finish(_) | Content::Folder(_) => 1.0,
     }
 }
 

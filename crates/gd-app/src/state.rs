@@ -84,6 +84,7 @@ pub enum Target {
     /// 立体的な縁の、明るい所と暗い所
     Light,
     Shade,
+    Rim,
     /// 文字の一部だけの色。本文での範囲
     Mark(usize, usize),
 }
@@ -104,6 +105,7 @@ impl Target {
             Target::Shadow => l.effects.shadow.map(|s| s.color),
             Target::Glow => l.effects.glow.map(|g| g.color),
             Target::Inner => l.effects.inner.map(|s| s.color),
+            Target::Rim => l.effects.rim.map(|r| r.color),
             Target::Light => l.effects.bevel.map(|b| b.light),
             Target::Shade => l.effects.bevel.map(|b| b.shade),
             Target::Mark(from, _) => match &l.content {
@@ -114,6 +116,11 @@ impl Target {
     }
     pub fn set(self, l: &mut Layer, c: Color) {
         match self {
+            Target::Fill if l.finish().is_some() => {
+                if let Content::Finish(f) = &mut l.content {
+                    f.recolor(c)
+                }
+            }
             Target::Fill => match l.fill_mut() {
                 Some(Fill::Gradient { a, .. } | Fill::Pattern { a, .. }) => *a = c,
                 Some(f) => *f = Fill::Solid(c),
@@ -135,6 +142,7 @@ impl Target {
             Target::Shadow => l.effects.shadow.iter_mut().for_each(|s| s.color = c),
             Target::Glow => l.effects.glow.iter_mut().for_each(|g| g.color = c),
             Target::Inner => l.effects.inner.iter_mut().for_each(|s| s.color = c),
+            Target::Rim => l.effects.rim.iter_mut().for_each(|r| r.color = c),
             Target::Light => l.effects.bevel.iter_mut().for_each(|b| b.light = c),
             Target::Shade => l.effects.bevel.iter_mut().for_each(|b| b.shade = c),
             Target::Mark(from, to) => {
@@ -146,6 +154,11 @@ impl Target {
     }
     pub fn label(self, l: &Layer) -> String {
         match self {
+            Target::Fill if l.finish().is_some_and(|f| f.kind == FinishKind::Tint) => "影の色".into(),
+            Target::Fill2 if l.finish().is_some_and(|f| f.kind == FinishKind::Tint) => "光の色".into(),
+            Target::Fill if l.finish().is_some_and(|f| f.kind == FinishKind::Map) => "暗い所の色".into(),
+            Target::Fill2 if l.finish().is_some_and(|f| f.kind == FinishKind::Map) => "明るい所の色".into(),
+            Target::Fill if l.finish().is_some() => "仕上げの色".into(),
             Target::Fill if matches!(l.fill_ref(), Some(Fill::Gradient { .. })) => "塗り（上の色）".into(),
             Target::Fill if matches!(l.fill_ref(), Some(Fill::Pattern { .. })) => "塗り（柄の色）".into(),
             Target::Fill => "塗り".into(),
@@ -155,6 +168,7 @@ impl Target {
             Target::Shadow => "影".into(),
             Target::Glow => "光彩".into(),
             Target::Inner => "内側の影".into(),
+            Target::Rim => "リムライト".into(),
             Target::Light => "縁の明るい所".into(),
             Target::Shade => "縁の暗い所".into(),
             Target::Mark(..) => "選んだ文字".into(),
@@ -278,6 +292,8 @@ pub struct Tab {
     pub restored: Option<PathBuf>,
     /// この作品の、素材の書き出し先
     pub game_dir: Option<PathBuf>,
+    /// この作品の、差分の書き出し先
+    pub variant_dir: Option<PathBuf>,
     /// レイヤーの一覧で、選んだ行が見えるように動かす
     pub reveal: bool,
 }
@@ -308,6 +324,7 @@ impl Tab {
             backed_up: None,
             restored: None,
             game_dir: None,
+            variant_dir: None,
             reveal: false,
         }
     }
@@ -318,8 +335,18 @@ impl Tab {
         if self.typing.is_none() {
             self.history.record(&self.doc, label, key);
         }
-        let before = (self.doc.has_links() || self.doc.has_slots()).then(|| self.doc.clone());
+        let before = (self.doc.has_links() || self.doc.has_slots() || self.doc.has_variants()).then(|| self.doc.clone());
         f(&mut self.doc);
+        if self.doc.has_variants() {
+            // 差分のフォルダでは、いつも1つだけを見せる
+            match &before {
+                Some(b) => self.doc.settle_variants(b),
+                None => {
+                    let d = self.doc.clone();
+                    self.doc.settle_variants(&d);
+                }
+            }
+        }
         before.into_iter().for_each(|b| self.sync(&b));
         self.tidy();
     }
@@ -441,6 +468,12 @@ impl Tab {
         // 状態の色が付いたままだと、中の色を直しにくい
         if let Some(p) = to.and_then(|i| self.doc.layer_mut(i)).and_then(Layer::part_mut) {
             p.state = State::Normal;
+        }
+    }
+    /// フォルダを、レイヤーの一覧で開く・閉じる。
+    pub fn set_open(&mut self, id: Id, v: bool) {
+        if let Some(Content::Folder(f)) = self.doc.layer_mut(id).map(|l| &mut l.content) {
+            f.open = v;
         }
     }
     pub fn enter(&mut self, part: Id) {
@@ -720,6 +753,8 @@ pub struct Settings {
     pub export: ExportSettings,
     /// ゲームの素材の書き出し方
     pub game: gd_export::Options,
+    /// 差分の書き出し方
+    pub variants: gd_export::VariantOptions,
     /// 作品ごとの、素材の書き出し先
     pub game_dirs: Vec<(PathBuf, PathBuf)>,
     pub backup_minutes: u32,
@@ -762,6 +797,7 @@ impl Default for Settings {
             export: ExportSettings::default(),
             game: Default::default(),
             game_dirs: vec![],
+            variants: Default::default(),
             backup_minutes: 3,
             brush: BrushSet::default(),
             air: BrushSet { size: 80.0, opacity: 60.0, soft: 100.0, steady: 0.0, by_size: false, by_flow: true, ..Default::default() },
@@ -822,4 +858,6 @@ pub struct Thumbs {
     pub parts: HashMap<(u64, Id), (Scene, eframe::egui::TextureHandle)>,
     /// 9スライスで伸ばした見本
     pub stretched: Option<(u64, Layer, Option<eframe::egui::TextureHandle>)>,
+    /// 今の絵で試した、仕上げの見本
+    pub tries: crate::finishes::Tries,
 }

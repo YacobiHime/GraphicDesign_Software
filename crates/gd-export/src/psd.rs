@@ -21,11 +21,15 @@ const LIMIT: u32 = 30000;
 
 /// 画面1つを、PSDのファイルの中身にする。
 pub fn psd(doc: &Document, screen: usize, fonts: &Arc<Fonts>) -> Result<Vec<u8>> {
-    let s = &doc.screens[screen];
-    let (w, h) = (s.width, s.height);
+    let (w, h) = (doc.screens[screen].width, doc.screens[screen].height);
     if w > LIMIT || h > LIMIT {
         return Err(Error(format!("PSDにできるのは、1辺が{LIMIT}pxまでの絵です")));
     }
+    let merged = Renderer::new(fonts.clone()).scenes(doc).swap_remove(screen).flatten();
+    // 仕上げは、重ねると同じ見た目になる絵に置き換える
+    let settled = Renderer::new(fonts.clone()).settle(doc, screen);
+    let doc = settled.as_ref().unwrap_or(doc);
+    let s = &doc.screens[screen];
     // 画面の外の部分も残す。ただし、とても大きな絵がはみ出している時は、画面1つ分の外側までにする
     let area = [-(w as i32), -(h as i32), 2 * w as i32, 2 * h as i32];
     let mut b = Baker::new(doc, fonts);
@@ -34,7 +38,6 @@ pub fn psd(doc: &Document, screen: usize, fonts: &Arc<Fonts>) -> Result<Vec<u8>>
         children.push(pixels("背景", [0, 0, w as i32, h as i32], c.repeat(w as usize * h as usize)));
     }
     children.extend(layers(&mut b, doc, &s.layers, area));
-    let merged = Renderer::new(fonts.clone()).scenes(doc).swap_remove(screen).flatten();
     let mut file =
         raw::Psd { width: w as f64, height: h as f64, children: Some(children), image_data: Some(raw::PixelData { width: w, height: h, data: merged }), ..Default::default() };
     if let Some(p) = s.print {
@@ -97,7 +100,17 @@ fn layer(b: &mut Baker, doc: &Document, l: &Layer, area: [i32; 4]) -> Option<raw
     let bare = if own { Layer { mask: None, ..l.clone() } } else { l.clone() };
     let group = l.is_folder() && !whole(l);
     let (mut n, rect) = if group {
-        let mut n = raw::Layer { children: Some(layers(b, doc, l.children(), area)), opened: Some(true), ..Default::default() };
+        let mut list = layers(b, doc, l.children(), area);
+        if l.is_variant() {
+            // 差分は、PSDToolなどで切り替えられる名前にする
+            let names: Vec<String> = l.options().map(|o| doc.layer_name(o)).collect();
+            list.iter_mut().filter(|n| n.clipping != Some(true)).filter_map(|n| n.additional_info.name.as_mut()).for_each(|n| {
+                if names.contains(n) && !n.starts_with(['*', '!']) {
+                    n.insert(0, '*');
+                }
+            });
+        }
+        let mut n = raw::Layer { children: Some(list), opened: Some(true), ..Default::default() };
         n.additional_info.name = Some(name);
         let r = b.reach(doc, l).map(|r| r.expand()).map(|r| [r.x0 as i32, r.y0 as i32, r.x1 as i32, r.y1 as i32]);
         (n, r.and_then(|r| crate::bake::meet(r, area)))

@@ -1,0 +1,267 @@
+//! 仕上げレイヤーの検査。
+use std::sync::Arc;
+
+use gd_core::{
+    brush::{Tip, Trace, hide, paint},
+    kurbo::{Affine, Point},
+    *,
+};
+use gd_render::{Renderer, Scene, TILE};
+use gd_text::Fonts;
+
+const W: u32 = 300;
+const H: u32 = 200;
+
+fn renderer() -> Renderer {
+    Renderer::new(Arc::new(Fonts::from_files::<&str>(&[])))
+}
+fn plate(d: &mut Document, x: f64, y: f64, w: f64, h: f64, fill: Fill) -> Layer {
+    let mut l = Layer::new(d.new_id(), Content::Shape(Shape { w, h, fill, ..Default::default() }));
+    l.xf = Xf::at(x, y);
+    l
+}
+fn coat(d: &mut Document, f: Finish) -> Layer {
+    Layer::new(d.new_id(), Content::Finish(f))
+}
+/// 左に明るい空、右に暗い壁、真ん中に透けた丸がある絵
+fn picture(bg: Option<Color>) -> Document {
+    let mut d = Document::new("絵", W, H, bg);
+    let a = plate(&mut d, 0.0, 0.0, 160.0, 150.0, Fill::grad(Color::hex(0xfff2d0), Color::hex(0x4a90d8)));
+    let b = plate(&mut d, 150.0, 40.0, 110.0, 130.0, Fill::Solid(Color::hex(0x41283c)));
+    let mut c = plate(&mut d, 90.0, 60.0, 90.0, 90.0, Fill::Solid(Color::hex(0xe2546c)));
+    if let Content::Shape(s) = &mut c.content {
+        s.kind = ShapeKind::Ellipse;
+    }
+    c.opacity = 0.7;
+    d.screens[0].layers = vec![a, b, c];
+    d
+}
+fn render(d: &Document) -> Vec<u8> {
+    renderer().scenes(d).remove(0).flatten()
+}
+fn at(px: &[u8], x: usize, y: usize) -> [u8; 4] {
+    px[(y * W as usize + x) * 4..][..4].try_into().unwrap()
+}
+fn worst(a: &[u8], b: &[u8]) -> u8 {
+    a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap()
+}
+
+#[test]
+fn every_finish_keeps_the_shape_and_the_original() {
+    let plain = render(&picture(None));
+    for kind in FinishKind::ALL {
+        let mut d = picture(None);
+        let id = d.new_id();
+        let mut l = Layer::new(id, Content::Finish(Finish::new(kind)));
+        l.blend = kind.blend();
+        d.screens[0].layers.push(l);
+        let px = render(&d);
+        assert!(px.chunks_exact(4).zip(plain.chunks_exact(4)).all(|(a, b)| a[3] == b[3]), "{kind:?}: 透け具合が変わった");
+        // 線の色は、線にクリッピングした時だけ働く
+        assert_eq!(px == plain, kind == FinishKind::Trace, "{kind:?}");
+        for f in [|l: &mut Layer| l.visible = false, |l: &mut Layer| l.opacity = 0.0] {
+            let mut d = d.clone();
+            f(d.layer_mut(id).unwrap());
+            assert_eq!(render(&d), plain, "{kind:?}: 隠すと元の絵に戻る");
+        }
+        let Some(Content::Finish(f)) = d.layer_mut(id).map(|l| &mut l.content) else { panic!() };
+        f.power = 0.0;
+        assert!(worst(&render(&d), &plain) <= 1, "{kind:?}: 強さ0なら変わらない");
+    }
+}
+
+#[test]
+fn pieces_of_the_picture_match_the_whole() {
+    // 画面は小さな四角に分けて描く。境目がずれたり、書き出しと違ったりしない
+    let mut d = Document::new("絵", 600, 420, Some(Color::hex(0x203050)));
+    for i in 0..6 {
+        let l = plate(&mut d, 60.0 * i as f64, 40.0 * i as f64, 200.0, 120.0, Fill::grad(Color::hex(0xffffff), Color::hex(0x992200 + i * 40)));
+        d.screens[0].layers.push(l);
+    }
+    for kind in FinishKind::ALL {
+        let mut l = coat(&mut d, Finish::new(kind));
+        l.blend = kind.blend();
+        d.screens[0].layers.push(l);
+    }
+    let s = renderer().scenes(&d).remove(0);
+    let whole = s.flatten();
+    s.ready(0);
+    for (tx, ty) in [(0, 0), (1, 0), (2, 1), (1, 1)] {
+        let (px, w, h) = s.tile(0, tx, ty);
+        for y in 0..h {
+            let from = ((ty * TILE) as usize + y) * 600 + (tx * TILE) as usize;
+            assert!(worst(&px[y * w * 4..][..w * 4], &whole[from * 4..][..w * 4]) <= 1, "{tx},{ty}の{y}行目");
+        }
+    }
+}
+
+/// `step`で作品を変えていき、変わったと知らせた範囲の外が、本当に変わっていないかを確かめる。
+fn follow(mut d: Document, steps: &[&dyn Fn(&mut Document)]) {
+    let mut r = renderer();
+    let mut old: Option<(Scene, Vec<u8>)> = None;
+    for (n, f) in [&(|_: &mut Document| {}) as &dyn Fn(&mut Document)].iter().chain(steps).enumerate() {
+        f(&mut d);
+        let s = r.scenes(&d).remove(0);
+        let px = s.flatten();
+        assert!(worst(&px, &render(&d)) <= 1, "{n}回目: 使い回した結果が、作り直した物と違う");
+        if let Some((o, before)) = &old {
+            let area = s.changed(o);
+            for (i, (a, b)) in px.chunks_exact(4).zip(before.chunks_exact(4)).enumerate() {
+                let (x, y) = ((i as u32 % W) as i32, (i as u32 / W) as i32);
+                let inside = area.is_some_and(|r| x >= r[0] && x < r[2] && y >= r[1] && y < r[3]);
+                assert!(inside || a == b, "{n}回目: {x},{y}の変化を知らせていない {area:?}");
+            }
+        }
+        old = Some((s, px));
+    }
+}
+
+#[test]
+fn changes_reach_as_far_as_the_light() {
+    let mut d = picture(Some(Color::hex(0x101828)));
+    let mark = plate(&mut d, 20.0, 20.0, 12.0, 12.0, Fill::Solid(Color::WHITE));
+    let id = mark.id;
+    d.screens[0].layers.push(mark);
+    for f in [
+        Finish { size: 14.0, from: 0.5, ..Finish::new(FinishKind::Bloom) },
+        Finish { size: 9.0, ..Finish::new(FinishKind::Shift) },
+        Finish { size: 10.0, ..Finish::new(FinishKind::Soft) },
+    ] {
+        let mut l = coat(&mut d, f.clone());
+        l.blend = f.kind.blend();
+        d.screens[0].layers.push(l);
+    }
+    let last = d.screens[0].layers.last().unwrap().id;
+    follow(
+        d,
+        &[
+            &move |d| d.layer_mut(id).unwrap().xf.x += 40.0,
+            &move |d| d.layer_mut(id).unwrap().xf.y += 90.0,
+            &move |d| d.layer_mut(last).unwrap().visible = false,
+            &move |d| *d.layer_mut(id).unwrap().fill_mut().unwrap() = Fill::Solid(Color::hex(0xff2020)),
+            &move |d| d.layer_mut(last).unwrap().visible = true,
+            &move |d| {
+                let Some(Content::Finish(f)) = d.layer_mut(last).map(|l| &mut l.content) else { panic!() };
+                f.power = 0.9;
+            },
+            &move |d| drop(d.remove(id)),
+        ],
+    );
+}
+
+#[test]
+fn a_clipped_finish_touches_only_its_base() {
+    let mut d = picture(None);
+    let plain = render(&d);
+    let mut l = coat(&mut d, Finish { fill: Fill::Solid(Color::hex(0x00ff00)), power: 1.0, ..Finish::new(FinishKind::Wash) });
+    l.clip = true;
+    d.screens[0].layers.insert(2, l);
+    let px = render(&d);
+    // 下地の壁だけが緑になる
+    assert_eq!(at(&px, 250, 160), [0, 255, 0, 255]);
+    assert_eq!(at(&px, 20, 20), at(&plain, 20, 20));
+    assert_eq!(at(&px, 290, 190), [0; 4]);
+}
+
+#[test]
+fn folders_keep_the_finish_inside() {
+    let green = Finish { fill: Fill::Solid(Color::hex(0x00ff00)), power: 1.0, ..Finish::new(FinishKind::Wash) };
+    for (blend, whole) in [(BlendMode::PassThrough, true), (BlendMode::Normal, false)] {
+        let mut d = picture(Some(Color::WHITE));
+        let l = coat(&mut d, green.clone());
+        let top = d.screens[0].layers.pop().unwrap();
+        let id = d.new_id();
+        let mut f = Layer::new(id, Content::Folder(Folder::new(vec![top, l])));
+        f.blend = blend;
+        d.screens[0].layers.push(f);
+        let px = render(&d);
+        // 「通過」なら下の絵にも掛かり、そうでなければフォルダの中だけ
+        assert_eq!(at(&px, 5, 5) == [0, 255, 0, 255], whole, "{blend:?}");
+        assert_eq!(at(&px, 135, 105)[1] == 255, whole);
+    }
+}
+
+#[test]
+fn a_mask_keeps_the_finish_away() {
+    let mut d = picture(Some(Color::WHITE));
+    let plain = render(&d);
+    let mut l = coat(&mut d, Finish { fill: Fill::Solid(Color::BLACK), power: 1.0, ..Finish::new(FinishKind::Wash) });
+    let mut m = l.new_mask();
+    let mut h = Cells::<1>::new(0);
+    let mut t = Trace::new(Affine::IDENTITY, 0.5, 0.0, [-500, -500, 500, 500]);
+    t.push(Tip { at: Point::new(60.0, 60.0), size: 40.0, flow: 1.0 });
+    t.apply(&Cells::new(0), &mut h, hide(1.0));
+    m.hide = Arc::new(h);
+    l.mask = Some(m);
+    d.screens[0].layers.push(l);
+    let px = render(&d);
+    assert_eq!(at(&px, 60, 60), at(&plain, 60, 60));
+    assert_eq!(at(&px, 200, 60), [0, 0, 0, 255]);
+}
+
+#[test]
+fn lines_take_the_color_below() {
+    let mut d = Document::new("絵", W, H, None);
+    let a = plate(&mut d, 0.0, 0.0, 100.0, 200.0, Fill::Solid(Color::hex(0xffc8a0)));
+    let b = plate(&mut d, 100.0, 0.0, 100.0, 200.0, Fill::Solid(Color::hex(0x6090ff)));
+    // ブラシで描いた黒い線
+    let mut px = Cells::<4>::new(0);
+    let mut t = Trace::new(Affine::IDENTITY, 0.5, 0.0, [-500, -500, 500, 500]);
+    (0..=60).for_each(|i| t.push(Tip { at: Point::new(10.0 + i as f64 * 4.5, 100.0), size: 6.0, flow: 1.0 }));
+    t.apply(&Cells::new(0), &mut px, paint(Color::BLACK, 1.0));
+    let line = Layer::new(d.new_id(), Content::Paint { px: Arc::new(px) });
+    let mut c = coat(&mut d, Finish { power: 1.0, ..Finish::new(FinishKind::Trace) });
+    c.clip = true;
+    d.screens[0].layers = vec![a, b, line, c];
+    let px = render(&d);
+    let (skin, cloth, none) = (at(&px, 50, 100), at(&px, 150, 100), at(&px, 250, 100));
+    // 肌の上では赤茶、服の上では紺。暗さは残る
+    assert!(skin[0] > skin[2] + 40 && skin[0] < 200, "{skin:?}");
+    assert!(cloth[2] > cloth[0] + 40 && cloth[2] < 200, "{cloth:?}");
+    // 下に塗りがなければ、元の線の色
+    assert_eq!(none, [0, 0, 0, 255]);
+    // 塗った所は変わらない
+    assert_eq!(at(&px, 50, 50), [255, 200, 160, 255]);
+    // 下の塗りを変えると、線の色も付いてくる
+    *d.screens[0].layers[0].fill_mut().unwrap() = Fill::Solid(Color::hex(0x60d060));
+    let green = at(&render(&d), 50, 100);
+    assert!(green[1] > green[0] + 40, "{green:?}");
+}
+
+#[test]
+fn settled_pictures_look_the_same() {
+    // 仕上げを知らない形式に書き出しても、同じ見た目になる
+    for bg in [Some(Color::hex(0xf2e6d0)), None] {
+        for kind in FinishKind::ALL {
+            let mut d = picture(bg);
+            let mut l = coat(&mut d, Finish::new(kind));
+            (l.blend, l.opacity) = (kind.blend(), 0.8);
+            d.screens[0].layers.push(l);
+            // クリッピングした物と、フォルダの中の物も
+            let mut c = coat(&mut d, Finish::new(kind));
+            (c.blend, c.clip) = (kind.blend(), true);
+            d.screens[0].layers.insert(2, c);
+            let plain = render(&d);
+            let got = renderer().settle(&d, 0).unwrap();
+            assert!(got.screens[0].layers.iter().all(|l| l.finish().is_none()));
+            let px = render(&got);
+            let off = px.chunks_exact(4).zip(plain.chunks_exact(4)).filter(|(a, b)| worst(a, b) > 4).count();
+            // 透けた縁の画素だけは、少し濃くなる
+            assert!(off <= if bg.is_some() { 0 } else { 900 }, "{bg:?} {kind:?}: {off}");
+        }
+    }
+    assert!(renderer().settle(&picture(None), 0).is_none());
+}
+
+#[test]
+fn half_seen_folders_mix_the_finish() {
+    // 半分だけ見せたフォルダの中の仕上げは、半分だけ効く
+    let mut d = Document::new("絵", W, H, Some(Color::hex(0x808080)));
+    let l = coat(&mut d, Finish { fill: Fill::Solid(Color::WHITE), power: 1.0, ..Finish::new(FinishKind::Wash) });
+    let id = d.new_id();
+    let mut f = Layer::new(id, Content::Folder(Folder::new(vec![l])));
+    f.opacity = 0.5;
+    d.screens[0].layers.push(f);
+    let c = at(&render(&d), 100, 100);
+    assert!(c[0].abs_diff(192) <= 1, "{c:?}");
+}

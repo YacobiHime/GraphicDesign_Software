@@ -78,6 +78,12 @@ enum Kind {
         box0: Rect,
         others: Vec<Rect>,
     },
+    /// 仕上げの、光や影の中心。`way`なら、光の向き
+    Spot {
+        id: Id,
+        way: bool,
+        grab: Vec2,
+    },
     /// 9スライスの線。左・上・右・下の順
     Slice {
         id: Id,
@@ -572,6 +578,9 @@ impl App {
             };
             return self.begin(pos, d, kind);
         }
+        if let Some((id, way, at)) = self.spot_at(pos) {
+            return self.begin(pos, d, Kind::Spot { id, way, grab: at - d });
+        }
         if let Some((id, side)) = self.slice_at(pos) {
             return self.begin(pos, d, Kind::Slice { id, side });
         }
@@ -628,7 +637,7 @@ impl App {
     fn start_move(&mut self, pos: Pos2, d: Point, click: Option<Id>) {
         let t = &mut self.tabs[self.cur];
         let ids: Vec<Id> = t.doc.top_level(&t.sel);
-        if ids.is_empty() {
+        if ids.is_empty() || ids.iter().all(|&i| t.doc.layer(i).is_some_and(|l| l.finish().is_some())) {
             return;
         }
         if ids.iter().any(|&i| t.is_locked(i)) {
@@ -680,6 +689,7 @@ impl App {
             return;
         }
         match &mut g.kind {
+            Kind::Spot { id, way, grab } => crate::finishes::move_spot(&mut t.doc, *id, *way, d + *grab, m.shift),
             Kind::Brush(_) | Kind::BrushSize { .. } | Kind::Region { .. } | Kind::Pen { .. } | Kind::Node { .. } => {}
             Kind::Pan { x, y } => {
                 let v = pos - g.from;
@@ -845,6 +855,8 @@ impl App {
             Kind::Screen { .. } => "画面を追加",
             Kind::MoveScreen { .. } => "画面を移動",
             Kind::Slice { .. } => "伸ばす範囲を変更",
+            Kind::Spot { way: true, .. } => "光の向き",
+            Kind::Spot { .. } => "光の場所",
             _ => "",
         };
         match g.kind {
@@ -947,7 +959,8 @@ impl App {
             return vec![];
         }
         let ids = t.doc.top_level(&t.sel);
-        if ids.iter().any(|&i| t.is_locked(i) || t.is_hidden(i)) {
+        // 仕上げは画面の全体に掛かるので、大きさがない
+        if ids.iter().any(|&i| t.is_locked(i) || t.is_hidden(i) || t.doc.layer(i).is_some_and(|l| l.finish().is_some())) {
             return vec![];
         }
         let Some(q) = t.quad(&ids) else { return vec![] };
@@ -996,6 +1009,9 @@ impl App {
                     let c = hs[1..].iter().fold(egui::Vec2::ZERO, |a, (_, p)| a + p.to_vec2()) / (hs.len() - 1) as f32;
                     let a = angle(c.to_pos2(), *p).rem_euclid(180.0);
                     return [CursorIcon::ResizeHorizontal, CursorIcon::ResizeNwSe, CursorIcon::ResizeVertical, CursorIcon::ResizeNeSw][((a + 22.5) / 45.0) as usize % 4];
+                }
+                if self.spot_at(pos).is_some() {
+                    return CursorIcon::Grab;
                 }
                 if let Some((_, side)) = self.slice_at(pos) {
                     return if side % 2 == 0 { CursorIcon::ResizeColumn } else { CursorIcon::ResizeRow };
@@ -1312,6 +1328,7 @@ impl App {
         if self.drag.as_ref().is_none_or(|g| matches!(g.kind, Kind::Slice { .. } | Kind::Resize { .. })) {
             self.slice_overlay(q);
         }
+        self.spot_overlay(q);
         let v = self.tabs[self.cur].view;
         for [a, b] in &self.guides {
             q.line_segment([v.to_screen(*a), v.to_screen(*b)], Pen::new(1.3, Color32::from_rgb(255, 79, 163)));
@@ -1468,7 +1485,7 @@ impl App {
         t.doc.screens.iter().for_each(|s| {
             s.layers.iter().for_each(|l| {
                 l.visit(&mut |l| {
-                    if !l.is_folder() && l.visible && !ids.contains(&l.id) {
+                    if !l.floats() && !l.is_folder() && l.visible && !ids.contains(&l.id) {
                         others.push((l.id, s.width as f64 * FULL))
                     }
                 })
@@ -1574,6 +1591,7 @@ impl App {
                                 b(ui, Cmd::MakeButton, "part", "ボタンにする", false);
                             }
                         }
+                        Some(Content::Finish(_)) => {}
                         Some(Content::Folder(Folder { part: Some(p), .. })) if p.slot => {
                             let full = self.enabled(Cmd::SlotInside);
                             b(ui, Cmd::SlotSwap, "image", if full { "絵を入れ替える…" } else { "絵を入れる…" }, !full);

@@ -7,6 +7,7 @@ use rayon::prelude::*;
 
 use crate::{
     blend::{self, Mix},
+    finish::Ready,
     leaf::{Tone, Veil},
     raster::Raster,
     warp::meet,
@@ -17,8 +18,14 @@ pub const TILE: u32 = 256;
 
 #[derive(Clone)]
 pub(crate) enum Body {
-    Leaf { raster: Arc<Raster>, x: i32, y: i32 },
+    Leaf {
+        raster: Arc<Raster>,
+        x: i32,
+        y: i32,
+    },
     Group(Vec<Node>),
+    /// 下の絵の全体に掛ける仕上げ
+    Finish(Arc<Ready>),
 }
 
 #[derive(Clone)]
@@ -39,6 +46,8 @@ pub(crate) struct Node {
     /// 縁取りなどのために、まとまりを1枚の絵にした物
     baked: Option<Baked>,
     bounds: Option<[i32; 4]>,
+    /// 画面の全体に効く物（仕上げ）か、それを中に持つ「通過」のフォルダ
+    wide: bool,
 }
 
 #[derive(Clone)]
@@ -96,6 +105,12 @@ pub(crate) fn veil_moved(a: &Option<Veil>, b: &Option<Veil>, d: &mut Option<[i32
     }
 }
 
+/// 「通過」のフォルダでも、中だけで重ねてから置く物か。部品と、まとめて加工したフォルダ。
+pub(crate) fn stands_alone(l: &Layer) -> bool {
+    let fx = &l.effects;
+    l.part().is_some() || fx.has_edge() || fx.blur > 0.0 || Tone::of(&fx.adjust, &fx.curves).is_some()
+}
+
 impl Node {
     pub fn new(l: &Layer, body: Body, veil: Option<Veil>, baked: Option<Baked>, ghost: Option<Id>) -> Self {
         let ghost = ghost == Some(l.id) && veil.is_some();
@@ -103,6 +118,7 @@ impl Node {
             (_, Some(b)) => placed(&b.raster, b.at[0], b.at[1]),
             (Body::Leaf { raster, x, y }, _) => placed(raster, *x, *y),
             (Body::Group(c), _) => c.iter().fold(None, |b, n| union(b, n.bounds)),
+            (Body::Finish(_), _) => None,
         };
         let window = veil.as_ref().filter(|_| !ghost).and_then(Veil::window);
         let bounds = match (bounds, window) {
@@ -114,14 +130,18 @@ impl Node {
         // 縁取りなどがあれば、色合いは絵を作る時に済んでいる
         let own = if l.effects.has_edge() { None } else { Tone::of(&l.effects.adjust, &l.effects.curves) };
         let tones: Vec<Tone> = own.into_iter().chain(look.and_then(|k| Tone::of(&k.adjust, &Curves::default()))).collect();
-        // 部品と、まとめて加工したフォルダは、中だけで重ねてから置く
-        let alone = l.part().is_some() || !tones.is_empty() || baked.is_some();
+        let blend = if l.blend == BlendMode::PassThrough && stands_alone(l) { BlendMode::Normal } else { l.blend };
+        let wide = match &body {
+            Body::Finish(_) => true,
+            Body::Group(c) => blend == BlendMode::PassThrough && c.iter().any(|n| n.visible && n.wide),
+            Body::Leaf { .. } => false,
+        };
         Node {
             id: l.id,
             visible: l.visible && opacity > 0.0,
             opacity: opacity as f32,
             fill: l.fill as f32,
-            blend: if l.blend == BlendMode::PassThrough && alone { BlendMode::Normal } else { l.blend },
+            blend,
             ps_alpha: l.ps_alpha,
             clip: l.clip,
             tones,
@@ -130,9 +150,14 @@ impl Node {
             body,
             baked,
             bounds,
+            wide,
         }
     }
 
+    /// 不透明度やマスクを外した物。
+    fn plain(&self) -> Node {
+        Node { visible: true, opacity: 1.0, fill: 1.0, clip: false, veil: None, ..self.clone() }
+    }
     fn mix(&self, atop: bool) -> Mix {
         Mix { mode: self.blend, opacity: self.opacity, fill: self.fill, ps_alpha: self.ps_alpha, atop }
     }
@@ -151,7 +176,18 @@ impl Node {
             && (self.visible, self.opacity, self.fill, self.blend, self.ps_alpha, self.clip) == (o.visible, o.opacity, o.fill, o.blend, o.ps_alpha, o.clip);
         let (mut same, mut area) = (true, None);
         let px = match (self.raster(), o.raster()) {
-            (None, None) => matches!((&self.body, &o.body), (Body::Group(a), Body::Group(b)) if a.len() == b.len()),
+            (None, None) => match (&self.body, &o.body) {
+                (Body::Group(a), Body::Group(b)) => a.len() == b.len(),
+                (Body::Finish(a), Body::Finish(b)) => match a.change(b) {
+                    Ok(()) => true,
+                    Err(d) => {
+                        same = false;
+                        area = d;
+                        d.is_some()
+                    }
+                },
+                _ => false,
+            },
             (Some((a, x, y)), Some((b, bx, by))) if (x, y) == (bx, by) => {
                 Arc::ptr_eq(a, b)
                     || a.diff(b).is_some_and(|d| {
@@ -202,12 +238,12 @@ impl Node {
 
 /// 合成する範囲。`level`は縮小の段で、座標はその段の画素で数える。
 #[derive(Clone, Copy)]
-struct Area {
-    level: u32,
-    x: i32,
-    y: i32,
-    w: usize,
-    h: usize,
+pub(crate) struct Area {
+    pub level: u32,
+    pub x: i32,
+    pub y: i32,
+    pub w: usize,
+    pub h: usize,
 }
 
 impl Area {
@@ -275,20 +311,76 @@ fn alone(n: &Node, a: Area) -> Buf {
     out
 }
 
+/// 重なった絵に、仕上げを掛ける。
+fn apply(n: &Node, f: &Ready, a: Area, dst: &mut Buf, line: &mut Line) {
+    // 隣の画素も読む物は、掛ける前の絵を残しておく
+    let before = (f.reach() > 0.0).then(|| dst.clone());
+    for r in 0..a.h {
+        f.row(a, before.as_ref().unwrap_or(dst), r, &mut line.px);
+        if let Some(v) = &n.veil {
+            v.read(a, r, &mut line.hide);
+            line.px.iter_mut().zip(&line.hide).for_each(|(p, h)| p[3] *= 1.0 - h * n.hide);
+        }
+        blend::row(n.mix(true), &mut dst[r * a.w..][..a.w], &line.px);
+    }
+}
+
+/// 番号`id`の物の下に重なっている物と、中だけで重ねるフォルダの中か、とその物自身。
+fn scope(list: &[Node], id: Id) -> Option<(Vec<Node>, bool, Node)> {
+    for (i, n) in list.iter().enumerate() {
+        if n.id == id {
+            let base = under_clip(&list[..i]).filter(|_| n.clip);
+            return Some(match base {
+                Some(b) => (clip_scope(&list[b..i]), true, n.clone()),
+                None => (list[..i].to_vec(), false, n.clone()),
+            });
+        }
+        if let Body::Group(c) = &n.body
+            && let Some((under, alone, f)) = scope(c, id)
+        {
+            let own = n.blend != BlendMode::PassThrough || n.baked.is_some() || n.clip || list.get(i + 1).is_some_and(|c| c.clip);
+            if alone || own {
+                return Some((under, true, f));
+            }
+            let mut out = list[..i].to_vec();
+            out.push(Node { body: Body::Group(under), ..n.plain() });
+            return Some((out, false, f));
+        }
+    }
+    None
+}
+/// 並びの一番上に置いたクリッピングの、下地の場所。
+pub(crate) fn under_clip(list: &[Node]) -> Option<usize> {
+    let i = list.iter().rposition(|n| !n.clip)?;
+    (!matches!(list[i].body, Body::Finish(_))).then_some(i)
+}
+/// 下地と、その上のクリッピングだけを重ねた物。
+pub(crate) fn clip_scope(list: &[Node]) -> Vec<Node> {
+    let mut out = list.to_vec();
+    if let Some(b) = out.first_mut() {
+        *b = Node { veil: b.veil.clone(), ..b.plain() };
+        // 「通過」のフォルダも、下地にする時は中だけで重ねる
+        b.blend = BlendMode::Normal;
+    }
+    out
+}
+
 fn paint(nodes: &[Node], a: Area, dst: &mut Buf) {
     let mut line = Line::new(a.w);
     let mut i = 0;
     while i < nodes.len() {
         let n = &nodes[i];
         // すぐ上に続くクリッピングを、まとめて1組として扱う
-        let clips: &[Node] = if n.clip { &[] } else { &nodes[i + 1..i + 1 + nodes[i + 1..].iter().take_while(|c| c.clip).count()] };
+        // 仕上げには形がないので、下地にはならない
+        let clips: &[Node] = if n.clip || matches!(n.body, Body::Finish(_)) { &[] } else { &nodes[i + 1..i + 1 + nodes[i + 1..].iter().take_while(|c| c.clip).count()] };
         i += 1 + clips.len();
-        if !n.visible || !a.touches(n.bounds) {
+        if !n.visible || !(n.wide || a.touches(n.bounds)) {
             continue;
         }
-        let clips: Vec<&Node> = clips.iter().filter(|c| c.visible && a.touches(c.bounds)).collect();
+        let clips: Vec<&Node> = clips.iter().filter(|c| c.visible && (c.wide || a.touches(c.bounds))).collect();
         if clips.is_empty() {
             match (n.raster(), &n.body) {
+                (_, Body::Finish(f)) => apply(n, f, a, dst, &mut line),
                 (Some((raster, x, y)), _) => {
                     for (r, d) in dst.chunks_exact_mut(a.w).enumerate() {
                         read(raster, x, y, a, r, &mut line.px);
@@ -321,11 +413,26 @@ fn paint(nodes: &[Node], a: Area, dst: &mut Buf) {
         let mut group = alone(n, a);
         group.iter_mut().for_each(|p| (0..3).for_each(|i| p[i] *= p[3]));
         for c in clips {
-            blend::row(c.mix(true), &mut group, &alone(c, a));
+            match &c.body {
+                Body::Finish(f) => apply(c, f, a, &mut group, &mut line),
+                _ => blend::row(c.mix(true), &mut group, &alone(c, a)),
+            }
         }
         unmultiply(&mut group);
         blend::row(n.mix(false), dst, &group);
     }
+}
+
+/// 1画素の結果に効く、周りの画素の幅。
+fn reach(list: &[Node]) -> f32 {
+    list.iter()
+        .filter(|n| n.visible && n.baked.is_none())
+        .map(|n| match &n.body {
+            Body::Finish(f) => f.reach(),
+            Body::Group(c) => reach(c),
+            Body::Leaf { .. } => 0.0,
+        })
+        .sum()
 }
 
 fn to_u8(v: f32) -> u8 {
@@ -338,9 +445,84 @@ impl Scene {
             let v = c.0.map(|v| v as f32 / 255.0);
             [v[0] * v[3], v[1] * v[3], v[2] * v[3], v[3]]
         });
-        let mut buf = vec![bg; a.w * a.h];
-        paint(&self.nodes, a, &mut buf);
-        buf
+        // 隣の画素も読む仕上げがあれば、その分だけ広く重ねてから、要る所を切り出す
+        let more = (reach(&self.nodes) / (1u32 << a.level) as f32).ceil() as usize;
+        if more == 0 {
+            let mut buf = vec![bg; a.w * a.h];
+            paint(&self.nodes, a, &mut buf);
+            return buf;
+        }
+        let big = Area { x: a.x - more as i32, y: a.y - more as i32, w: a.w + more * 2, h: a.h + more * 2, ..a };
+        let mut buf = vec![bg; big.w * big.h];
+        paint(&self.nodes, big, &mut buf);
+        (0..a.h).flat_map(|y| buf[(y + more) * big.w + more..][..a.w].iter().copied()).collect()
+    }
+    /// 縮小の段`level`での、画面全体のアルファを掛けた色。`old`があれば、その中の範囲だけを作り直す。
+    pub(crate) fn small(&self, level: u32, old: Option<(&[[f32; 4]], [i32; 4])>) -> Buf {
+        let (w, h) = self.size_at(level);
+        let (w, h) = (w as usize, h as usize);
+        let k = 1i32 << level;
+        let [x0, y0, x1, y1] = old.map_or([0, 0, w as i32, h as i32], |(_, r)| {
+            let r = r.map(|v| v.div_euclid(k));
+            meet([r[0] - 2, r[1] - 2, r[2] + 3, r[3] + 3], [0, 0, w as i32, h as i32])
+        });
+        let mut out = old.map_or_else(|| vec![[0.0; 4]; w * h], |(o, _)| o.to_vec());
+        if x0 >= x1 || y0 >= y1 {
+            return out;
+        }
+        self.ready(level);
+        const BAND: usize = 32;
+        out[y0 as usize * w..y1 as usize * w].par_chunks_mut(w * BAND).enumerate().for_each(|(i, rows)| {
+            let a = Area { level, x: x0, y: y0 + (i * BAND) as i32, w: (x1 - x0) as usize, h: rows.len() / w };
+            for (to, from) in rows.chunks_exact_mut(w).zip(self.area(a).chunks_exact(a.w)) {
+                to[x0 as usize..x1 as usize].copy_from_slice(from);
+            }
+        });
+        out
+    }
+    /// `without`を隠した画面全体の、長い辺が`side`くらいの絵。`(幅, 高さ, アルファを掛けていないRGBA8, 何分の1か)`
+    pub fn preview(&self, without: &[Id], side: u32) -> (u32, u32, Vec<u8>, u32) {
+        fn hide(list: &[Node], ids: &[Id]) -> Vec<Node> {
+            let one = |n: &Node| {
+                let body = if let Body::Group(c) = &n.body { Body::Group(hide(c, ids)) } else { n.body.clone() };
+                Node { visible: n.visible && !ids.contains(&n.id), body, ..n.clone() }
+            };
+            list.iter().map(one).collect()
+        }
+        let s = Scene { nodes: hide(&self.nodes, without), ..*self };
+        let level = (self.width.max(self.height) / side.max(1)).max(1).ilog2();
+        let (w, h) = s.size_at(level);
+        let px = s.small(level, None);
+        let px = px.iter().flat_map(|p| if p[3] > 0.0 { [p[0] / p[3], p[1] / p[3], p[2] / p[3], p[3]].map(to_u8) } else { [0; 4] }).collect();
+        (w, h, px, 1 << level)
+    }
+    /// 仕上げのレイヤーを、上に重ねると同じ見た目になる1枚の絵（アルファを掛けていないRGBA8）にする。
+    /// 合成モード・不透明度・マスクは、含めない。
+    pub(crate) fn coat(&self, id: Id) -> Option<Vec<u8>> {
+        let (under, alone, n) = scope(&self.nodes, id)?;
+        let Body::Finish(f) = &n.body else { return None };
+        let clipped = n.clip && alone;
+        let s = Scene { background: self.background.filter(|_| !alone), nodes: under, ..*self };
+        let w = self.width as usize;
+        s.ready(0);
+        const BAND: usize = 64;
+        let more = f.reach().ceil() as usize;
+        let mut out = vec![0u8; w * self.height as usize * 4];
+        out.par_chunks_mut(w * 4 * BAND).enumerate().for_each(|(i, rows)| {
+            let a = Area { level: 0, x: -(more as i32), y: (i * BAND) as i32 - more as i32, w: w + more * 2, h: rows.len() / (w * 4) + more * 2 };
+            let buf = s.area(a);
+            let mut px = vec![[0.0; 4]; a.w];
+            for (y, row) in rows.chunks_exact_mut(w * 4).enumerate() {
+                f.row(a, &buf, y + more, &mut px);
+                let under = &buf[(y + more) * a.w + more..][..w];
+                for ((o, p), u) in row.chunks_exact_mut(4).zip(&px[more..]).zip(under) {
+                    // クリッピングでなければ、透けた所の分を先に薄くしておく
+                    let k = if clipped { 1.0 } else { u[3] };
+                    o.copy_from_slice(&[p[0], p[1], p[2], p[3] * k].map(to_u8));
+                }
+            }
+        });
+        Some(out)
     }
 
     /// 縮小の段`level`での大きさ
@@ -468,11 +650,16 @@ impl Scene {
                 Change::None => r,
                 // ブラシで描いた時は、描いた所だけ
                 Change::Part(p) => union(r, p),
+                Change::All if a.wide || b.wide => all,
                 Change::All => union(r, union(a.bounds, b.bounds)),
             })
+        } else if a.iter().chain(b).any(|n| n.wide) {
+            all
         } else {
             a.iter().chain(b).fold(None, |r, n| union(r, n.bounds))
         };
-        Some(bounds.unwrap_or([0; 4]))
+        // 隣の画素も読む仕上げの分だけ、広がって変わる
+        let m = reach(&self.nodes).max(reach(&old.nodes)).ceil() as i32;
+        Some(bounds.map_or([0; 4], |b| [b[0].saturating_sub(m), b[1].saturating_sub(m), b[2].saturating_add(m), b[3].saturating_add(m)]))
     }
 }
