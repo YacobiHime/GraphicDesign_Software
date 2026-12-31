@@ -700,9 +700,16 @@ impl App {
 
     pub fn current_color(&self) -> Color {
         let t = &self.tabs[self.cur];
-        t.one().and_then(|l| t.target.get(l)).or_else(|| self.line_color()).unwrap_or(self.color)
+        t.one().filter(|_| self.colors_layer()).and_then(|l| t.target.get(l)).or_else(|| self.line_color()).unwrap_or(self.color)
+    }
+    /// 色を選ぶと、選んでいる物の色が変わるか。ブラシを持っている時は、これから描く色だけを変える。
+    pub fn colors_layer(&self) -> bool {
+        self.tool != Tool::Brush
     }
     pub fn apply_color(&mut self, c: Color) {
+        if !self.colors_layer() {
+            return (self.color, self.color_own) = (c, true);
+        }
         let line = self.line_color().is_some();
         let t = &mut self.tabs[self.cur];
         let target = t.target;
@@ -797,6 +804,7 @@ impl App {
             let t = &self.tabs[self.cur];
             // 長い名前で、塗りか縁取りかが隠れないように分ける
             let (whose, name) = match t.one().filter(|l| t.target.get(l).is_some()) {
+                _ if !self.colors_layer() => ("いま変える色".into(), "ブラシの色".into()),
                 Some(l) => (format!("「{}」の", t.doc.layer_name(l).chars().take(8).collect::<String>()), t.target.label(l)),
                 None if t.sel.len() > 1 => (format!("{}個の", t.sel.len()), "塗り".into()),
                 None if self.line_color().is_some() => ("選んだ絵の".into(), "線の色".into()),

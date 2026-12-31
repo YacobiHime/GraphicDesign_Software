@@ -453,3 +453,19 @@ fn tone_curves_and_blur_from_the_panel() {
     s.run(Cmd::Style(1));
     assert!(s.doc().layer(2).unwrap().effects.blur > 0.0);
 }
+
+/// ブラシを持っている時に色を選んでも、選んでいる物の色は変わらない。
+#[test]
+fn choosing_a_color_for_the_brush_leaves_the_selection_alone() {
+    let mut s = start(None);
+    s.open("a", page(vec![shape(2, 100.0, 100.0, 200.0, 200.0, 0x0000ff)]));
+    s.tab().select(vec![2]);
+    let blue = Fill::Solid(Color::hex(0x0000ff));
+    s.run(Cmd::Tool(Tool::Brush));
+    s.app().apply_color(Color::hex(0xff0000));
+    assert_eq!((s.app().current_color(), s.doc().layer(2).unwrap().fill_ref()), (Color::hex(0xff0000), Some(&blue)));
+    s.run(Cmd::Tool(Tool::Select));
+    assert_eq!(s.app().current_color(), Color::hex(0x0000ff));
+    s.app().apply_color(Color::hex(0x00ff00));
+    assert_eq!(s.doc().layer(2).unwrap().fill_ref(), Some(&Fill::Solid(Color::hex(0x00ff00))));
+}

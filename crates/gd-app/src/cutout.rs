@@ -54,7 +54,7 @@ impl App {
     }
     /// 線だけを残した絵の、線の色。元の色のままならNone。
     pub fn line_color(&self) -> Option<Color> {
-        if let Cut::Line { color, .. } = self.cut_now()? { color } else { None }
+        if let Cut::Line { color, .. } = self.cut_now().filter(|_| self.colors_layer())? { color } else { None }
     }
     pub fn set_line_color(&mut self, c: Color) {
         if let Some(Cut::Line { faint, strong, even, .. }) = self.cut_now() {

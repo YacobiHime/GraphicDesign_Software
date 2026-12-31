@@ -113,6 +113,8 @@ impl App {
             Page::Figure => "押して選び、キャンバスで引くと描けます。".into(),
             Page::Brush if self.tool == Tool::Eraser => "押すと、その形の消しゴムになります。".into(),
             Page::Brush => "押すと、そのブラシに持ち替えます。".into(),
+            Page::Color if !self.colors_layer() => "押すと、ブラシの色になります。".into(),
+            Page::Color if self.line_color().is_some() => format!("押すと、{to}の線の色が変わります。"),
             Page::Color if to.is_empty() => "押すと、次に描く物の色になります。".into(),
             // 絵やフォルダには、変える色がない
             Page::Color if t.one().is_some_and(|l| t.target.get(l).is_none()) => "押すと、次に描く物の色になります。".into(),

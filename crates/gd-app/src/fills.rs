@@ -307,7 +307,7 @@ impl App {
                     {
                         (*a, *b) = c;
                     }
-                    // 別の柄を試している間は、直した大きさと向きを変えない
+                    // 別の柄を試している間は、直した大きさを変えない
                     if let (Fill::Pattern { tile, size, .. }, Fill::Pattern { tile: t, size: s, .. }) = (&mut fill, *f)
                         && !matches!((*tile, t), (Tile::Image(_), _) | (_, Tile::Image(_)))
                     {
