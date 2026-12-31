@@ -394,22 +394,23 @@ fn pictures_of_packs() {
     let Ok(list) = std::env::var("GD_PACKS") else { return };
     let all: Vec<std::path::PathBuf> = list.split(':').filter(|s| !s.is_empty()).map(Into::into).collect();
     s.open("絵", page(vec![]));
-    for (name, page, part) in [
-        ("color", gd_app::library::Page::Color, "gpl"),
-        ("tile", gd_app::library::Page::Tile, "04_"),
-        ("figure", gd_app::library::Page::Figure, "05_"),
-        ("tip", gd_app::library::Page::Brush, "06_"),
-        ("brush", gd_app::library::Page::Brush, "abr"),
+    use gd_app::library::Page;
+    for (name, page, kinds) in [
+        ("color", Page::Color, &["ase", "aco", "gpl"][..]),
+        ("ramp", Page::Ramp, &["grd"]),
+        ("tile", Page::Tile, &["pat"]),
+        ("figure", Page::Figure, &["csh", "svg"]),
+        ("brush", Page::Brush, &["abr", "png"]),
     ] {
         s.app().book = None;
         s.app().toggle_book(Some(page));
-        s.app().read_packs(all.iter().filter(|p| p.to_string_lossy().contains(part)).cloned().collect());
+        s.app().read_packs(all.iter().filter(|p| kinds.iter().any(|k| p.extension().is_some_and(|e| e == *k))).cloned().collect());
         s.steps(1);
         s.wait("読み込み", |a| a.jobs.busy == 0);
         s.steps(3);
         s.shot(&d, name);
     }
-    let brushes: Vec<_> = s.app().library.entries.iter().filter(|e| e.group == "Charcoal" || e.group == "runny_inkers").cloned().collect();
+    let brushes: Vec<_> = s.app().library.entries.iter().filter(|e| matches!(e.item, gd_app::library::Item::Brush(_))).cloned().collect();
     s.app().apply_color(gd_core::Color::hex(0x202028));
     for (i, e) in brushes.iter().take(14).enumerate() {
         s.app().use_entry(e);

@@ -56,7 +56,7 @@ impl App {
     pub fn packs_arrived(&mut self, files: Vec<(PathBuf, Result<Pack, Error>)>) {
         let mut errors = vec![];
         let mut counts: Vec<(Page, usize)> = vec![];
-        let mut missed = 0;
+        let (mut missed, mut near) = (0, 0);
         let mut names = vec![];
         let mut show = None;
         for (path, r) in files {
@@ -68,6 +68,7 @@ impl App {
                 }
             };
             missed += pack.missed;
+            near += pack.near;
             let file = stem(&path);
             names.push(file.clone());
             // 1つしか入っていない物が、それぞれのまとまりになると見づらい
@@ -124,7 +125,10 @@ impl App {
             self.book = Some(Book { page, query: String::new(), go: Some(group) });
             let what: Vec<String> = counts.iter().map(|(p, n)| format!("{}{n}個", Page::ALL.iter().find(|a| a.0 == *p).map_or("", |a| a.3))).collect();
             let from = if names.len() == 1 { format!("「{}」", names[0]) } else { format!("{}つのファイル", names.len()) };
-            let rest = if missed > 0 { format!("。特別な作りの{missed}個は、使えないので除きました") } else { String::new() };
+            let mut rest = if near > 0 { format!("。形を計算して描く{near}個は、似た形にしました") } else { String::new() };
+            if missed > 0 {
+                rest += &format!("。特別な作りの{missed}個は、使えないので除きました");
+            }
             let when = if self.home { "。作品を開くと使えます" } else { "" };
             self.say(format!("{from}から、{}を見本帳に足しました{rest}{when}", what.join("、")));
         }

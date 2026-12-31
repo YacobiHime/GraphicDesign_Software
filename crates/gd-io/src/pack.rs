@@ -9,7 +9,6 @@ use std::{
 
 use ag_psd::{
     abr::{BrushShape, ReadAbrOptions},
-    ase::{AseColorValue, AseEntry},
     descriptor::{Descriptor, DescriptorValue, parse_color, read_descriptor_structure},
     psd::{BooleanOperation, Color as Raw},
     reader::{PsdReader, read_pattern},
@@ -63,6 +62,8 @@ pub struct Pack {
     pub list: Vec<Found>,
     /// 形が特別で、使えなかった物の数
     pub missed: usize,
+    /// 似た形に置き換えた物の数
+    pub near: usize,
 }
 
 /// 絵のファイルを、何として読むか。
@@ -98,7 +99,7 @@ pub fn open_pack(path: &Path, want: Want) -> Result<Pack> {
     let ext = extension(path);
     let mut pack = if PICTURES.contains(&ext.as_str()) {
         let p = picture::open_picture(path)?;
-        Pack { list: vec![picture_as(want, &stem, p.width, p.height, &p.pixels)?], missed: 0 }
+        Pack { list: vec![picture_as(want, &stem, p.width, p.height, &p.pixels)?], ..Default::default() }
     } else {
         let bytes = picture::read_stable(path)?;
         let read = || match ext.as_str() {
@@ -116,6 +117,9 @@ pub fn open_pack(path: &Path, want: Want) -> Result<Pack> {
         let got = catch_unwind(AssertUnwindSafe(read)).unwrap_or_else(|_| Err("中身が壊れているようです".into()));
         got.map_err(|e| Error(format!("「{name}」を読めませんでした。{e}")))?
     };
+    // 同じ色が、何度も入っているファイルがある
+    let mut seen = std::collections::HashSet::new();
+    pack.list.retain(|f| !matches!(f.stuff, Stuff::Color(c) if !seen.insert((f.group.clone(), f.name.clone(), c.0))));
     pack.list.truncate(MOST);
     if pack.list.is_empty() {
         return Err(Error(format!("「{name}」には、使える素材がありませんでした")));
@@ -217,20 +221,48 @@ fn color(name: String, group: &str, c: Color) -> Found {
 
 /// Adobeのソフトで共通の色見本（.ase）
 fn swatches(b: &[u8]) -> Read<Pack> {
-    let one = |c: ag_psd::AseColor, group: &str| {
-        let v = match c.color {
-            AseColorValue::Rgb { r, g, b, .. } => rgb(r as f64, g as f64, b as f64),
-            AseColorValue::Cmyk { c, m, y, k, .. } => cmyk(c as f64, m as f64, y as f64, k as f64),
-            AseColorValue::Gray { k, .. } => rgb(k as f64, k as f64, k as f64),
-            AseColorValue::Lab { l, a, b, .. } => lab(l as f64 * 100.0, a as f64, b as f64),
+    if b.get(4..6) == Some(&[0xe0, 0xa5]) {
+        return Err("Asepriteの絵のファイルです（色見本と拡張子が同じですが、別の物です）。AsepriteでPNGに書き出してから開いてください".into());
+    }
+    fn name(b: &mut Bytes) -> Option<String> {
+        let n = b.u16()? as usize;
+        let units: Vec<u16> = b.take(n * 2)?.chunks_exact(2).map(|b| u16::from_be_bytes([b[0], b[1]])).take_while(|&u| u != 0).collect();
+        Some(String::from_utf16_lossy(&units))
+    }
+    fn one(mut b: Bytes, group: &str) -> Option<Found> {
+        let name = name(&mut b)?;
+        let space = b.take(4)?.to_ascii_uppercase();
+        let mut v = || b.u32().map(|v| f32::from_bits(v) as f64);
+        let c = match space.as_slice() {
+            b"RGB " => rgb(v()?, v()?, v()?),
+            b"CMYK" => cmyk(v()?, v()?, v()?, v()?),
+            // 1が白
+            b"GRAY" => {
+                let v = v()?;
+                rgb(v, v, v)
+            }
+            b"LAB " => lab(v()? * 100.0, v()?, v()?),
+            _ => return None,
         };
-        color(c.name, group, v)
-    };
+        Some(color(name, group, c))
+    }
+    let mut b = Bytes(b);
+    if b.take(4) != Some(b"ASEF") || b.take(8).is_none() {
+        return Err(odd("印がありません"));
+    }
     let mut p = Pack::default();
-    for e in ag_psd::read_ase(b).map_err(odd)?.colors {
-        match e {
-            AseEntry::Color(c) => p.list.push(one(c, "")),
-            AseEntry::Group(g) => p.list.extend(g.colors.into_iter().map(|c| one(c, &g.name))),
+    let mut group = String::new();
+    // 数の欄が合っていないファイルもあるので、終わりまで読む
+    while let Some(kind) = b.u16() {
+        let Some(body) = b.u32().and_then(|n| b.take(n as usize)) else { break };
+        match kind {
+            0xc001 => group = name(&mut Bytes(body)).unwrap_or_default(),
+            0xc002 => group.clear(),
+            1 => match one(Bytes(body), &group) {
+                Some(f) => p.list.push(f),
+                None => p.missed += 1,
+            },
+            _ => {}
         }
     }
     Ok(p)
@@ -239,7 +271,17 @@ fn swatches(b: &[u8]) -> Read<Pack> {
 /// Photoshopの色見本（.aco）
 fn old_swatches(b: &[u8]) -> Read<Pack> {
     fn list(b: &mut Bytes, named: bool, out: &mut Pack) -> Option<()> {
-        for _ in 0..b.u16()? {
+        let n = b.u16()?;
+        let mut look = Bytes(b.0);
+        let mut wide = false;
+        for _ in 0..n {
+            let v = [look.u16()?, look.u16()?, look.u16()?, look.u16()?, look.u16()?];
+            wide |= v[0] == 7 && v[1] > 10000;
+            if named {
+                look.text()?;
+            }
+        }
+        for _ in 0..n {
             let (space, v) = (b.u16()?, [b.u16()?, b.u16()?, b.u16()?, b.u16()?]);
             let name = if named { b.text()? } else { String::new() };
             let f = v.map(|v| v as f64 / 65535.0);
@@ -248,8 +290,11 @@ fn old_swatches(b: &[u8]) -> Read<Pack> {
                 0 => rgb(f[0], f[1], f[2]),
                 1 => hsb(f[0] * 360.0, f[1], f[2]),
                 2 => cmyk(1.0 - f[0], 1.0 - f[1], 1.0 - f[2], 1.0 - f[3]),
+                // Kritaは、別の幅と順番で書く
+                7 if wide => lab(f[2] * 100.0, v[1] as f64 / 256.0 - 128.0, v[0] as f64 / 256.0 - 128.0),
                 7 => lab(v[0] as f64 / 100.0, ab(v[1]), ab(v[2])),
-                8 => rgb(v[0] as f64 / 1e4, v[0] as f64 / 1e4, v[0] as f64 / 1e4),
+                // インクの量なので、0が白
+                8 => cmyk(0.0, 0.0, 0.0, v[0] as f64 / 1e4),
                 _ => {
                     out.missed += 1;
                     continue;
@@ -431,9 +476,28 @@ fn tile(name: String, w: u32, h: u32, px: Vec<u8>) -> Found {
     Found { name, group: String::new(), stuff: Stuff::Tile { width, height, pixels } }
 }
 
-/// Photoshopの柄（.pat）
+/// GIMPの柄（.pat）
+fn gimp_pattern(mut b: Bytes) -> Read<Pack> {
+    let mut read = || {
+        let (head, _, w, h, n) = (b.u32()?, b.u32()?, b.u32()?, b.u32()?, b.u32()? as usize);
+        b.take(4)?;
+        let name = b.take((head as usize).checked_sub(24)?)?;
+        let name = String::from_utf8_lossy(name.split(|&c| c == 0).next()?).into_owned();
+        if !(1..=16384).contains(&w) || !(1..=16384).contains(&h) || !(1..=4).contains(&n) {
+            return None;
+        }
+        let px = b.take(w as usize * h as usize * n)?;
+        let rgba = px.chunks_exact(n).flat_map(|p| [p[0], p[if n > 2 { 1 } else { 0 }], p[if n > 2 { 2 } else { 0 }], if n % 2 == 0 { p[n - 1] } else { 255 }]).collect();
+        Some(tile(name, w, h, rgba))
+    };
+    Ok(Pack { list: vec![read().ok_or_else(|| odd("短すぎます"))?], ..Default::default() })
+}
+/// Photoshopの柄（.pat）。拡張子が同じ、GIMPの柄も読む
 fn patterns(b: &[u8]) -> Read<Pack> {
     let mut b = Bytes(b);
+    if b.0.get(20..24) == Some(b"GPAT") {
+        return gimp_pattern(b);
+    }
     if b.take(4) != Some(b"8BPT") || b.u16() != Some(1) {
         return Err(odd("印がありません"));
     }
@@ -530,7 +594,18 @@ fn brushes(b: &[u8], stem: &str) -> Read<Pack> {
             only.ok_or_else(|| r.map_or_else(|_| odd("途中で止まりました"), |r| r.map_or_else(odd, |_| String::new())))?
         }
     };
-    let tip = |id: &str| abr.samples.iter().find(|s| s.id == id).map(|s| (s.bounds.w as u32, s.bounds.h as u32, s.alpha.as_slice()));
+    let tip = |id: &str, flip: [bool; 2]| {
+        let s = abr.samples.iter().find(|s| s.id == id)?;
+        let (w, h) = (s.bounds.w as u32, s.bounds.h as u32);
+        let mut a = s.alpha.to_vec();
+        if flip[0] {
+            a.chunks_exact_mut(w.max(1) as usize).for_each(|r| r.reverse());
+        }
+        if flip[1] {
+            a = a.chunks_exact(w.max(1) as usize).rev().flatten().copied().collect();
+        }
+        Some(thin(w, h, &a))
+    };
     let mut p = Pack::default();
     if abr.brushes.is_empty() {
         for (i, s) in abr.samples.iter().enumerate() {
@@ -540,24 +615,35 @@ fn brushes(b: &[u8], stem: &str) -> Read<Pack> {
         return Ok(p);
     }
     for b in &abr.brushes {
+        let mut nib = Nib::Round;
         let (size, angle, round, gap, soft, tip) = match &b.shape {
             BrushShape::Computed { size, angle, roundness, hardness, spacing, .. } => (*size, *angle, *roundness, *spacing, 1.0 - hardness, None),
-            BrushShape::Sampled { size, angle, roundness, spacing, sampled_data, .. } => match tip(sampled_data) {
-                Some((w, h, a)) => (*size, *angle, *roundness, *spacing, 0.0, Some(thin(w, h, a))),
+            BrushShape::Sampled { size, angle, roundness, spacing, sampled_data, flip_x, flip_y, .. } => match tip(sampled_data, [*flip_x, *flip_y]) {
+                Some(t) => (*size, *angle, *roundness, *spacing, 0.0, Some(t)),
                 None => {
                     p.missed += 1;
                     continue;
                 }
             },
-            // 毛の束や、削れていく先端は、Photoshopの中で形を計算している
-            BrushShape::Tips { .. } | BrushShape::Dynamic { .. } => {
-                p.missed += 1;
-                continue;
+            // 毛の束や、減っていく鉛筆の先は、Photoshopの中で形を計算している。似た形で代わりにする
+            BrushShape::Dynamic { size, angle, shape, spacing, .. } => {
+                p.near += 1;
+                nib = Nib::Bristle;
+                (*size, *angle, if shape.starts_with("flat") { 0.35 } else { 1.0 }, *spacing, 0.0, None)
+            }
+            BrushShape::Tips { size, angle, shape, spacing, tips_type, tips_hardness, .. } => {
+                p.near += 1;
+                let flat = shape.starts_with("flat");
+                if flat {
+                    nib = Nib::Flat;
+                }
+                let soft = if tips_type.starts_with("airbrush") { 1.0 } else { 1.0 - tips_hardness };
+                (*size, *angle, 1.0, *spacing, if flat { 0.0 } else { soft }, None)
             }
         };
         // 割合は、読む部品が0〜1に直してある
         let share = |v: f64| v.clamp(0.0, 1.0);
-        let mut s = Stamp { gap: gap.clamp(0.01, 10.0), angle: -angle, flat: share(round).max(0.02), ..Default::default() };
+        let mut s = Stamp { nib, gap: gap.clamp(0.01, 10.0), angle: -angle, flat: share(round).max(0.02), ..Default::default() };
         let mut by_size = false;
         if let Some(d) = &b.shape_dynamics {
             by_size = d.size_dynamics.control == "pen pressure";
@@ -582,7 +668,7 @@ fn brushes(b: &[u8], stem: &str) -> Read<Pack> {
             opacity = share(t.opacity / 100.0).max(0.01);
         }
         // ただの丸は、点を並べずに描く方がなめらかになる
-        let simple = tip.is_none() && s.gap <= 0.3 && s.flat > 0.98 && s.scatter == 0.0 && s.vary == 0.0 && s.flow > 0.98;
+        let simple = tip.is_none() && nib == Nib::Round && s.gap <= 0.3 && s.flat > 0.98 && s.scatter == 0.0 && s.vary == 0.0 && s.flow > 0.98;
         let grain = b.texture.as_ref().map_or(0.0, |t| share(t.depth));
         let pen = Pen { size, opacity, soft: soft.clamp(0.0, 1.0), grain, by_size, by_flow, stamp: (!simple).then_some(s), tip };
         p.list.push(Found { name: b.name.clone(), group: String::new(), stuff: Stuff::Brush(Box::new(pen)) });
@@ -820,7 +906,7 @@ fn drawing(b: &[u8], stem: &str) -> Read<Pack> {
     if shape.nodes().is_empty() || shape.w <= 0.0 || shape.h <= 0.0 {
         return Err("塗りつぶした形が、見つかりませんでした".into());
     }
-    Ok(Pack { list: vec![Found { name: stem.into(), group: String::new(), stuff: Stuff::Figure(Box::new(even(shape))) }], missed: 0 })
+    Ok(Pack { list: vec![Found { name: stem.into(), group: String::new(), stuff: Stuff::Figure(Box::new(even(shape))) }], ..Default::default() })
 }
 /// 重なった所が打ち消し合わないよう、外側の輪郭の回る向きをそろえる。
 fn outward(p: BezPath) -> BezPath {
