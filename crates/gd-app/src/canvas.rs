@@ -1000,7 +1000,7 @@ impl App {
         if t.doc.layer(id).is_some_and(|l| l.slot().is_some()) && !t.slot_is_full(id) {
             t.select(vec![id]);
             self.drag = None;
-            return self.ask = Some(crate::Ask::Place);
+            return self.ask = Some(crate::Ask::Slot);
         }
         if t.doc.is_part(id) {
             t.enter(id);
@@ -1549,7 +1549,7 @@ impl App {
                         }
                         Some(Content::Folder(Folder { part: Some(p), .. })) if p.slot => {
                             let full = self.enabled(Cmd::SlotInside);
-                            b(ui, Cmd::Place, "image", if full { "絵を入れ替える…" } else { "絵を入れる…" }, !full);
+                            b(ui, Cmd::SlotSwap, "image", if full { "絵を入れ替える…" } else { "絵を入れる…" }, !full);
                             if full {
                                 b(ui, Cmd::SlotInside, "edit", "中の絵を動かす", true);
                                 b(ui, Cmd::SlotFit(true), "fit", "枠いっぱいに", false);

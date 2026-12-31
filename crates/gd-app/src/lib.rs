@@ -55,6 +55,8 @@ pub const NAME: &str = "グラフィックソフト（仮）";
 pub enum Ask {
     Open,
     Place,
+    /// 選んでいる枠に入れる絵。もう入っていれば、入れ替える
+    Slot,
     SaveAs {
         uid: u64,
     },
@@ -119,13 +121,17 @@ pub struct App {
     pub toast_box: egui::Rect,
     pub library: library::Library,
     saved_library: library::Library,
+    /// 見本帳から最後に消した物
+    pub removed: Option<library::Removed>,
+    /// 見本帳を残せなかった時に、次に試す時刻
+    pub retry: Option<f64>,
     /// 「画面いっぱいに敷く」を押した時の塗り
     backdrop: Option<gd_core::Fill>,
     dir: Option<PathBuf>,
     pub dialog: Option<Dialog>,
     pub ask: Option<Ask>,
     pub toast: Option<Toast>,
-    time: f64,
+    pub time: f64,
     /// パネルを隠しているか
     pub hidden: bool,
     fold: [bool; 3],
@@ -187,7 +193,7 @@ impl App {
         theme::install_fonts(ctx, &fonts);
         let set = dir.as_deref().map(Settings::load).unwrap_or_default();
         theme::apply(ctx, set.dark);
-        let library = dir.as_deref().map(library::Library::load).unwrap_or_default();
+        let (library, trouble) = dir.as_deref().map(|d| library::Library::load(d, &set.tips())).unwrap_or_default();
         let (jobs, lost) = Jobs::new(ctx, dir.as_deref());
         let mut app = App {
             tabs: vec![],
@@ -214,7 +220,9 @@ impl App {
             saved_set: set.clone(),
             set,
             dir,
-            dialog: None,
+            dialog: trouble.map(|text| Dialog::Message { title: "自分の見本帳について".into(), text }),
+            removed: None,
+            retry: None,
             ask: None,
             toast: None,
             time: 0.0,
@@ -285,7 +293,7 @@ impl App {
         let until = self.time + 4.0 + text.chars().count() as f64 * 0.07;
         self.toast = Some(Toast { text, until, action: None, split: None, folder: None, inside: None });
     }
-    fn say_with(&mut self, text: String, name: &str, c: Cmd) {
+    pub fn say_with(&mut self, text: String, name: &str, c: Cmd) {
         self.say(text);
         self.toast.iter_mut().for_each(|t| t.action = Some((name.into(), c)));
     }
@@ -367,9 +375,9 @@ impl App {
                 let f = d.set_title("見本帳に足す素材を選ぶ").add_filter("素材", &list).pick_files();
                 self.read_packs(f.unwrap_or_default());
             }
-            Ask::Place => {
-                let f = d.set_title("絵を配置").add_filter("絵", &pictures).pick_files();
-                let how = self.how_to_place();
+            Ask::Place | Ask::Slot => {
+                let f = d.set_title(if a == Ask::Slot { "枠に入れる絵を選ぶ" } else { "絵を配置" }).add_filter("絵", &pictures).pick_files();
+                let how = self.how_to_place(a == Ask::Slot);
                 self.read_files(f.unwrap_or_default(), how);
             }
             Ask::SaveAs { uid } => {
@@ -561,14 +569,13 @@ impl eframe::App for App {
                 self.saved_set = self.set.clone();
             }
         }
-        if self.library != self.saved_library && !ctx.input(|i| i.pointer.any_down()) {
+        let again = self.retry.is_some_and(|t| t <= self.time);
+        if (self.library != self.saved_library || again) && !ctx.input(|i| i.pointer.any_down()) {
             if let Some(d) = self.dir.clone() {
                 let l = self.library.clone();
-                self.jobs.write(move || {
-                    l.save(&d);
-                    jobs::Msg::Kept
-                });
+                self.jobs.write(move || jobs::Msg::Kept(l.save(&d)));
             }
+            self.retry = None;
             self.saved_library = self.library.clone();
         }
         let title = match self.tab() {
@@ -586,8 +593,8 @@ impl eframe::App for App {
 
     fn on_exit(&mut self) {
         self.dir.iter().for_each(|d| self.set.save(d));
-        if self.library != self.saved_library {
-            self.dir.iter().for_each(|d| self.library.save(d));
+        if self.library != self.saved_library || self.retry.is_some() {
+            self.dir.iter().for_each(|d| drop(self.library.save(d)));
         }
         // 閉じるかを聞けないまま終わる時は、控えを残す
         let keep = !self.discard && self.tabs.iter().any(|t| self.unsaved(t));

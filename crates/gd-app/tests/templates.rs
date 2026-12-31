@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 use common::*;
 use eframe::egui::{Event, Key, Modifiers};
@@ -140,8 +140,9 @@ fn own_templates_are_kept_and_reused() {
     let mut s = start(Some(dir.path()));
     s.open("作品", page(vec![shape(2, 10.0, 10.0, 50.0, 50.0, 0xff0000), text(3, 10.0, 80.0, 30.0, "文字")]));
     s.run(Cmd::SaveTemplate);
-    assert!(matches!(&s.app().dialog, Some(Dialog::Template(n)) if n == "作品"));
-    s.app().dialog = Some(Dialog::Template("いつもの 1/2".into()));
+    assert!(matches!(&s.app().dialog, Some(Dialog::Template { name: n, .. }) if n == "作品"));
+    let uid = s.tab().uid;
+    s.app().dialog = Some(Dialog::Template { uid, name: "いつもの 1/2".into() });
     s.press("ひな形を保存");
     let file = dir.path().join("templates/いつもの 1_2.gda");
     s.wait("保存", |a| a.jobs.saving == 0 && a.toast.as_ref().is_some_and(|t| t.text.contains("ひな形「いつもの")));
@@ -198,7 +199,7 @@ fn pictures_dropped_on_slots_are_cut_to_their_shape() {
     // 枠の外に落とした絵は、いつも通り置く
     drop_at(&mut s, 700.0, 500.0, vec![blue.clone()]);
     assert_eq!(s.doc().screens[0].layers.len(), 4);
-    assert!(s.app().how_to_place() == How::Place);
+    assert!(s.app().how_to_place(true) == How::Place);
 }
 
 #[test]
@@ -214,8 +215,8 @@ fn a_picture_moves_inside_its_slot() {
     s.press("絵の枠にする");
     // 空の枠を2回押すと、絵を選ぶ画面になる
     s.double(200.0, 200.0);
-    assert!(matches!(s.app().ask.take(), Some(Ask::Place)));
-    let how = s.app().how_to_place();
+    assert!(matches!(s.app().ask.take(), Some(Ask::Slot)));
+    let how = s.app().how_to_place(true);
     assert!(matches!(how, How::Into { .. }));
     s.app().read_files(vec![file], how);
     s.wait("読み込み", |a| !a.tabs[a.cur].doc.assets.is_empty());
@@ -256,7 +257,7 @@ fn a_full_background_slot_lets_pictures_on_top() {
     assert_eq!(s.doc().screens[0].layers.len(), 1);
     drop_at(&mut s, 400.0, 300.0, vec![red]);
     assert_eq!(s.doc().screens[0].layers.len(), 2);
-    // コピーした絵を貼る時は、枠を選んでいる時だけ枠に入る
+    // コピーした絵を貼る時は、空の枠を選んでいる時だけ枠に入る
     s.tab().select(vec![]);
     let px = std::sync::Arc::new([0, 255, 0, 255].repeat(100));
     s.app().place_picture("a", None, 10, 10, px.clone());
@@ -264,8 +265,8 @@ fn a_full_background_slot_lets_pictures_on_top() {
     let slot = s.doc().slots(1)[0];
     s.tab().select(vec![slot]);
     s.app().place_picture("b", None, 10, 10, px);
-    assert_eq!(s.doc().screens[0].layers.len(), 3);
-    assert_eq!(seen(&mut s, 5, 5), [0, 255, 0, 255]);
+    assert_eq!(s.doc().screens[0].layers.len(), 4);
+    assert_eq!(seen(&mut s, 5, 5), [255, 0, 0, 255]);
 }
 
 #[test]
@@ -294,4 +295,104 @@ fn pictures_of_templates() {
             gd_io::write_png(format!("{dir}/{i:02}-{j}.png").as_ref(), s.width, s.height, &s.flatten()).unwrap();
         }
     }
+}
+
+/// 漫画のコマの線は、絵を入れても隠れない。
+#[test]
+fn a_picture_does_not_cover_the_line_of_its_frame() {
+    let mut s = start(None);
+    let mut d = TEMPLATES.iter().find(|t| t.name == "漫画のコマ割り").unwrap().build("BIZ UDPGothic");
+    let slot = *d.slots(d.screens[0].id).first().unwrap();
+    d.scale(0.2);
+    let dark = |s: &mut Window, slot: Id| {
+        let (o, r) = {
+            let l = s.doc().layer(slot).unwrap().slot().unwrap().0.xf;
+            let q = s.doc().layer(slot).unwrap().slot().unwrap().1.clone();
+            (kurbo::Point::new(l.x, l.y), q)
+        };
+        // 上下左右の辺の、すぐ外
+        [(r.w / 2.0, -1.5), (r.w / 2.0, r.h + 0.5), (-1.5, r.h / 2.0), (r.w + 0.5, r.h / 2.0)].map(|(x, y)| {
+            let p = o + kurbo::Vec2::new(x, y) + s.doc().screens[0].origin();
+            s.tab().color_at(p).unwrap().0[0] < 120
+        })
+    };
+    s.open("漫画", d);
+    assert_eq!(dark(&mut s, slot), [true; 4]);
+    let px = Arc::new([255, 0, 0, 255].repeat(900 * 900));
+    s.app().put_in_slot(slot, Asset { name: "絵".into(), width: 900, height: 900, origin: [0, 0], source: None, pixels: px });
+    s.steps(2);
+    assert_eq!(dark(&mut s, slot), [true; 4]);
+}
+
+/// 縁取りを付けた図形を枠にしても、絵が縁取りを隠さない。
+#[test]
+fn a_frame_keeps_its_edge_outside() {
+    for corner in [Corner::Round, Corner::Sharp] {
+        let mut s = start(None);
+        let mut a = shape(2, 100.0, 100.0, 200.0, 100.0, 0xcccccc);
+        a.effects.strokes.push(Stroke { color: Color::hex(0x0000ff), width: 10.0, corner });
+        s.open("a", page(vec![a]));
+        let seen = |s: &mut Window| [(200.0, 95.0), (95.0, 150.0), (200.0, 150.0), (91.0, 91.0)].map(|(x, y)| s.tab().color_at(kurbo::Point::new(x, y)).unwrap().0);
+        let before = seen(&mut s);
+        s.tab().select(vec![2]);
+        s.run(Cmd::Slot);
+        assert_eq!(seen(&mut s), before);
+        let slot = s.doc().slots(1)[0];
+        let red = Arc::new([255, 0, 0, 255].repeat(400 * 400));
+        s.app().put_in_slot(slot, Asset { name: "絵".into(), width: 400, height: 400, origin: [0, 0], source: None, pixels: red });
+        let after = seen(&mut s);
+        assert_eq!((after[0], after[1], after[2], after[3]), (before[0], before[1], [255, 0, 0, 255], before[3]));
+    }
+}
+
+/// 絵の入った枠を選んでいても、新しく置いた絵で前の絵が消えない。
+#[test]
+fn placing_does_not_replace_a_filled_frame() {
+    let mut s = start(None);
+    s.open("a", page(vec![shape(2, 100.0, 100.0, 200.0, 100.0, 0xcccccc)]));
+    s.tab().select(vec![2]);
+    s.run(Cmd::Slot);
+    let px = |c: [u8; 4]| Arc::new(c.repeat(50 * 50));
+    // 空の枠には、貼った絵が入る
+    s.app().place_picture("赤", None, 50, 50, px([255, 0, 0, 255]));
+    let slot = s.doc().slots(1)[0];
+    assert!(s.tab().slot_is_full(slot));
+    assert_eq!(s.app().slot_to_fill(false), None);
+    assert!(s.app().how_to_place(false) == How::Place && matches!(s.app().how_to_place(true), How::Into { .. }));
+    s.app().place_picture("青", None, 50, 50, px([0, 0, 255, 255]));
+    assert_eq!(s.doc().screens[0].layers.len(), 2);
+    // 入れ替えた絵に、前の絵を消した跡を残さない
+    let inner = s.doc().layer(slot).unwrap().slot_picture().unwrap().id;
+    let l = s.tab().doc.layer_mut(inner).unwrap();
+    (l.visible, l.mask) = (false, Some(Mask { hide: Default::default(), at: kurbo::Affine::IDENTITY }));
+    s.app().put_in_slot(slot, Asset { name: "緑".into(), width: 50, height: 50, origin: [0, 0], source: None, pixels: px([0, 255, 0, 255]) });
+    let l = s.doc().layer(slot).unwrap().slot_picture().unwrap().clone();
+    assert_eq!((l.visible, l.mask.is_none()), (true, true));
+}
+
+/// pxとmmを行き来しても、触らなければ元の大きさのまま。
+#[test]
+fn switching_units_and_back_keeps_the_size() {
+    let mut s = start(None);
+    s.app().open_new("ゲーム");
+    for _ in 0..3 {
+        s.press("紙に印刷する物");
+        s.press("画面に出す物");
+    }
+    s.press("この大きさで作る");
+    let q = &s.doc().screens[0];
+    assert_eq!((q.width, q.height), (1920, 1080));
+}
+
+/// 名前を決めている間に別の作品が前に出ても、元の作品がひな形になる。
+#[test]
+fn the_template_is_made_from_the_asked_document() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = start(Some(dir.path()));
+    s.open("一", page(vec![shape(2, 10.0, 10.0, 50.0, 50.0, 0xff0000)]));
+    s.run(Cmd::SaveTemplate);
+    s.open("二", page(vec![]));
+    s.press("ひな形を保存");
+    s.wait("保存", |a| a.jobs.saving == 0 && a.toast.as_ref().is_some_and(|t| t.text.contains("ひな形「一")));
+    assert_eq!(gd_io::load(&dir.path().join("templates/一.gda")).unwrap().document.screens[0].layers.len(), 1);
 }

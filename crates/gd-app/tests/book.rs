@@ -246,12 +246,12 @@ fn own_samples_stay_after_a_restart() {
     assert_eq!(s.doc().layer(3).unwrap().effects.strokes[0].width, 3.0);
     // 消すと、絵のファイルを使う物もなくなる
     let ids = s.app().library.entries.iter().map(|e| e.id).collect();
-    s.app().library.remove(&ids);
+    s.app().library.remove(&ids, &Default::default());
     s.steps(3);
     assert!(s.app().library.pictures.is_empty() && s.app().library.recent.is_empty());
     s.app().jobs.flush();
     drop(s);
-    assert!(Library::load(dir.path()).entries.is_empty());
+    assert!(Library::load(dir.path(), &Default::default()).0.entries.is_empty());
 }
 
 #[test]
@@ -259,7 +259,8 @@ fn a_broken_library_is_kept_aside() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("library")).unwrap();
     std::fs::write(dir.path().join("library/library.json"), b"{ broken").unwrap();
-    assert_eq!(Library::load(dir.path()), Library::default());
+    let (l, said) = Library::load(dir.path(), &Default::default());
+    assert_eq!((l, said.is_some()), (Library::default(), true));
     assert!(dir.path().join("library/library-読めなかった物.json").exists());
 }
 
@@ -369,10 +370,28 @@ fn files_are_read_into_the_book() {
     s.press("色 こい");
     assert_eq!(fill(&mut s, 5), Fill::Solid(Color::hex(0x010203)));
     // 同じファイルをもう一度読み込んでも、増えない
+    s.app().read_packs(vec![palette.clone()]);
+    s.wait("読み込み", |a| a.toast.as_ref().is_some_and(|t| t.text.contains("もう見本帳に入っています")));
+    assert_eq!(s.app().library.entries.len(), 2);
+    // 一部を消してから読み直すと、その分だけ足す
+    let red = s.app().library.entries[1].id;
+    s.app().forget(&[red].into(), "赤");
+    s.app().read_packs(vec![palette.clone()]);
+    s.wait("読み込み", |a| a.library.entries.len() == 2);
+    // 名前が同じでも中身が違えば、前の物を消さずに分けて足す
     std::fs::write(&palette, gpl("うすい")).unwrap();
     s.app().read_packs(vec![palette]);
     s.wait("読み込み", |a| a.library.entries.iter().any(|e| e.name == "うすい"));
+    let groups: Vec<_> = s.app().library.entries.iter().map(|e| e.group.clone()).collect();
+    assert_eq!(groups, ["肌", "肌", "肌（2）", "肌（2）"]);
+    // 消した物は戻せる
+    let two = s.app().library.entries[2..].iter().map(|e| e.id).collect();
+    let before = s.app().library.entries.clone();
+    s.app().forget(&two, "肌（2）");
     assert_eq!(s.app().library.entries.len(), 2);
+    s.press("見本帳に戻す");
+    assert_eq!(s.app().library.entries, before);
+    s.app().forget(&two, "肌（2）");
     // 絵は、開いているページの素材になる
     s.app().toggle_book(Some(Page::Tile));
     s.app().read_packs(vec![png.clone()]);
@@ -397,14 +416,28 @@ fn files_are_read_into_the_book() {
     let mut s = start(Some(dir.path()));
     assert_eq!((s.app().library.entries.len(), s.app().library.pictures.len()), (5, 1));
     assert!(ask(&mut s));
-    // 消すと、絵のファイルも消える
+    // 消した絵のファイルは、戻せるように残り、次に始めた時になくなる
     let count = || std::fs::read_dir(dir.path().join("library")).unwrap().count();
     assert_eq!(count(), 3);
     let all = s.app().library.entries.iter().map(|e| e.id).collect();
-    s.app().library.remove(&all);
+    s.app().forget(&all, "全部");
     s.steps(2);
     s.app().jobs.flush();
-    assert_eq!(count(), 1);
+    s.steps(2);
+    s.app().bring_back();
+    assert!(ask(&mut s));
+    // 手に持っているブラシの先端は、見本を消しても、始め直しても残る
+    let b = s.app().library.entries.iter().find(|e| e.name == "板" && e.item.page() == Some(Page::Brush)).unwrap().clone();
+    s.app().use_entry(&b);
+    s.app().forget(&all, "全部");
+    s.steps(2);
+    s.app().jobs.flush();
+    drop(s);
+    let mut s = start(Some(dir.path()));
+    assert_eq!((s.app().library.entries.len(), count()), (0, 2));
+    s.app().tool = Tool::Brush;
+    let b = s.app().brush();
+    assert!(s.app().nib(&b).is_some());
 }
 
 #[test]
@@ -503,4 +536,110 @@ fn a_stamped_shape_keeps_its_name() {
     s.drag([100.0, 100.0], [200.0, 200.0]);
     let l = s.tab().one().unwrap().clone();
     assert_eq!((s.doc().layer_name(&l), l.children().len()), ("ハート".into(), 0));
+}
+
+/// 残せない時は伝えて、後でもう一度試す。
+#[test]
+fn a_library_that_cannot_be_kept_is_told_and_tried_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = start(Some(dir.path()));
+    // フォルダを作れないよう、同じ名前のファイルを置く
+    let block = dir.path().join("library");
+    std::fs::write(&block, "").unwrap();
+    s.app().library.add(MINE, "赤", gd_app::library::Item::Color(Color::hex(0xff0000)));
+    s.wait("知らせ", |a| a.toast.as_ref().is_some_and(|t| t.text.contains("残せませんでした")));
+    std::fs::remove_file(&block).unwrap();
+    let wait = s.app().retry.unwrap() - s.app().time;
+    assert!((20.0..=30.0).contains(&wait));
+    s.app().retry = Some(0.0);
+    s.steps(2);
+    s.app().jobs.flush();
+    assert_eq!(Library::load(dir.path(), &Default::default()).0.entries.len(), 1);
+}
+
+/// 一覧を読めない時は、残っている絵を消さず、番号も重ねない。
+#[test]
+fn a_lost_list_does_not_take_the_pictures() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path().join("library");
+    std::fs::create_dir_all(&at).unwrap();
+    let id = (1u64 << 32) + 7;
+    gd_io::write_png(&at.join(format!("{id}.png")), 1, 1, &[1, 2, 3, 255]).unwrap();
+    std::fs::write(at.join("library.json"), "{").unwrap();
+    let (mut l, _) = Library::load(dir.path(), &Default::default());
+    assert!(at.join(format!("{id}.png")).exists());
+    assert_eq!(l.add_picture("新しい絵", 1, 1, vec![9, 9, 9, 255]), id + 1);
+    // 読むことも書くこともできない一覧は、上書きしない
+    std::fs::create_dir(at.join("library.json")).unwrap();
+    let (mut l, said) = Library::load(dir.path(), &Default::default());
+    assert!(said.unwrap().contains("残りません"));
+    l.add(MINE, "赤", gd_app::library::Item::Color(Color::BLACK));
+    l.save(dir.path()).unwrap();
+    assert!(at.join("library.json").is_dir());
+}
+
+/// 柄を続けて試しても、大きさが跳ねない。保存した柄は、同じ大きさの物に同じ見た目で付く。
+#[test]
+fn tiles_keep_their_size() {
+    let mut s = start(None);
+    let mut d = page(vec![shape(2, 0.0, 0.0, 600.0, 600.0, 0x3a6fd8), text(3, 0.0, 300.0, 40.0, "始"), text(4, 0.0, 400.0, 40.0, "始")]);
+    let px = Arc::new([200, 40, 40, 255].repeat(400 * 300));
+    d.assets.insert(5, Arc::new(Asset { name: "絵".into(), width: 400, height: 300, origin: [0, 0], source: None, pixels: px }));
+    d.screens[0].layers.push(Layer::new(6, Content::Image { asset: 5, nine: None }));
+    s.open("a", d);
+    let size = |s: &mut Window| {
+        let Some(Fill::Pattern { size, tile, .. }) = s.tab().one().unwrap().fill_ref().copied() else { panic!() };
+        size / tile.start()
+    };
+    let put = |s: &mut Window, name: &str| {
+        let e = gd_app::library::stock().iter().find(|e| e.name == name && e.item.page() == Some(Page::Tile)).unwrap().clone();
+        s.app().use_entry(&e);
+        s.steps(1);
+    };
+    s.run(Cmd::Book(Page::Tile));
+    for (id, want) in [(2, 2.0), (6, 1.0)] {
+        s.tab().select(vec![id]);
+        for name in ["水玉", "水玉", "星"] {
+            put(&mut s, name);
+            assert_eq!(size(&mut s), want, "{id} {name}");
+        }
+        s.tab().edit_sel("", None, |l| l.fill_mut().unwrap().scale(1.5));
+        put(&mut s, "市松");
+        assert_eq!(size(&mut s), want * 1.5);
+    }
+    s.tab().select(vec![3]);
+    put(&mut s, "水玉");
+    s.tab().edit_sel("", None, |l| {
+        if let Some(Fill::Pattern { a, size, .. }) = l.fill_mut() {
+            (*a, *size) = (Color::hex(0x00ff00), 17.0);
+        }
+    });
+    let own = fill(&mut s, 3);
+    s.press("今の柄を保存");
+    s.tab().select(vec![4]);
+    s.press("柄 柄 1");
+    let (Fill::Pattern { a, b, size, .. }, Fill::Pattern { a: a2, b: b2, .. }) = (fill(&mut s, 4), own) else { panic!() };
+    assert_eq!((a, b, size.round()), (a2, b2, 17.0));
+}
+
+/// 色を変える相手がなくなったら、塗りに戻す。変える色のない物では、そう書く。
+#[test]
+fn colors_never_go_nowhere() {
+    let mut s = start(None);
+    let mut d = two();
+    let px = Arc::new([200, 40, 40, 255].repeat(100));
+    d.assets.insert(5, Arc::new(Asset { name: "絵".into(), width: 10, height: 10, origin: [0, 0], source: None, pixels: px }));
+    d.screens[0].layers.push(Layer::new(6, Content::Image { asset: 5, nine: None }));
+    s.open("a", d);
+    s.tab().select(vec![2]);
+    s.tab().edit_sel("縁", None, |l| l.effects.strokes.push(Stroke { color: Color::BLACK, width: 4.0, corner: Corner::Round }));
+    s.tab().target = Target::Stroke(0);
+    s.run(Cmd::Undo);
+    assert_eq!(s.tab().target, Target::Fill);
+    s.app().apply_color(Color::hex(0x123456));
+    assert_eq!(fill(&mut s, 2), Fill::Solid(Color::hex(0x123456)));
+    s.run(Cmd::Book(Page::Color));
+    s.tab().select(vec![6]);
+    s.steps(2);
+    s.h.get_by_label("押すと、次に描く物の色になります。");
 }

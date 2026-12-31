@@ -408,3 +408,24 @@ fn print_size_and_bleed() {
     d.screens[0].print = Some(Print { dpi: 254.0, bleed: 9.0 });
     assert_eq!(d.screens[0].trim(), None);
 }
+
+/// PSDのレイヤーを分けて、枠の中の絵がフォルダになっても、枠には絵が入っている。
+#[test]
+fn a_folder_in_a_slot_counts_as_its_picture() {
+    let mut d = Document::new("画面", 100, 100, None);
+    let shape = Shape { w: 40.0, h: 20.0, ..Default::default() };
+    let l = d.new_slot(shape, Xf::default());
+    let slot = l.id;
+    d.screens[0].layers.push(l);
+    let px = std::sync::Arc::new(vec![255; 4 * 4 * 4]);
+    let a = d.new_id();
+    d.assets.insert(a, std::sync::Arc::new(Asset { name: "絵".into(), width: 4, height: 4, origin: [0, 0], source: None, pixels: px }));
+    let pic = d.fill_slot(slot, a).unwrap();
+    d.layer_mut(pic).unwrap().content = Content::Folder(Folder::new(vec![]));
+    d.layer_mut(pic).unwrap().blend = BlendMode::PassThrough;
+    assert_eq!(d.layer(slot).unwrap().slot_picture().unwrap().id, pic);
+    // 入れ替えると、1枚の絵に戻る
+    assert_eq!(d.fill_slot(slot, a), Some(pic));
+    let l = d.layer(pic).unwrap();
+    assert!(matches!(l.content, Content::Image { .. }) && l.blend == BlendMode::Normal && l.clip);
+}

@@ -17,8 +17,11 @@ use crate::{
 
 pub enum Dialog {
     New(NewDoc),
-    /// ひな形として保存する時の名前
-    Template(String),
+    /// ひな形として保存する作品と、その名前
+    Template {
+        uid: u64,
+        name: String,
+    },
     Export(ExportState),
     Find {
         query: String,
@@ -255,7 +258,7 @@ impl App {
         let mut keep = true;
         match &mut d {
             Dialog::New(n) => keep = self.new_dialog(ctx, n),
-            Dialog::Template(name) => keep = self.template_dialog(ctx, name),
+            Dialog::Template { uid, name } => keep = self.template_dialog(ctx, *uid, name),
             Dialog::Export(e) => keep = self.export_dialog(ctx, e),
             Dialog::Find { query, at } => keep = self.find_dialog(ctx, query, at),
             Dialog::Keys(k) => keep = self.keys_dialog(ctx, k),

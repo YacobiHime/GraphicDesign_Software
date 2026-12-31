@@ -98,6 +98,8 @@ pub struct NewDoc {
     dpi: f64,
     bleed: f64,
     clear: bool,
+    /// 単位を変える前の`(幅, 高さ, mmか)`と、変えた後の`(幅, 高さ)`。触らずに戻したら、元の値に戻す
+    was: Option<((f64, f64, bool), (f64, f64))>,
     /// 自分のひな形を、本当に消すか
     sure: bool,
     mine: Vec<PathBuf>,
@@ -107,8 +109,20 @@ impl NewDoc {
     /// `cat`は分類の名前。空なら、前に使った物があればそれを出す。
     pub fn new(a: &App, cat: &str) -> Self {
         let cat = CATS.iter().position(|c| *c == cat).unwrap_or(if a.set.starts.is_empty() { 2 } else { 0 });
-        let mut n =
-            NewDoc { cat, name: String::new(), pick: Pick::Size(None), w: 1.0, h: 1.0, mm: false, dpi: 350.0, bleed: 0.0, clear: false, sure: false, mine: a.my_templates() };
+        let mut n = NewDoc {
+            cat,
+            name: String::new(),
+            pick: Pick::Size(None),
+            w: 1.0,
+            h: 1.0,
+            mm: false,
+            dpi: 350.0,
+            bleed: 0.0,
+            clear: false,
+            was: None,
+            sure: false,
+            mine: a.my_templates(),
+        };
         n.go(cat, &a.set.starts);
         n
     }
@@ -145,9 +159,20 @@ impl NewDoc {
         };
     }
     fn unit(&mut self, mm: bool) {
+        if mm == self.mm {
+            return;
+        }
+        let from = (self.w, self.h, self.mm);
+        if let Some((old, now)) = self.was.take()
+            && now == (self.w, self.h)
+            && old.2 == mm
+        {
+            return (self.w, self.h, self.mm) = old;
+        }
         let p = Print { dpi: self.dpi, bleed: 0.0 };
-        let to = |v: f64| if mm { (p.mm(v) * 10.0).round() / 10.0 } else { p.px(v).round() }.max(1.0);
+        let to = |v: f64| if mm { (p.mm(v) * 10.0).round() / 10.0 } else { p.px(v).round() }.clamp(1.0, if mm { 1000.0 } else { 16384.0 });
         (self.w, self.h, self.mm) = (to(self.w), to(self.h), mm);
+        self.was = Some((from, (self.w, self.h)));
     }
     fn screen(&self) -> Screen {
         let s = if self.mm {
@@ -236,10 +261,11 @@ impl App {
         v.into_iter().map(|p| p.1).collect()
     }
 
-    /// 今の作品を、ひな形として残す。
-    pub fn save_template(&mut self, name: &str) {
+    /// 作品を、ひな形として残す。
+    pub fn save_template(&mut self, uid: u64, name: &str) {
         let Some(dir) = self.template_dir() else { return self.say("ひな形の置き場所を作れませんでした".into()) };
-        let t = &mut self.tabs[self.cur];
+        // 名前を決めている間に、別の作品が前に出ていることがある
+        let Some(t) = self.tabs.iter_mut().find(|t| t.uid == uid) else { return };
         t.refresh();
         let (doc, scene) = (t.doc.clone(), t.scenes.first().map(|s| s.1.clone()));
         let path = dir.join(format!("{}.{EXTENSION}", gd_export::safe_name(name, "ひな形")));
@@ -252,7 +278,7 @@ impl App {
             crate::jobs::Msg::Template { path, result }
         });
     }
-    pub fn template_dialog(&mut self, ctx: &egui::Context, name: &mut String) -> bool {
+    pub fn template_dialog(&mut self, ctx: &egui::Context, uid: u64, name: &mut String) -> bool {
         let old = self.my_templates().iter().any(|p| stem(p) == gd_export::safe_name(name.trim(), "ひな形"));
         let mut save = false;
         let close = dialog(ctx, "ひな形として保存", vec2(460.0, 320.0), |ui| {
@@ -269,7 +295,7 @@ impl App {
             });
         });
         if save && !name.trim().is_empty() {
-            self.save_template(name.trim());
+            self.save_template(uid, name.trim());
         }
         !(close || save && !name.trim().is_empty())
     }

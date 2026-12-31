@@ -10,6 +10,7 @@ use gd_render::Renderer;
 
 use crate::{
     App, Ask,
+    commands::Cmd,
     commands::{fold, look_scale},
     fills::fill_box,
     library::{Entry, Item, MINE, Page, stock},
@@ -113,6 +114,8 @@ impl App {
             Page::Brush if self.tool == Tool::Eraser => "押すと、その形の消しゴムになります。".into(),
             Page::Brush => "押すと、そのブラシに持ち替えます。".into(),
             Page::Color if to.is_empty() => "押すと、次に描く物の色になります。".into(),
+            // 絵やフォルダには、変える色がない
+            Page::Color if t.one().is_some_and(|l| t.target.get(l).is_none()) => "押すと、次に描く物の色になります。".into(),
             Page::Color => format!("押すと、{to}の色が変わります。"),
             _ if to.is_empty() => "文字・図形・絵を選んでから押してください。".into(),
             Page::Style => format!("押すと、{to}に縁や影が付きます。"),
@@ -162,10 +165,11 @@ impl App {
                 self.library.closed.insert(key);
             }
             if own {
-                let ids: BTreeSet<u64> = list.iter().map(|e| e.id).collect();
+                // 「最近使った物」は、元の見本までは消さない
+                let ids: BTreeSet<u64> = list.iter().filter(|e| e.group == name).map(|e| e.id).collect();
                 res.context_menu(|ui| {
                     if ui.button("このまとまりを見本帳から消す").clicked() {
-                        self.library.remove(&ids);
+                        self.forget(&ids, &name);
                     }
                 });
             }
@@ -247,6 +251,21 @@ impl App {
         pick
     }
 
+    /// 見本帳から消す。すぐに戻せる。
+    pub fn forget(&mut self, ids: &BTreeSet<u64>, name: &str) {
+        let r = self.library.remove(ids, &self.set.tips());
+        let n = r.len();
+        self.removed = Some(r);
+        let s = if n > 1 { format!("「{name}」の{n}個を、見本帳から消しました") } else { format!("「{name}」を見本帳から消しました") };
+        self.say_with(s, "見本帳に戻す", Cmd::BookBack);
+    }
+    pub fn bring_back(&mut self) {
+        if let Some(r) = self.removed.take() {
+            self.library.put_back(r);
+            self.say("見本帳に戻しました".into());
+        }
+    }
+
     fn entry_menu(&mut self, ui: &mut Ui, e: &Entry) {
         ui.set_min_width(170.0);
         note(ui, "名前");
@@ -255,7 +274,7 @@ impl App {
         }
         ui.separator();
         if quiet(ui, "見本帳から消す").clicked() {
-            self.library.remove(&[e.id].into());
+            self.forget(&[e.id].into(), &e.name);
             ui.close();
         }
     }
@@ -333,7 +352,7 @@ impl App {
                 self.apply_color(*c);
                 self.tabs[self.cur].history.seal();
             }
-            Item::Fill(f) => self.put_fill(*f, &e.name),
+            Item::Fill(f) => self.put_fill(*f, &e.name, e.group == MINE),
             Item::Style { fill, effects } => self.put_style(&e.name, *fill, effects),
             Item::Figure(s) => {
                 self.set_tool(Tool::Shape);
@@ -356,7 +375,15 @@ impl App {
         let item = match page {
             Page::Color => Ok(Item::Color(color)),
             Page::Ramp => fill.filter(|f| matches!(f, Fill::Gradient { .. })).map(Item::Fill).ok_or("グラデーションで塗った文字か図形を、1つ選んでください"),
-            Page::Tile => fill.filter(|f| matches!(f, Fill::Pattern { .. })).map(Item::Fill).ok_or("柄で塗った文字か図形を、1つ選んでください"),
+            Page::Tile => l
+                .zip(fill)
+                .filter(|(_, f)| matches!(f, Fill::Pattern { .. }))
+                .map(|(l, mut f)| {
+                    // 使う時に、相手の大きさに合わせて掛ける分を、割っておく
+                    f.scale(1.0 / crate::fills::tile_scale(l, &f));
+                    Item::Fill(f)
+                })
+                .ok_or("柄で塗った文字か図形を、1つ選んでください"),
             Page::Style => match l {
                 Some(l) if l.effects.has_edge() || fill.is_some() => {
                     let mut effects = gd_core::Effects { adjust: Default::default(), curves: Default::default(), blur: 0.0, ..l.effects.clone() };

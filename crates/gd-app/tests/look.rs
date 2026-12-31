@@ -346,7 +346,7 @@ fn pictures_of_new_works() {
         s.shot(&d, &format!("t{n}-empty"));
         let slot = s.doc().slots(1)[0];
         s.tab().select(vec![slot]);
-        let how = s.app().how_to_place();
+        let how = s.app().how_to_place(false);
         s.app().read_files(vec![art.clone()], how);
         s.wait("読み込み", |a| !a.tabs[a.cur].doc.assets.is_empty());
         s.shot(&d, &format!("t{n}-full"));

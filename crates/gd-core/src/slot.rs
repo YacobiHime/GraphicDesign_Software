@@ -2,7 +2,7 @@
 
 use kurbo::Point;
 
-use crate::{Content, Document, Folder, Id, Layer, Part, Shape, Xf};
+use crate::{BlendMode, Content, Corner, Document, Effects, Fill, Folder, Id, Layer, Part, Shape, Stroke, Xf};
 
 impl Layer {
     /// 絵を入れる枠なら、その形。
@@ -10,10 +10,10 @@ impl Layer {
         self.part().filter(|p| p.slot)?;
         self.children().iter().find_map(|l| if let Content::Shape(s) = &l.content { Some((l, s)) } else { None })
     }
-    /// 枠に入れた絵。
+    /// 枠に入れた絵。PSDのレイヤーを分けて、フォルダになっていることもある。
     pub fn slot_picture(&self) -> Option<&Layer> {
         let (shape, _) = self.slot()?;
-        self.children().iter().skip_while(|l| l.id != shape.id).find(|l| l.clip && matches!(l.content, Content::Image { .. }))
+        self.children().iter().skip_while(|l| l.id != shape.id).find(|l| l.clip && matches!(l.content, Content::Image { .. } | Content::Folder(_)))
     }
 }
 
@@ -29,8 +29,29 @@ impl Document {
         }
         // 既に図形だけの部品の中にあれば、それを使う
         let part = self.make_part(&[id])?;
-        self.layer_mut(part)?.part_mut()?.slot = true;
+        // 縁取りや影は、枠の外側に付ける。形に付けたままだと、入れた絵がその上にはみ出す
+        let shape = self.layer_mut(id)?;
+        let Effects { strokes, shadow, glow, .. } = &mut shape.effects;
+        let (strokes, shadow, glow) = (std::mem::take(strokes), shadow.take(), glow.take());
+        let sharp = strokes.iter().any(|s| s.corner == Corner::Sharp).then(|| self.sharp_edge(id, strokes.clone())).flatten();
+        let l = self.layer_mut(part)?;
+        (l.effects.shadow, l.effects.glow) = (shadow, glow);
+        match (sharp, &mut l.content) {
+            (Some(s), Content::Folder(f)) => f.children.push(s),
+            _ => l.effects.strokes = strokes,
+        }
+        l.part_mut()?.slot = true;
         Some(part)
+    }
+
+    /// 図形`id`と同じ形の、線だけの図形。部品の縁取りは角が丸くなるので、とがらせたい時に、絵の上へ重ねる。
+    pub fn sharp_edge(&mut self, id: Id, strokes: Vec<Stroke>) -> Option<Layer> {
+        let l = self.layer(id)?;
+        let Content::Shape(s) = &l.content else { return None };
+        let (xf, s) = (l.xf, Shape { fill: Fill::None, ..s.clone() });
+        let mut new = Layer { xf, name: "枠の線".into(), ..Layer::new(self.new_id(), Content::Shape(s)) };
+        new.effects.strokes = strokes;
+        Some(new)
     }
 
     /// 枠に絵を入れる。もう入っていれば、入れ替える。
@@ -39,7 +60,11 @@ impl Document {
         let id = match old {
             Some(id) => {
                 let l = self.layer_mut(id)?;
-                (l.content, l.name) = (Content::Image { asset, nine: None }, String::new());
+                // 前の絵を消した跡や隠した印は、新しい絵には合わない
+                (l.content, l.name, l.mask, l.visible) = (Content::Image { asset, nine: None }, String::new(), None, true);
+                if l.blend == BlendMode::PassThrough {
+                    l.blend = BlendMode::Normal;
+                }
                 id
             }
             None => {

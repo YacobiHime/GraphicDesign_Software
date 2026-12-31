@@ -561,9 +561,13 @@ fn manga(k: &mut Kit) {
     // 読む順（右上から）に番号を付ける。一番上に見える物が1コマ目になるよう、後ろから置く
     for (i, (x, y, w, h)) in cells.into_iter().enumerate().rev() {
         let mut l = k.slot(&format!("{}コマ目", i + 1), at(x, y, w, h), 0.0, gray);
-        // 角をとがらせたいので、部品ではなく、中の図形に線を付ける
+        // 角をとがらせたいので、部品の縁取りではなく、絵の上に重ねる線にする
+        let mut line = Shape { fill: Fill::None, ..l.slot().expect("枠を作った").1.clone() };
+        (line.w, line.h) = (line.w.round(), line.h.round());
+        let mut line = Layer { name: "枠の線".into(), xf: l.slot().expect("枠を作った").0.xf, ..Layer::new(k.d.new_id(), Content::Shape(line)) };
+        line.effects.strokes.push(Stroke { color: Color::BLACK, width: 0.8 * m, corner: Corner::Sharp });
         if let Content::Folder(f) = &mut l.content {
-            f.children[0].effects.strokes.push(Stroke { color: Color::BLACK, width: 0.8 * m, corner: Corner::Sharp });
+            f.children.push(line);
         }
         k.put([l]);
     }

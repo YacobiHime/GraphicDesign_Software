@@ -79,6 +79,9 @@ pub struct Entry {
     pub name: String,
     pub group: String,
     pub item: Item,
+    /// 読み込んだファイルの中身から作った番号と、その中での順番。同じファイルを2度足さないため
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<(u64, u32)>,
 }
 
 /// 自分で保存した物のまとまり
@@ -104,7 +107,7 @@ pub fn stock() -> &'static [Entry] {
         out.extend(STYLES.iter().skip(1).map(|s| (s.name.into(), s.group, Item::Style { fill: s.fill, effects: (s.effects)(1.0) })));
         out.extend(stock::FIGURES.iter().map(|f| (f.name.into(), f.group, Item::Figure(f.shape()))));
         out.extend(crate::brushes::stock().into_iter().map(|(name, group, b)| (name.into(), group, Item::Brush(b))));
-        out.into_iter().enumerate().map(|(i, (name, group, item))| Entry { id: i as u64, name, group: group.into(), item }).collect()
+        out.into_iter().enumerate().map(|(i, (name, group, item))| Entry { id: i as u64, name, group: group.into(), item, from: None }).collect()
     })
 }
 
@@ -123,26 +126,60 @@ pub struct Library {
     /// 柄の絵と、まだファイルに書いていないブラシの先端
     #[serde(skip)]
     pub pictures: BTreeMap<Id, Arc<Asset>>,
-    /// 消した絵。次に残す時に、ファイルも消す
+    /// 一覧のファイルを読めなかった。上書きすると元の一覧がなくなるので、今回は何も残さない
     #[serde(skip)]
-    gone: BTreeSet<Id>,
+    frozen: bool,
+}
+/// 見本帳から消した物。戻す時に使う。
+#[derive(Clone, Debug, Default)]
+pub struct Removed {
+    entries: Vec<(usize, Entry)>,
+    recent: Vec<(usize, Entry)>,
+    names: BTreeMap<Id, String>,
+    pictures: BTreeMap<Id, Arc<Asset>>,
+}
+impl Removed {
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
 }
 impl Default for Library {
     fn default() -> Self {
-        Library { entries: vec![], recent: vec![], closed: BTreeSet::new(), next: OWN, names: BTreeMap::new(), pictures: BTreeMap::new(), gone: BTreeSet::new() }
+        Library { entries: vec![], recent: vec![], closed: BTreeSet::new(), next: OWN, names: BTreeMap::new(), pictures: BTreeMap::new(), frozen: false }
     }
 }
 
 impl Library {
-    pub fn load(dir: &Path) -> Self {
+    /// `keep`は、見本帳の外（持っているブラシ）で使っている絵。
+    /// 読めなければ空の見本帳と、伝える言葉を返す。
+    pub fn load(dir: &Path, keep: &BTreeSet<Id>) -> (Self, Option<String>) {
         let dir = dir.join("library");
-        let read = std::fs::read(dir.join("library.json"));
-        let Ok(bytes) = read else { return Self::default() };
+        let files = || std::fs::read_dir(&dir).into_iter().flatten().filter_map(|e| Some(e.ok()?.path()));
+        // 絵のファイルなら、その番号
+        let number = |p: &Path| p.extension().is_some_and(|e| e == "png").then(|| p.file_stem()?.to_str()?.parse::<Id>().ok()).flatten();
+        // 残っている絵の番号と重なると、前の絵が出てしまう
+        let empty = |frozen: bool| Library { next: files().filter_map(|p| number(&p)).map(|n| n + 1).max().unwrap_or(0).max(OWN), frozen, ..Self::default() };
+        let bytes = match std::fs::read(dir.join("library.json")) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (empty(false), None),
+            Err(e) => {
+                let s = format!("自分の見本帳を読めませんでした（{e}）。元の見本帳を守るため、今回足した見本は残りません。ほかのソフトを閉じてから、開き直してください。");
+                return (empty(true), Some(s));
+            }
+        };
         let Ok(mut l) = serde_json::from_slice::<Library>(&bytes) else {
             // 読めない物を上書きして消さないよう、別の名前で残す
-            let _ = std::fs::rename(dir.join("library.json"), dir.join("library-読めなかった物.json"));
-            return Self::default();
+            let moved = std::fs::rename(dir.join("library.json"), dir.join("library-読めなかった物.json")).is_ok();
+            let s = "自分の見本帳のファイルが壊れていたので、空の見本帳で始めました。元のファイルは、設定の場所に「library-読めなかった物.json」として残してあります。";
+            return (empty(!moved), Some(s.into()));
         };
+        let used: BTreeSet<Id> = l.entries.iter().chain(&l.recent).filter_map(|e| e.item.picture()).chain(keep.iter().copied()).collect();
+        l.names.retain(|id, _| used.contains(id));
+        // 消した見本の絵は、戻せるように残しておき、次に始めた時に片付ける
+        files().filter(|p| number(p).is_some_and(|n| !used.contains(&n))).for_each(|p| drop(std::fs::remove_file(p)));
         // ブラシの先端は数が多くなるので、使う時に読む
         let tips = l.tips();
         for (&id, name) in l.names.iter().filter(|(id, _)| !tips.contains(id)) {
@@ -154,24 +191,23 @@ impl Library {
         let ok = |e: &Entry| e.item.picture().is_none_or(|p| l.pictures.contains_key(&p) || (tips.contains(&p) && dir.join(format!("{p}.png")).exists()));
         l.entries.retain(ok);
         l.recent.retain(ok);
-        l.next = l.next.max(OWN);
-        l
+        l.next = l.next.max(empty(false).next);
+        (l, None)
     }
-    pub fn save(&self, dir: &Path) {
+    pub fn save(&self, dir: &Path) -> Result<(), gd_io::Error> {
+        if self.frozen {
+            return Ok(());
+        }
         let dir = dir.join("library");
-        let _ = std::fs::create_dir_all(&dir);
+        std::fs::create_dir_all(&dir).map_err(|e| gd_io::Error(format!("「{}」を作れませんでした（{e}）", dir.display())))?;
         for (id, a) in &self.pictures {
             let p = dir.join(format!("{id}.png"));
             if !p.exists() {
-                let _ = gd_io::write_png(&p, a.width, a.height, &a.pixels);
+                gd_io::write_png(&p, a.width, a.height, &a.pixels)?;
             }
         }
-        if let Ok(b) = serde_json::to_vec(self) {
-            let _ = gd_io::write_whole(&dir.join("library.json"), &b);
-        }
-        for id in &self.gone {
-            let _ = std::fs::remove_file(dir.join(format!("{id}.png")));
-        }
+        let b = serde_json::to_vec(self).map_err(|e| gd_io::Error(e.to_string()))?;
+        gd_io::write_whole(&dir.join("library.json"), &b)
     }
     /// ブラシの先端だけに使っている絵
     fn tips(&self) -> BTreeSet<Id> {
@@ -183,7 +219,6 @@ impl Library {
     pub fn slim(&mut self, dir: &Path) {
         let tips = self.tips();
         self.pictures.retain(|id, _| !tips.contains(id) || !dir.join("library").join(format!("{id}.png")).exists());
-        self.gone.clear();
     }
     /// 絵。手元になければ、ファイルから読む。
     pub fn picture(&self, dir: Option<&Path>, id: Id) -> Option<Arc<Asset>> {
@@ -201,7 +236,7 @@ impl Library {
     }
     pub fn add(&mut self, group: &str, name: &str, item: Item) -> u64 {
         let id = self.new_id();
-        self.entries.push(Entry { id, name: name.into(), group: group.into(), item });
+        self.entries.push(Entry { id, name: name.into(), group: group.into(), item, from: None });
         id
     }
     /// 柄やブラシの先に使う絵を足す。
@@ -211,14 +246,29 @@ impl Library {
         self.pictures.insert(id, Arc::new(Asset { name: name.into(), width: w, height: h, origin: [0, 0], source: None, pixels: Arc::new(px) }));
         id
     }
-    pub fn remove(&mut self, ids: &BTreeSet<u64>) {
-        self.entries.retain(|e| !ids.contains(&e.id));
-        self.recent.retain(|e| !ids.contains(&e.id));
+    /// 見本を消す。`keep`は、見本帳の外で使っている絵。
+    pub fn remove(&mut self, ids: &BTreeSet<u64>, keep: &BTreeSet<Id>) -> Removed {
+        let take = |list: &mut Vec<Entry>| {
+            let out: Vec<_> = list.iter().cloned().enumerate().filter(|(_, e)| ids.contains(&e.id)).collect();
+            list.retain(|e| !ids.contains(&e.id));
+            out
+        };
+        let (entries, recent) = (take(&mut self.entries), take(&mut self.recent));
         // 使わなくなった絵は、覚えておくのをやめる
-        let used: BTreeSet<Id> = self.entries.iter().chain(&self.recent).filter_map(|e| e.item.picture()).collect();
+        let used: BTreeSet<Id> = self.entries.iter().chain(&self.recent).filter_map(|e| e.item.picture()).chain(keep.iter().copied()).collect();
+        let names = self.names.iter().filter(|(id, _)| !used.contains(id)).map(|(id, n)| (*id, n.clone())).collect();
+        let pictures = self.pictures.iter().filter(|(id, _)| !used.contains(id)).map(|(id, a)| (*id, a.clone())).collect();
         self.pictures.retain(|id, _| used.contains(id));
-        self.gone.extend(self.names.keys().filter(|id| !used.contains(id)));
         self.names.retain(|id, _| used.contains(id));
+        Removed { entries, recent, names, pictures }
+    }
+    /// 消した物を、元の場所に戻す。
+    pub fn put_back(&mut self, r: Removed) {
+        let put = |list: &mut Vec<Entry>, from: Vec<(usize, Entry)>| from.into_iter().for_each(|(i, e)| list.insert(i.min(list.len()), e));
+        put(&mut self.entries, r.entries);
+        put(&mut self.recent, r.recent);
+        self.names.extend(r.names);
+        self.pictures.extend(r.pictures);
     }
     /// 使った物を、「最近」の先頭に置く。
     pub fn used(&mut self, e: &Entry) {

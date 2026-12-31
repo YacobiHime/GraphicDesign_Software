@@ -13,12 +13,17 @@ use crate::{
 };
 
 /// 文字の中の柄は細かく、大きな図形の柄は大きくする倍率。
-fn tile_scale(l: &Layer) -> f64 {
-    match &l.content {
-        Content::Text(t) => t.size / 160.0,
-        Content::Shape(s) => (s.w.min(s.h) / 300.0).clamp(0.4, 4.0),
+pub fn tile_scale(l: &Layer, f: &Fill) -> f64 {
+    let k = match &l.content {
+        Content::Text(t) => (t.size / 160.0).max(0.05),
+        Content::Shape(s) => area_scale(s.w, s.h),
         _ => 1.0,
-    }
+    };
+    // 絵の柄は、元より大きくするとぼける
+    if f.asset().is_some() { k.min(1.0) } else { k }
+}
+fn area_scale(w: f64, h: f64) -> f64 {
+    (w.min(h) / 300.0).clamp(0.4, 4.0)
 }
 /// 柄に使う、少しだけ明るい色か暗い色。
 fn shade(c: Color) -> Color {
@@ -136,7 +141,7 @@ impl App {
                         }
                     });
                 });
-                let top = (tile.start() * tile_scale(l) * 4.0).max(size * 1.5).max(40.0).round();
+                let top = (tile.start() * tile_scale(l, f) * 4.0).max(size * 1.5).max(40.0).round();
                 if let Some(v) = Bar::new("柄の大きさ", 2.0..=top, "px").show(ui, *size) {
                     t.edit_sel("柄の大きさ", Some("tile size"), |l| {
                         if let Some(Fill::Pattern { size, .. }) = l.fill_mut() {
@@ -249,7 +254,7 @@ impl App {
     pub fn set_fill_kind(&mut self, n: usize) {
         let t = &mut self.tabs[self.cur];
         t.edit_sel(["1色にする", "グラデーションにする", "柄にする"][n.min(2)], None, |l| {
-            let k = tile_scale(l);
+            let k = tile_scale(l, &Fill::None);
             let Some(f) = l.fill_mut() else { return };
             // 柄の時は、広く見えている下の色を元の色とみなす
             let c = match *f {
@@ -271,7 +276,8 @@ impl App {
     }
 
     /// 選んだ物を、見本の塗りにする。絵やフォルダには、その形に切り抜いた物を重ねる。
-    pub fn put_fill(&mut self, fill: Fill, name: &str) {
+    /// `own`は自分で保存した物。色と大きさも、保存した通りにする。
+    pub fn put_fill(&mut self, fill: Fill, name: &str, own: bool) {
         let pictures = self.library.pictures.clone();
         let t = &mut self.tabs[self.cur];
         if t.sel.is_empty() {
@@ -286,8 +292,10 @@ impl App {
                 let mut fill = fill;
                 bring(&pictures, d, &mut fill);
                 let Some(l) = d.layer_mut(id) else { continue };
-                fill.scale(tile_scale(l).max(0.05));
-                if let Some(f) = l.fill_mut() {
+                // 絵には、その大きさの図形として重ねる
+                let k = if l.fill_ref().is_some() { tile_scale(l, &fill) } else { area.map_or(1.0, |r| area_scale(r.width(), r.height())) };
+                fill.scale(if fill.asset().is_some() { k.min(1.0) } else { k });
+                if let Some(f) = l.fill_mut().filter(|_| !own) {
                     // 柄を付け替えても、選んだ色は変えない。1色の物は、その色を下に残す
                     let colors = match *f {
                         Fill::Pattern { a, b, .. } => Some((a, b)),
@@ -299,6 +307,16 @@ impl App {
                     {
                         (*a, *b) = c;
                     }
+                    // 別の柄を試している間は、直した大きさと向きを変えない
+                    if let (Fill::Pattern { tile, size, .. }, Fill::Pattern { tile: t, size: s, .. }) = (&mut fill, *f)
+                        && !matches!((*tile, t), (Tile::Image(_), _) | (_, Tile::Image(_)))
+                    {
+                        *size = tile.start() * s / t.start();
+                    }
+                    *f = fill.or_solid();
+                    continue;
+                }
+                if let Some(f) = l.fill_mut() {
                     *f = fill.or_solid();
                     continue;
                 }

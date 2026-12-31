@@ -243,7 +243,7 @@ impl App {
                     if l.slot().is_some() {
                         let full = self.enabled(Cmd::SlotInside);
                         if button(ui, if full { "絵を入れ替える…" } else { "絵を入れる…" }).clicked() {
-                            run = Some(Cmd::Place);
+                            run = Some(Cmd::SlotSwap);
                         }
                         if full && button(ui, "中の絵を動かす").clicked() {
                             run = Some(Cmd::SlotInside);

@@ -104,9 +104,13 @@ pub enum Cmd {
     Slot,
     /// 枠の絵の大きさを合わせる。trueなら、すき間なく広げる
     SlotFit(bool),
+    /// 枠に絵を入れる。もう入っていれば、入れ替える
+    SlotSwap,
     SlotInside,
     SaveTemplate,
     LoadPack,
+    /// 見本帳から消した物を戻す
+    BookBack,
     MakeButton,
     /// ボタンの状態をなくす
     DropStates,
@@ -179,6 +183,7 @@ pub const COMMANDS: &[Info] = &[
     i(Cmd::Tool(Tool::Shape), "図形を描く", "U", "四角 丸 長方形 楕円 シェイプ 星 三角"),
     i(Cmd::Place, "絵を配置…", "", "PSD 画像 読み込み 埋め込み リンク 貼る"),
     i(Cmd::Slot, "絵を入れる枠にする・やめる", "", "フレーム 額縁 コマ 切り抜き クリッピング テンプレート 差し込み"),
+    i(Cmd::SlotSwap, "枠の絵を入れ替える…", "", "フレーム 差し替え 置き換え"),
     i(Cmd::SlotInside, "枠の中の絵を動かす", "", "フレーム 位置 大きさ トリミング"),
     i(Cmd::SlotFit(true), "絵を枠いっぱいに広げる", "", "フレーム 合わせる 大きさ"),
     i(Cmd::SlotFit(false), "絵の全体を枠に収める", "", "フレーム 合わせる 大きさ"),
@@ -231,6 +236,7 @@ pub const COMMANDS: &[Info] = &[
     i(Cmd::Home, "ホーム", "", "最近 はじめ"),
     i(Cmd::Save, "保存", "Ctrl+S", "上書き"),
     i(Cmd::SaveAs, "名前を付けて保存…", "Ctrl+Shift+S", "別名"),
+    i(Cmd::BookBack, "見本帳から消した物を戻す", "", "元に戻す 復元 素材 見本"),
     i(Cmd::LoadPack, "素材のファイルを読み込む…", "", "abr ase aco gpl grd pat csh svg ブラシ スウォッチ グラデーション パターン シェイプ 追加 インストール"),
     i(Cmd::SaveTemplate, "ひな形として保存…", "", "テンプレート 雛形 使い回す 型"),
     i(Cmd::CloseTab, "作品を閉じる", "Ctrl+W", "タブ"),
@@ -410,7 +416,11 @@ impl App {
             Cmd::LeavePart => t.inside.is_some(),
             Cmd::Slice => one.is_some() && !is_text,
             Cmd::Slot => t.slot_selected().is_some() || one.is_some_and(|l| matches!(l.content, Content::Shape(_))),
-            Cmd::SlotFit(_) | Cmd::SlotInside => t.slot_selected().is_some_and(|i| t.slot_is_full(i)),
+            Cmd::SlotSwap => t.slot_selected().is_some(),
+            Cmd::BookBack => self.removed.is_some(),
+            Cmd::SlotInside => t.slot_selected().is_some_and(|i| t.slot_is_full(i)),
+            // レイヤーを分けたPSDは、1枚の絵としての大きさを持たない
+            Cmd::SlotFit(_) => t.slot_selected().and_then(|i| t.doc.layer(i)?.slot_picture()).is_some_and(|l| !l.is_folder()),
             Cmd::AddStroke | Cmd::Shadow | Cmd::Glow | Cmd::Blur => !t.sel.is_empty(),
             Cmd::FlipH | Cmd::FlipV => !t.sel.is_empty(),
             Cmd::Style(_) => t.sel.iter().any(|&i| t.doc.layer(i).is_some_and(|l| !l.is_folder())),
@@ -508,12 +518,14 @@ impl App {
                 return self.show_tab((self.cur + if c == Cmd::NextTab { 1 } else { n - 1 }) % n);
             }
             Cmd::Save => return self.save(self.cur, None),
-            Cmd::SaveTemplate => return self.dialog = Some(Dialog::Template(self.tabs[self.cur].name.clone())),
+            Cmd::SaveTemplate => return self.dialog = Some(Dialog::Template { uid: self.tabs[self.cur].uid, name: self.tabs[self.cur].name.clone() }),
             Cmd::Slot | Cmd::SlotFit(_) | Cmd::SlotInside => return self.run_slot(c),
             Cmd::SaveAs => return self.ask = Some(Ask::SaveAs { uid: self.tabs[self.cur].uid }),
             Cmd::CloseTab => return self.close_tab(self.cur),
             Cmd::Place => return self.ask = Some(Ask::Place),
+            Cmd::SlotSwap => return self.ask = Some(Ask::Slot),
             Cmd::LoadPack => return self.ask = Some(Ask::Pack),
+            Cmd::BookBack => return self.bring_back(),
             Cmd::Export => {
                 self.practiced(4);
                 return self.dialog = Some(Dialog::Export(crate::dialogs::ExportState::new(self)));

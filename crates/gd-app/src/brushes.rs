@@ -66,6 +66,15 @@ pub struct Picked {
     pub base: BrushSet,
 }
 
+impl crate::state::Settings {
+    /// 手に持っているブラシや、覚えている設定が使っている、先端の絵。
+    pub fn tips(&self) -> std::collections::BTreeSet<gd_core::Id> {
+        let held = [&self.picked, &self.rub].into_iter().flatten().flat_map(|p| [p.set, p.base]);
+        let kept = self.kept.values().flat_map(|k| [k.0, k.1]);
+        held.chain(kept).filter_map(|b| if let Some(Stamp { nib: Nib::Image(id), .. }) = b.stamp { Some(id) } else { None }).collect()
+    }
+}
+
 impl App {
     /// 形のあるペン先の、押し方と形。
     pub fn nib(&self, b: &BrushSet) -> Option<(Stamp, Arc<Mask>)> {
@@ -268,7 +277,7 @@ impl App {
         let name = std::iter::once(name.to_owned()).chain((2..).map(|n| format!("{name} {n}"))).find(|s| !taken(s)).unwrap_or_default();
         self.library.closed.remove(&format!("{:?} {MINE}", Page::Brush));
         let id = self.library.add(MINE, &name, Item::Brush(b));
-        self.library.used(&Entry { id, name: name.clone(), group: MINE.into(), item: Item::Brush(b) });
+        self.library.used(&Entry { id, name: name.clone(), group: MINE.into(), item: Item::Brush(b), from: None });
         if self.tool != Tool::Eraser {
             self.set_tool(Tool::Brush);
         }

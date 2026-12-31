@@ -69,9 +69,9 @@ pub enum Msg {
     },
     Inspected(Vec<String>),
     /// 見本帳に足す素材を読んだ
-    Packs(Vec<(PathBuf, Done<gd_io::pack::Pack>)>),
+    Packs(Vec<crate::packs::Arrived>),
     /// 見本帳を残し終えた
-    Kept,
+    Kept(Result<(), gd_io::Error>),
     /// ひな形の保存が終わった
     Template {
         path: PathBuf,
@@ -288,17 +288,21 @@ impl App {
 
     fn handle(&mut self, m: Msg) {
         match &m {
-            Msg::Changed(_) | Msg::Saved { .. } | Msg::BackedUp | Msg::Kept | Msg::Template { .. } => {}
+            Msg::Changed(_) | Msg::Saved { .. } | Msg::BackedUp | Msg::Kept(_) | Msg::Template { .. } => {}
             _ => self.jobs.busy = self.jobs.busy.saturating_sub(1),
         }
-        if matches!(m, Msg::Saved { .. } | Msg::BackedUp | Msg::Kept | Msg::Template { .. }) {
+        if matches!(m, Msg::Saved { .. } | Msg::BackedUp | Msg::Kept(_) | Msg::Template { .. }) {
             self.jobs.saving = self.jobs.saving.saturating_sub(1);
         }
         match m {
             Msg::Changed(p) => drop(self.jobs.changed.insert(p, (Instant::now(), false))),
             Msg::BackedUp => {}
             Msg::Packs(files) => self.packs_arrived(files),
-            Msg::Kept => {
+            Msg::Kept(Err(e)) => {
+                self.say(format!("見本帳を残せませんでした。30秒ほど後に、もう一度試します。{}", e.0));
+                self.retry = Some(self.time + 30.0);
+            }
+            Msg::Kept(Ok(())) => {
                 let same = self.library == self.saved_library;
                 if let Some(d) = self.dir.as_deref().filter(|_| same) {
                     self.library.slim(d);
@@ -497,7 +501,7 @@ impl App {
         if w == 0 || h == 0 || pixels.len() != w as usize * h as usize * 4 {
             return;
         }
-        if let Some(slot) = self.tab().and_then(Tab::slot_selected) {
+        if let Some(slot) = self.slot_to_fill(false) {
             return self.put_in_slot(slot, Asset { name: name.into(), width: w, height: h, origin: [0, 0], source: source.map(|path| Source { path, layer: None }), pixels });
         }
         self.put_picture(name, source, Picture { width: w, height: h, pixels }, false);

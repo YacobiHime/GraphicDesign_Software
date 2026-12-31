@@ -359,6 +359,10 @@ impl Tab {
             self.go_inside(around);
         }
         self.sel = sel;
+        // 途中の色や縁取りを足したのを元に戻すと、変える相手がなくなる
+        if self.one().is_some_and(|l| self.target.get(l).is_none() && l.fill_ref().is_some()) {
+            self.target = Target::Fill;
+        }
     }
 
     pub fn one(&self) -> Option<&Layer> {

@@ -54,9 +54,15 @@ impl Tab {
 }
 
 impl App {
-    /// 選んだ絵を置く先。枠を選んでいれば、その枠。
-    pub fn how_to_place(&self) -> How {
-        match self.tab().filter(|_| !self.home).and_then(|t| Some((t, t.slot_selected()?))) {
+    /// 新しい絵を入れてよい、選んでいる枠。もう絵が入っていれば、`swap`の時だけ。
+    /// 枠に絵を入れた後は枠を選んだままなので、続けて別の絵を置いた時に、前の絵が消えないようにする。
+    pub fn slot_to_fill(&self, swap: bool) -> Option<Id> {
+        let t = self.tab()?;
+        t.slot_selected().filter(|&i| swap || !t.slot_is_full(i))
+    }
+    /// 選んだ絵を置く先。
+    pub fn how_to_place(&self, swap: bool) -> How {
+        match self.tab().and_then(|t| Some((t, self.slot_to_fill(swap)?))) {
             Some((t, id)) => How::Into { uid: t.uid, slots: t.slots_from(id) },
             None => How::Place,
         }
@@ -83,7 +89,8 @@ impl App {
             t.inside = None;
         }
         t.select(vec![slot]);
-        self.say_with("枠に絵を入れました。大きさや場所も直せます".into(), "中の絵を動かす", Cmd::SlotInside);
+        let s = if again { "枠の絵を入れ替えました。Ctrl+Zで戻せます" } else { "枠に絵を入れました。大きさや場所も直せます" };
+        self.say_with(s.into(), "中の絵を動かす", Cmd::SlotInside);
     }
 
     pub fn run_slot(&mut self, c: Cmd) {
@@ -132,7 +139,7 @@ impl App {
         let full = self.tabs[self.cur].slot_is_full(id);
         let stop = section(ui, "絵の枠", Some("枠をやめる"), |ui| {
             if wide(ui, if full { "絵を入れ替える…" } else { "絵を入れる…" }).clicked() {
-                *run = Some(Cmd::Place);
+                *run = Some(Cmd::SlotSwap);
             }
             if full {
                 for (c, name) in [(Cmd::SlotInside, "中の絵を動かす"), (Cmd::SlotFit(true), "枠いっぱいに広げる"), (Cmd::SlotFit(false), "絵の全体を枠に収める")]

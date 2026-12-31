@@ -32,6 +32,17 @@ fn page_of(s: &Stuff) -> Page {
     }
 }
 
+/// 読み込んだファイルと、中身から作った番号。
+pub struct Arrived {
+    pub path: PathBuf,
+    pub hash: u64,
+    pub pack: Result<Pack, Error>,
+}
+/// 中身から作る番号（FNV-1a）。版が変わっても同じになる。
+fn hash(b: &[u8], start: u64) -> u64 {
+    b.iter().fold(0xcbf2_9ce4_8422_2325 ^ start, |h, &v| (h ^ v as u64).wrapping_mul(0x0100_0000_01b3))
+}
+
 impl App {
     /// 見本帳に入れる物だけを取り出して、読み込む。残りを返す。
     pub fn take_packs(&mut self, paths: Vec<PathBuf>) -> Vec<PathBuf> {
@@ -50,43 +61,62 @@ impl App {
             return;
         }
         let want = if self.book.as_ref().is_some_and(|b| b.page == Page::Brush) { Want::Tip } else { Want::Tile };
-        self.jobs.spawn(move || Msg::Packs(paths.into_iter().map(|p| (open_pack(&p, want), p)).map(|(r, p)| (p, r)).collect()));
+        self.jobs.spawn(move || {
+            let read = |path: PathBuf| {
+                // 1枚の絵は、柄とブラシの両方に使える
+                let start = (!is_pack(&path) && want == Want::Tip) as u64;
+                Arrived { hash: std::fs::read(&path).map_or(0, |b| hash(&b, start)), pack: open_pack(&path, want), path }
+            };
+            Msg::Packs(paths.into_iter().map(read).collect())
+        });
     }
 
-    pub fn packs_arrived(&mut self, files: Vec<(PathBuf, Result<Pack, Error>)>) {
+    pub fn packs_arrived(&mut self, files: Vec<Arrived>) {
         let mut errors = vec![];
         let mut counts: Vec<(Page, usize)> = vec![];
         let (mut missed, mut near) = (0, 0);
         let mut names = vec![];
         let mut show = None;
-        for (path, r) in files {
-            let pack = match r {
+        let mut known = vec![];
+        for Arrived { path, hash, pack } in files {
+            let pack = match pack {
                 Ok(p) => p,
                 Err(e) => {
                     errors.push(e.0);
                     continue;
                 }
             };
+            let file = stem(&path);
+            // もう入っている物は、増やさない。一部を消してあれば、その分だけ足す
+            let have: BTreeSet<u32> = self.library.entries.iter().filter_map(|e| e.from.filter(|f| f.0 == hash).map(|f| f.1)).collect();
+            if (0..pack.list.len() as u32).all(|i| have.contains(&i)) {
+                if let Some(e) = self.library.entries.iter().find(|e| e.from.is_some_and(|f| f.0 == hash)) {
+                    show.get_or_insert((e.item.page().unwrap_or(Page::Color), e.group.clone()));
+                }
+                known.push(file);
+                continue;
+            }
             missed += pack.missed;
             near += pack.near;
-            let file = stem(&path);
             names.push(file.clone());
             // 1つしか入っていない物が、それぞれのまとまりになると見づらい
             let single = pack.list.len() == 1;
+            // 同じ名前の別のファイルとは混ぜず、番号を付けて両方残す
+            let other = |e: &&Entry| e.from.is_none_or(|f| f.0 != hash);
+            let numbered =
+                |base: &str, taken: &dyn Fn(&str) -> bool| std::iter::once(base.to_owned()).chain((2..).map(|n| format!("{base}（{n}）"))).find(|s| !taken(s)).unwrap_or_default();
+            let first = if file == MINE || file == LOOSE { format!("{file}（読み込み）") } else { file.clone() };
+            let label = numbered(&first, &|s| self.library.entries.iter().filter(other).any(|e| e.group == s || e.group.starts_with(&format!("{s}："))));
             let group = |g: &str| match (single, g) {
                 (true, _) => LOOSE.to_owned(),
-                (_, "") if file == MINE => format!("{file}（読み込み）"),
-                (_, "") => file.clone(),
-                (_, g) => format!("{file}：{g}"),
+                (_, "") => label.clone(),
+                (_, g) => format!("{label}：{g}"),
             };
-            // 同じ物をもう一度読み込んだら、増やさずに入れ替える
-            let fresh: BTreeSet<(String, Page, String)> =
-                pack.list.iter().map(|f| (group(&f.group), page_of(&f.stuff), if single { f.name.clone() } else { String::new() })).collect();
-            let same = |e: &Entry| Some((e.group.clone(), e.item.page()?, if single { e.name.clone() } else { String::new() }));
-            let old = self.library.entries.iter().filter(|e| same(e).is_some_and(|k| fresh.contains(&k))).map(|e| e.id).collect();
-            self.library.remove(&old);
-            for f in pack.list {
+            for (i, mut f) in pack.list.into_iter().enumerate().filter(|(i, _)| !have.contains(&(*i as u32))) {
                 let (group, page) = (group(&f.group), page_of(&f.stuff));
+                if single {
+                    f.name = numbered(&f.name, &|s| self.library.entries.iter().any(|e| e.group == LOOSE && e.item.page() == Some(page) && e.name == s));
+                }
                 let item = match f.stuff {
                     Stuff::Color(c) => Item::Color(c),
                     Stuff::Ramp(f) => Item::Fill(f),
@@ -119,10 +149,16 @@ impl App {
                 self.library.closed.remove(&format!("{page:?} {group}"));
                 show.get_or_insert((page, group.clone()));
                 self.library.add(&group, &f.name, item);
+                self.library.entries.last_mut().expect("今足した").from = Some((hash, i as u32));
             }
         }
         if let Some((page, group)) = show {
             self.book = Some(Book { page, query: String::new(), go: Some(group) });
+        }
+        if names.is_empty() && !known.is_empty() {
+            self.say(format!("「{}」は、もう見本帳に入っています", known.join("」「")));
+        }
+        if !names.is_empty() {
             let what: Vec<String> = counts.iter().map(|(p, n)| format!("{}{n}個", Page::ALL.iter().find(|a| a.0 == *p).map_or("", |a| a.3))).collect();
             let from = if names.len() == 1 { format!("「{}」", names[0]) } else { format!("{}つのファイル", names.len()) };
             let mut rest = if near > 0 { format!("。形を計算して描く{near}個は、似た形にしました") } else { String::new() };
