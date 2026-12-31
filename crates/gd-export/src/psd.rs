@@ -114,10 +114,16 @@ fn layer(b: &mut Baker, doc: &Document, l: &Layer, area: [i32; 4]) -> Option<raw
         n.additional_info.name = Some(name);
         let r = b.reach(doc, l).map(|r| r.expand()).map(|r| [r.x0 as i32, r.y0 as i32, r.x1 as i32, r.y1 as i32]);
         (n, r.and_then(|r| crate::bake::meet(r, area)))
-    } else {
-        let s = b.bake(&bare, area)?;
+    } else if let Some(s) = b.bake(&bare, area) {
         let rect = s.rect;
         (pixels(&name, rect, s.pixels), Some(rect))
+    } else if l.role.is_some() && matches!(l.content, gd_core::Content::Paint { .. }) {
+        // 役割の付いた空のレイヤーは、これからsai2で描くための物なので残す
+        let mut n = raw::Layer::default();
+        n.additional_info.name = Some(name);
+        (n, None)
+    } else {
+        return None;
     };
     if own
         && let Some(r) = rect

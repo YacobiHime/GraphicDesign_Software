@@ -8,6 +8,7 @@ mod atlas;
 mod bake;
 mod cut;
 mod layout;
+mod motion;
 mod psd;
 mod svg;
 mod variants;
@@ -26,6 +27,7 @@ use rayon::prelude::*;
 
 pub use cut::{Cut, Pixels, cut, render};
 pub use layout::{AtlasSpot, Image, LayoutFile, NineSlice, RubyInfo, ScreenInfo, TextInfo};
+pub use motion::{MotionFormat, MotionOptions, Progress, SHEET_MAX, columns, draft_psd, motion_files, write_motion};
 pub use psd::psd;
 pub use svg::{Svg, svg};
 pub use variants::{VARIANT_MAX, VariantOptions, variant_files, variant_list, write_variants};

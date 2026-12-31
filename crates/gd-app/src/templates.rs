@@ -15,7 +15,7 @@ pub struct Template {
 }
 
 const fn px(w: u32, h: u32) -> Screen {
-    Screen { id: 1, name: String::new(), pos: [0, 0], width: w, height: h, background: Some(Color::WHITE), print: None, layers: vec![] }
+    Screen { id: 1, name: String::new(), pos: [0, 0], width: w, height: h, background: Some(Color::WHITE), print: None, motion: None, layers: vec![] }
 }
 /// 紙の大きさ（mm、塗り足しを除く）から作る。
 pub fn paper(w: f64, h: f64, dpi: f64, bleed: f64) -> Screen {

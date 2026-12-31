@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 use kurbo::{Affine, BezPath, Cap, Join, PathEl, Point, Rect, Shape as _, StrokeOpts, Vec2};
 use serde::{Deserialize, Serialize};
 
-use crate::{Bend, BlendMode, Cells, Color, Effects, Fill, Finish, Mark, Nine, Part, Tile};
+use crate::{Bend, BlendMode, Cells, Color, Effects, Fill, Finish, Mark, Motion, Nine, Part, Role, Tile};
 
 pub type Id = u64;
 
@@ -72,6 +72,9 @@ pub struct Screen {
     /// 印刷する物なら、その細かさと塗り足し
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub print: Option<Print>,
+    /// 動く立ち絵にするなら、その設定
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion: Option<Motion>,
     /// 先頭が一番下
     pub layers: Vec<Layer>,
 }
@@ -572,6 +575,9 @@ pub struct Layer {
     /// 差分のフォルダの中で、切り替えに入れずにいつも見せる
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep: bool,
+    /// 動く立ち絵での役割
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<Role>,
     pub content: Content,
 }
 
@@ -602,6 +608,7 @@ impl Layer {
             mask: None,
             twin: None,
             keep: false,
+            role: None,
             content,
         }
     }
@@ -757,7 +764,7 @@ fn place_in(list: &[Layer], id: Id, screen: Id, parent: Option<Id>) -> Option<Pl
 
 impl Document {
     pub fn new(name: &str, width: u32, height: u32, background: Option<Color>) -> Self {
-        let screen = Screen { id: 1, name: name.into(), pos: [0, 0], width, height, background, print: None, layers: vec![] };
+        let screen = Screen { id: 1, name: name.into(), pos: [0, 0], width, height, background, print: None, motion: None, layers: vec![] };
         Document { next_id: 2, screens: vec![screen], assets: BTreeMap::new() }
     }
 

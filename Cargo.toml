@@ -22,11 +22,13 @@ egui_kittest = { version = "0.38.1", features = ["eframe", "wgpu"] }
 base64 = "0.23"
 etagere = "0.3"
 fontdb = "0.24"
+gif = "0.14"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp"] }
 libloading = "0.8"
 linesweeper = "0.5"
 kurbo = { version = "0.13", features = ["serde"] }
 notify = "9"
+png = "0.18"
 raw-window-handle = "0.6"
 rayon = "1.12"
 resvg = { version = "0.51", default-features = false, features = ["raster-images"] }

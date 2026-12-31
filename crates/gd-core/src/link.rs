@@ -377,6 +377,7 @@ fn bare(l: &Layer) -> Layer {
         export: l.export.clone(),
         twin: l.twin,
         keep: l.keep,
+        role: l.role,
         ..Layer::new(l.id, content)
     }
 }

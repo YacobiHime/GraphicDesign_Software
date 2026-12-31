@@ -816,7 +816,7 @@ impl App {
                 let i = *id.get_or_insert_with(|| {
                     let i = t.doc.new_id();
                     let name = format!("画面 {}", t.doc.screens.len() + 1);
-                    t.doc.screens.push(Screen { id: i, name, pos: [0, 0], width: 1, height: 1, background: Some(Color::WHITE), print: None, layers: vec![] });
+                    t.doc.screens.push(Screen { id: i, name, pos: [0, 0], width: 1, height: 1, background: Some(Color::WHITE), print: None, motion: None, layers: vec![] });
                     i
                 });
                 if let Some(s) = t.doc.screen_mut(i) {
