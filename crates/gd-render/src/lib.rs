@@ -153,6 +153,28 @@ impl Renderer {
         Some(window(l).map(|w| b.intersect(w)).filter(|r| r.area() > 0.0).unwrap_or(b))
     }
 
+    /// 文字や図形の輪郭（画面座標、塗りつぶす所）。フォルダは、見えている中身を合わせた形。
+    /// 絵のように、線の形で表せない物が入っていればNone。
+    pub fn outline(&mut self, l: &Layer) -> Option<gd_core::kurbo::BezPath> {
+        match &l.content {
+            Content::Text(t) => Some(l.xf.affine() * self.layout(l.id, t).outline.clone()),
+            Content::Shape(s) => Some(l.xf.affine() * s.outline()),
+            Content::Folder(_) => {
+                // クリッピングした物は、下地の形の外には出ない
+                let mut base = false;
+                let mut list = vec![];
+                for c in l.children().iter().filter(|c| c.visible) {
+                    if !(c.clip && base) {
+                        list.push(self.outline(c)?);
+                    }
+                    base |= !c.clip;
+                }
+                if list.len() == 1 { list.pop() } else { gd_core::Join::Add.of(&list) }
+            }
+            _ => None,
+        }
+    }
+
     /// 縁取りなどのある物は、マスクした形に合わせて縁が付くので、薄くするだけでは元の姿が見えない。
     /// 代わりに、マスクする前の姿を下に薄く敷く。
     fn faint(&self, doc: &Document) -> Option<Document> {

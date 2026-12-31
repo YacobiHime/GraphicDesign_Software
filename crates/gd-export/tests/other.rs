@@ -53,7 +53,7 @@ fn words(s: &str, size: f64, fill: Fill) -> Content {
         vertical: false,
         line_height: 1.25,
         spacing: 0.0,
-        ruby: vec![],
+        ..Default::default()
     })
 }
 fn photo(d: &mut Document, w: u32, h: u32) -> Content {
@@ -361,4 +361,26 @@ fn odd_clipping_looks_the_same() {
         same_svg(&name, &d, 0.1, 0.1);
         same_psd(&name, &d);
     }
+}
+
+/// 曲げた文字、1文字だけの色、内側の影、立体的な縁。
+#[test]
+fn logos_look_the_same_in_other_software() {
+    let mut d = page(Some(Color::hex(0x20204a)));
+    let l = add(&mut d, "題", [40.0, 60.0], words("月夜の設定", 70.0, Fill::grad(Color::WHITE, Color::hex(0xffe08a))));
+    if let Content::Text(t) = &mut l.content {
+        t.bend = Bend { curve: Curve::Arc, amount: 0.3, slant: 0.2, ..Default::default() };
+        t.bounce(0.6);
+        t.set_mark(3..6, |m| m.color = Some(Color::hex(0xff5070)));
+    }
+    l.effects.strokes = vec![Stroke { color: Color::hex(0x4a35a8), width: 5.0, corner: Corner::Round }];
+    let s = same_svg("bent", &d, 0.6, 0.3);
+    assert!(!s.contains("<image") && s.contains("#ff5070"), "曲げても、色を変えても、線のまま");
+    let l = add(&mut d, "板", [60.0, 200.0], rect(160.0, 70.0, hex(0x40a0ff)));
+    l.effects = Effects { inner: Some(Shadow::INNER), ..(STYLES[1].effects)(1.0) };
+    let l = add(&mut d, "札", [260.0, 200.0], rect(160.0, 70.0, hex(0xe0a020)));
+    (l.xf.rot, l.effects.bevel) = (6.0, Some(Bevel::default()));
+    let s = same_svg("raised", &d, 0.7, 0.4);
+    assert_eq!(s.matches("<image").count(), 2, "影と明暗だけが、絵になって重なる");
+    same_psd("raised", &d);
 }

@@ -5,8 +5,8 @@ mod pen;
 mod region;
 
 use eframe::egui::{
-    self, Align2, Color32, CursorIcon, Event, EventFilter, IMEPurpose, Id as WId, Key, Modifiers, Order, PointerButton, Pos2, Rect as SRect, Sense, Shape as Draw, Stroke as Pen,
-    StrokeKind, Ui, output::IMEOutput, pos2, vec2,
+    self, Align2, Color32, CursorIcon, Event, EventFilter, IMEPurpose, Id as WId, ImeEvent, Key, Modifiers, Order, PointerButton, Pos2, Rect as SRect, Sense, Shape as Draw,
+    Stroke as Pen, StrokeKind, Ui, output::IMEOutput, pos2, vec2,
 };
 use gd_core::{
     kurbo::{Affine, Point, Rect, Vec2},
@@ -245,9 +245,21 @@ impl App {
                 let fonts = self.fonts.clone();
                 let Some(text) = text_of(&mut t.doc, ed.id) else { continue };
                 let was = (ed.caret, ed.anchor, text.text.len());
-                let old = if text.ruby.is_empty() { None } else { Some(text.text.clone()) };
+                let old = if text.ruby.is_empty() && text.marks.is_empty() { None } else { Some(text.text.clone()) };
+                // 変換中の文字は、確定する直前に1度消える。その間も、大きさや色を覚えておく
+                let ends = matches!(e, Event::Ime(ImeEvent::Preedit { text, .. }) if text.is_empty());
+                let look = ed.preedit.as_ref().filter(|_| ends).map(|r| text.mark_at(r.start)).filter(|m| m.end > 0);
+                let from = ed.range().start;
                 let next = ed.event(e, text, &fonts);
                 old.into_iter().for_each(|o| text.follow(&o));
+                if let (Event::Ime(ImeEvent::Commit(s)), Some(m)) = (e, ed.look)
+                    && text.text.get(from..from + s.len()) == Some(s)
+                {
+                    text.set_mark(from..from + s.len(), |to| *to = m);
+                }
+                if matches!(e, Event::Ime(_) | Event::Text(_) | Event::Key { pressed: true, .. }) {
+                    ed.look = look;
+                }
                 if was != (ed.caret, ed.anchor, text.text.len()) || matches!(e, Event::Ime(_)) {
                     ed.touched = time;
                 }
@@ -1093,7 +1105,8 @@ impl App {
         // 絵の大きさによらず、見た目が同じくらいの大きさで始める
         let size = (s.width.min(s.height) as f64 / 12.0).clamp(12.0, 400.0).round();
         let p = at - s.origin();
-        let content = Text { text, font: family, weight, size, fill: Fill::Solid(color), align: Align::Start, vertical: false, line_height: 1.25, spacing: 0.0, ruby: vec![] };
+        let content =
+            Text { text, font: family, weight, size, fill: Fill::Solid(color), align: Align::Start, vertical: false, line_height: 1.25, spacing: 0.0, ..Default::default() };
         t.add("文字を追加", Content::Text(content), |l| l.xf = Xf::at(p.x.round(), (p.y - size * 0.62).round()));
     }
 
@@ -1197,7 +1210,7 @@ impl App {
             // 変換中の文字には下線（縦書きは右側の線）を引き、選んでいる文節は太くする
             let line = |r: std::ops::Range<usize>, w: f32| {
                 for s in lay.selection(r) {
-                    let (a, b) = if text.vertical { (at(s.x1, s.y0), at(s.x1, s.y1)) } else { (at(s.x0, s.y1), at(s.x1, s.y1)) };
+                    let [a, b] = if text.vertical { [s[0], s[1]] } else { [s[3], s[2]] }.map(|p| at(p.x, p.y));
                     q.line_segment([a, b], Pen::new(w + 2.0, Color32::from_black_alpha(140)));
                     q.line_segment([a, b], Pen::new(w, Color32::WHITE));
                 }
@@ -1208,7 +1221,7 @@ impl App {
             }
         } else if !ed.range().is_empty() {
             for s in lay.selection(ed.range()) {
-                q.add(Draw::convex_polygon(corners(s), p.acc.gamma_multiply(0.35), Pen::NONE));
+                q.add(Draw::convex_polygon(s.map(|p| at(p.x, p.y)).to_vec(), p.acc.gamma_multiply(0.35), Pen::NONE));
             }
         }
         let c = lay.caret(ed.caret);

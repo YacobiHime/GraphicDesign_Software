@@ -103,6 +103,15 @@ pub fn icon_text(ui: &mut Ui, name: &str, text: &str, main: bool) -> Response {
     ui.painter().galley(r.left_center() + vec2(33.0, -g.size().y / 2.0), g, ink);
     named(res, ui, false, text)
 }
+/// アイコンと名前を並べた、決まった幅のボタン。
+pub fn icon_wide(ui: &mut Ui, name: &str, text: &str, w: f32) -> Response {
+    let p = pal(ui);
+    let (r, res) = ui.allocate_exact_size(vec2(w, 30.0), Sense::click());
+    ui.painter().rect_filled(r, 4.0, if res.hovered() { p.hover } else { p.soft });
+    icon(ui.painter(), name, r.left_center() + vec2(17.0, 0.0), 19.0, p.ink);
+    ui.painter().text(r.left_center() + vec2(32.0, 0.0), Align2::LEFT_CENTER, text, font(12.5), p.ink);
+    named(res, ui, false, text)
+}
 fn theme_lighter(c: Color32) -> Color32 {
     c.lerp_to_gamma(Color32::WHITE, 0.1)
 }

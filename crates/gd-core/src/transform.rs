@@ -8,11 +8,14 @@ impl Effects {
     /// 縁や影の大きさを`k`倍にする。
     pub fn scale(&mut self, k: f64) {
         self.strokes.iter_mut().for_each(|s| s.width *= k);
-        if let Some(s) = &mut self.shadow {
+        for s in [&mut self.shadow, &mut self.inner].into_iter().flatten() {
             (s.dx, s.dy, s.blur) = (s.dx * k, s.dy * k, s.blur * k);
         }
         if let Some(g) = &mut self.glow {
             g.blur *= k;
+        }
+        if let Some(b) = &mut self.bevel {
+            b.size *= k;
         }
         self.blur *= k;
     }

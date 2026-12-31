@@ -272,9 +272,13 @@ impl Writer<'_> {
             match &l.content {
                 Content::Text(t) => {
                     let o = self.b.r.layout(l.id, t);
-                    self.lines(&mut inner, &o.outline, o.bounds, &t.fill, l, own.as_ref());
+                    self.lines(&mut inner, &o.outline, o.tints(), o.bounds, &t.fill, l, own.as_ref());
+                    self.inside(&mut inner, l)?;
                 }
-                Content::Shape(s) => self.lines(&mut inner, &s.outline(), s.rect(), &s.fill, l, own.as_ref()),
+                Content::Shape(s) => {
+                    self.lines(&mut inner, &s.outline(), None, s.rect(), &s.fill, l, own.as_ref());
+                    self.inside(&mut inner, l)?;
+                }
                 Content::Image { asset, .. } => {
                     tones.extend(own);
                     inner = self.picture(*asset, l)?;
@@ -360,7 +364,8 @@ impl Writer<'_> {
     }
 
     /// 文字と図形。影・光彩・縁取り・中身の順に、下から並べる。
-    fn lines(&mut self, out: &mut String, outline: &BezPath, local: Rect, fill: &Fill, l: &Layer, tone: Option<&Tone>) {
+    #[allow(clippy::too_many_arguments)]
+    fn lines(&mut self, out: &mut String, outline: &BezPath, tints: Option<(BezPath, Vec<(Color, BezPath)>)>, local: Rect, fill: &Fill, l: &Layer, tone: Option<&Tone>) {
         if outline.elements().is_empty() {
             return;
         }
@@ -410,7 +415,17 @@ impl Writer<'_> {
                 [r, g, b, c[3]]
             })
         };
+        // 色を変えた文字は、残りの文字と分けて塗る
+        let (d, own) = match tints {
+            None => (d, String::new()),
+            Some((rest, list)) => {
+                let own: Vec<String> = list.into_iter().map(|(c, p)| format!("<path d=\"{}\"{}/>\n", path(&(m * p)), paint("fill", toned(unit(c))))).collect();
+                (path(&(m * rest)), own.concat())
+            }
+        };
+        out.push_str(&own);
         let fill = match *fill {
+            _ if d.is_empty() => return,
             Fill::None => return,
             Fill::Solid(c) => paint("fill", toned(unit(c))),
             Fill::Gradient { angle, round, .. } => {
@@ -473,6 +488,24 @@ impl Writer<'_> {
         let _ = writeln!(out, r#"<path d="{d}"{fill}/>"#);
     }
 
+    /// 塗りの上に重なる影と明暗だけを、画像にして重ねる。
+    fn inside(&mut self, out: &mut String, l: &Layer) -> Result<()> {
+        if !l.effects.has_inside() {
+            return Ok(());
+        }
+        let mut l = l.clone();
+        l.fill_mut().into_iter().for_each(|f| *f = Fill::None);
+        if let Content::Text(t) = &mut l.content {
+            t.marks.iter_mut().for_each(|m| m.color = None);
+        }
+        l.effects = Effects { inner: l.effects.inner, bevel: l.effects.bevel, ..Default::default() };
+        let far = self.far();
+        if let Some(s) = self.b.bake(&l, far) {
+            let _ = writeln!(out, "{}", image(&s, &s.pixels)?);
+        }
+        Ok(())
+    }
+
     /// 色合い、ぼかし、濃さの順に掛ける。
     fn filter(&mut self, tones: &[Tone], blur: f64, gain: f64, r: [i32; 4]) -> String {
         let id = self.id("effect");
@@ -514,9 +547,9 @@ impl Writer<'_> {
         match &l.content {
             Content::Text(t) if plain && t.fill.is_solid() => {
                 let o = self.b.r.layout(l.id, t);
-                self.lines(&mut out, &o.outline, o.bounds, &white, &bare(l), None);
+                self.lines(&mut out, &o.outline, None, o.bounds, &white, &bare(l), None);
             }
-            Content::Shape(s) if plain && s.fill.is_solid() => self.lines(&mut out, &s.outline(), s.rect(), &white, &bare(l), None),
+            Content::Shape(s) if plain && s.fill.is_solid() => self.lines(&mut out, &s.outline(), None, s.rect(), &white, &bare(l), None),
             _ => {
                 let far = self.far();
                 let Some(s) = self.b.bake(l, far) else { return Ok(None) };

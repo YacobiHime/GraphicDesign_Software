@@ -152,6 +152,21 @@ pub enum Cmd {
     GoOn,
     Ruby,
     ResetCurves,
+    /// 図形や文字を合わせて、1つの図形にする
+    Join(Join),
+    /// 文字や図形を、点で直せる形にする。trueなら1文字ずつ分ける
+    ToShape(bool),
+    /// 文字を曲げる
+    Bend,
+    /// 1文字ずつ、大きさや向きを変える
+    Letters,
+    /// 1文字ずつの大きさや向きを、弾んだ並びにする・元に戻す
+    Bounce,
+    Level,
+    /// 内側の影
+    Inner,
+    /// 立体的な縁
+    Bevel,
     /// くっきり・ふんわりを決めて、ブラシを選ぶ
     Hard,
     Soft,
@@ -177,6 +192,8 @@ pub const COMMANDS: &[Info] = &[
     i(Cmd::AddStroke, "縁取りを追加", "", "フチ ふちどり 袋文字 境界線 ストローク アピアランス 輪郭"),
     i(Cmd::Shadow, "影を付ける・外す", "", "ドロップシャドウ シャドウ かげ"),
     i(Cmd::Glow, "光彩を付ける・外す", "", "グロー 外側 発光 ネオン ひかり"),
+    i(Cmd::Inner, "内側の影を付ける・外す", "", "シャドウ インナー シャドウ（内側） へこみ くぼみ かげ"),
+    i(Cmd::Bevel, "立体的な縁を付ける・外す", "", "ベベル エンボス 3D 立体 ふくらみ 浮き彫り 盛り上げる ぷっくり"),
     i(Cmd::Gradient, "グラデーション・1色", "", "グラデ 塗り"),
     i(Cmd::Books, "見本帳を開く・閉じる", "F6", "素材 スウォッチ ライブラリ テンプレート カタログ パターン シェイプ"),
     i(Cmd::Book(Page::Color), "見本帳：色", "", "スウォッチ カラー パレット"),
@@ -188,6 +205,16 @@ pub const COMMANDS: &[Info] = &[
     i(Cmd::Tool(Tool::Text), "文字を置く", "T", "テキスト もじ 文字入れ"),
     i(Cmd::EditText, "文字を書き換える", "Enter", "テキスト 編集 打ち直す"),
     i(Cmd::Vertical, "縦書き・横書き", "", "たてがき 縦組み テキスト"),
+    i(Cmd::Bend, "文字を曲げる・斜めにする", "", "ワープテキスト アーチ 弓なり 円弧 波 旗 変形 斜体 イタリック 遠近 エンベロープ ロゴ"),
+    i(Cmd::Letters, "1文字ずつ、大きさや色を変える", "", "文字タッチ ベースラインシフト 回転 ロゴ カーニング 部分"),
+    i(Cmd::Bounce, "文字の並びを、でこぼこにする", "", "ポップ 弾む ランダム ロゴ 文字タッチ"),
+    i(Cmd::Level, "文字の並びを揃え直す", "", "でこぼこ 元に戻す 大きさ 向き"),
+    i(Cmd::ToShape(false), "点で直せる形にする", "", "アウトラインを作成 アウトライン化 シェイプに変換 パスに変換 文字を図形にする ロゴ"),
+    i(Cmd::ToShape(true), "文字を1文字ずつの図形に分ける", "", "アウトラインを作成 アウトライン化 ばらす 分解 シェイプに変換 ロゴ"),
+    i(Cmd::Join(Join::Add), "図形を合体", "", "パスファインダー シェイプを結合 合成 足す 一つにする 溶接 シェイプ形成"),
+    i(Cmd::Join(Join::Cut), "上の図形で型抜き", "", "パスファインダー 前面オブジェクトで型抜き くり抜く 穴を開ける 引く 切り抜き"),
+    i(Cmd::Join(Join::Overlap), "重なった所だけ残す", "", "パスファインダー 交差 シェイプ範囲を交差 共通部分"),
+    i(Cmd::Join(Join::Exclude), "重なった所を抜く", "", "パスファインダー 中マド 排他 穴"),
     i(Cmd::Tool(Tool::Shape), "図形を描く", "U", "四角 丸 長方形 楕円 シェイプ 星 三角"),
     i(Cmd::Place, "絵を配置…", "", "PSD 画像 読み込み 埋め込み リンク 貼る"),
     i(Cmd::Slot, "絵を入れる枠にする・やめる", "", "フレーム 額縁 コマ 切り抜き クリッピング テンプレート 差し込み"),
@@ -329,10 +356,11 @@ pub fn info(c: Cmd) -> Option<&'static Info> {
 pub const MENUS: &[(&str, &[Option<Cmd>])] = &[
     ("ファイル", &[Some(Cmd::New), Some(Cmd::Open), Some(Cmd::Home), None, Some(Cmd::Place), Some(Cmd::LoadPack), None, Some(Cmd::Save), Some(Cmd::SaveAs), Some(Cmd::SaveTemplate), Some(Cmd::CloseTab), None, Some(Cmd::Export), Some(Cmd::ExportSelected), Some(Cmd::ExportGame), None, Some(Cmd::Settings)]),
     ("編集", &[Some(Cmd::Undo), Some(Cmd::Redo), None, Some(Cmd::Cut), Some(Cmd::Copy), Some(Cmd::Paste), Some(Cmd::Duplicate), Some(Cmd::Delete), None, Some(Cmd::Transform), Some(Cmd::FlipH), Some(Cmd::FlipV), None, Some(Cmd::Restore), Some(Cmd::RestoreBit)]),
-    ("レイヤー", &[Some(Cmd::Forward), Some(Cmd::Backward), Some(Cmd::Front), Some(Cmd::Back), None, Some(Cmd::Group), Some(Cmd::Ungroup), Some(Cmd::Clip), Some(Cmd::Lock), Some(Cmd::Visible), None, Some(Cmd::Sai), Some(Cmd::Reload), Some(Cmd::Split), None, Some(Cmd::AddScreen), Some(Cmd::DuplicateScreen), Some(Cmd::DeleteScreen)]),
+    ("レイヤー", &[Some(Cmd::Forward), Some(Cmd::Backward), Some(Cmd::Front), Some(Cmd::Back), None, Some(Cmd::Group), Some(Cmd::Ungroup), Some(Cmd::Clip), Some(Cmd::Lock), Some(Cmd::Visible), None, Some(Cmd::Join(Join::Add)), Some(Cmd::Join(Join::Cut)), Some(Cmd::Join(Join::Overlap)), Some(Cmd::Join(Join::Exclude)), None, Some(Cmd::Sai), Some(Cmd::Reload), Some(Cmd::Split), None, Some(Cmd::AddScreen), Some(Cmd::DuplicateScreen), Some(Cmd::DeleteScreen)]),
     ("部品", &[Some(Cmd::MakePart), Some(Cmd::MakeButton), Some(Cmd::Slot), None, Some(Cmd::EnterPart), Some(Cmd::LeavePart), None, Some(Cmd::LinkCopy), Some(Cmd::LinkSame), Some(Cmd::Unlink), None, Some(Cmd::Slice), Some(Cmd::DropStates), None, Some(Cmd::MarkExport), Some(Cmd::ExportGame)]),
     ("選択", &[Some(Cmd::SelectAll), Some(Cmd::Deselect), None, Some(Cmd::Tool(Tool::Region)), Some(Cmd::RegionKeep), Some(Cmd::RegionCut), Some(Cmd::RegionSplit)]),
-    ("効果", &[Some(Cmd::AddStroke), Some(Cmd::Shadow), Some(Cmd::Glow), Some(Cmd::Gradient), Some(Cmd::Blur), Some(Cmd::Line), None, Some(Cmd::ClearBack), Some(Cmd::LineOnly), Some(Cmd::CutSpot), Some(Cmd::Uncut), None, Some(Cmd::Vertical), Some(Cmd::Ruby), None, Some(Cmd::ResetAdjust), Some(Cmd::ResetCurves)]),
+    ("効果", &[Some(Cmd::AddStroke), Some(Cmd::Shadow), Some(Cmd::Glow), Some(Cmd::Inner), Some(Cmd::Bevel), Some(Cmd::Gradient), Some(Cmd::Blur), Some(Cmd::Line), None, Some(Cmd::ClearBack), Some(Cmd::LineOnly), Some(Cmd::CutSpot), Some(Cmd::Uncut), None, Some(Cmd::ResetAdjust), Some(Cmd::ResetCurves)]),
+    ("文字", &[Some(Cmd::Tool(Tool::Text)), Some(Cmd::EditText), None, Some(Cmd::Vertical), Some(Cmd::Ruby), None, Some(Cmd::Bend), Some(Cmd::Letters), Some(Cmd::Bounce), Some(Cmd::Level), None, Some(Cmd::ToShape(false)), Some(Cmd::ToShape(true))]),
     ("表示", &[Some(Cmd::ZoomIn), Some(Cmd::ZoomOut), Some(Cmd::Fit), Some(Cmd::FitScreen), Some(Cmd::Actual), None, Some(Cmd::FlipView), Some(Cmd::ResetRotation), Some(Cmd::HidePanels), Some(Cmd::Books), None, Some(Cmd::LayersSide), Some(Cmd::Look), Some(Cmd::Labels), Some(Cmd::Pro)]),
     ("ヘルプ", &[Some(Cmd::Find), Some(Cmd::Keys), Some(Cmd::Practice), None, Some(Cmd::Inspect)]),
 ];
@@ -436,7 +464,10 @@ impl App {
             Cmd::SlotInside => t.slot_selected().is_some_and(|i| t.slot_is_full(i)),
             // レイヤーを分けたPSDは、1枚の絵としての大きさを持たない
             Cmd::SlotFit(_) => t.slot_selected().and_then(|i| t.doc.layer(i)?.slot_picture()).is_some_and(|l| !l.is_folder()),
-            Cmd::AddStroke | Cmd::Shadow | Cmd::Glow | Cmd::Blur => !t.sel.is_empty(),
+            Cmd::AddStroke | Cmd::Shadow | Cmd::Glow | Cmd::Inner | Cmd::Bevel | Cmd::Blur => !t.sel.is_empty(),
+            Cmd::Join(_) => t.can_join(),
+            Cmd::ToShape(each) => t.can_be_shape(each),
+            Cmd::Level => one.is_some_and(|l| matches!(&l.content, Content::Text(x) if x.marks.iter().any(|m| !m.is_level()))),
             Cmd::FlipH | Cmd::FlipV => !t.sel.is_empty(),
             Cmd::Style(_) => t.sel.iter().any(|&i| t.doc.layer(i).is_some_and(|l| !l.is_folder())),
             Cmd::RegionKeep | Cmd::RegionCut | Cmd::RegionSplit => t.region.is_some() && !t.sel.is_empty(),
@@ -449,7 +480,7 @@ impl App {
             Cmd::Gradient => t.sel.iter().any(|&i| t.doc.layer(i).is_some_and(|l| l.fill_ref().is_some())),
             Cmd::ResetAdjust => one.is_some_and(|l| l.effects.adjust != Adjust::default()),
             Cmd::Ungroup => one.is_some_and(Layer::is_folder),
-            Cmd::EditText | Cmd::Vertical | Cmd::Ruby => is_text,
+            Cmd::EditText | Cmd::Vertical | Cmd::Ruby | Cmd::Bend | Cmd::Letters | Cmd::Bounce => is_text,
             Cmd::Sai | Cmd::Reload => source.is_some(),
             Cmd::Split => {
                 one.is_some_and(|l| !l.is_folder()) && source.is_some_and(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("psd") || e.eq_ignore_ascii_case("psb")))
@@ -484,6 +515,12 @@ impl App {
                 | Cmd::RemoveStroke(_)
                 | Cmd::Shadow
                 | Cmd::Glow
+                | Cmd::Inner
+                | Cmd::Bevel
+                | Cmd::Bend
+                | Cmd::Letters
+                | Cmd::Bounce
+                | Cmd::Level
                 | Cmd::Gradient
                 | Cmd::Vertical
                 | Cmd::Ruby
@@ -549,6 +586,8 @@ impl App {
             Cmd::ExportGame => return self.dialog = Some(Dialog::Export(crate::dialogs::ExportState::game())),
             Cmd::MakePart | Cmd::MakeButton | Cmd::DropStates | Cmd::SetState(_) | Cmd::EnterPart | Cmd::LeavePart | Cmd::Slice | Cmd::MarkExport => return self.run_part(c),
             Cmd::LinkCopy | Cmd::LinkCopyTo(_) | Cmd::LinkSame | Cmd::Unlink => return self.run_link(c),
+            Cmd::Join(_) | Cmd::ToShape(_) => return self.run_shapes(c),
+            Cmd::Bend | Cmd::Letters | Cmd::Bounce | Cmd::Level => return self.run_letters(c),
             Cmd::RegionKeep | Cmd::RegionCut | Cmd::RegionSplit => return self.run_region(c),
             Cmd::RestoreBit => {
                 self.set_tool(Tool::Eraser);
@@ -735,6 +774,20 @@ impl App {
             Cmd::Glow => {
                 let (on, k) = (t.one().is_none_or(|l| l.effects.glow.is_none()), t.one().map_or(1.0, look_scale));
                 t.edit_sel("光彩を切り替え", None, |l| l.effects.glow = on.then(|| gd_core::Glow { blur: (14.0 * k).round(), ..Default::default() }));
+            }
+            Cmd::Inner => {
+                let (on, k) = (t.one().is_none_or(|l| l.effects.inner.is_none()), t.one().map_or(1.0, look_scale));
+                t.edit_sel("内側の影を切り替え", None, |l| {
+                    let s = gd_core::Shadow::INNER;
+                    l.effects.inner = on.then(|| gd_core::Shadow { dy: (s.dy * k).round().max(1.0), blur: (s.blur * k).round().max(1.0), ..s })
+                });
+            }
+            Cmd::Bevel => {
+                let (on, k) = (t.one().is_none_or(|l| l.effects.bevel.is_none()), t.one().map_or(1.0, look_scale));
+                t.edit_sel("立体的な縁を切り替え", None, |l| {
+                    let b = gd_core::Bevel::default();
+                    l.effects.bevel = on.then(|| gd_core::Bevel { size: (b.size * k).round().max(1.0), ..b })
+                });
             }
             Cmd::Gradient => {
                 let on = matches!(t.one().and_then(Layer::fill_ref), Some(Fill::Gradient { .. }));

@@ -22,27 +22,73 @@ pub(super) enum Grab {
 
 const NEAR: f32 = 9.0;
 
+/// 選んでいる線。穴や離れた部分のある形では、線が何本もある。点の番号は、全部の線を通して数える。
+struct Lines {
+    id: Id,
+    parts: Vec<Vec<Node>>,
+    /// 1本目が閉じているか。2本目からは、いつも閉じている
+    closed: bool,
+    /// 作業台への変形
+    m: Affine,
+}
+
+impl Lines {
+    fn len(&self) -> usize {
+        self.parts.iter().map(Vec::len).sum()
+    }
+    /// 通しの番号`i`の点が、どの線の何番目か。
+    fn spot(&self, mut i: usize) -> Option<(usize, usize)> {
+        for (k, p) in self.parts.iter().enumerate() {
+            if i < p.len() {
+                return Some((k, i));
+            }
+            i -= p.len();
+        }
+        None
+    }
+    fn start(&self, part: usize) -> usize {
+        self.parts[..part].iter().map(Vec::len).sum()
+    }
+    fn is_closed(&self, part: usize) -> bool {
+        part > 0 || self.closed
+    }
+    fn get(&self, i: usize) -> Option<&Node> {
+        self.spot(i).map(|(k, j)| &self.parts[k][j])
+    }
+    fn get_mut(&mut self, i: usize) -> Option<&mut Node> {
+        self.spot(i).map(|(k, j)| &mut self.parts[k][j])
+    }
+    /// 番号と、その点。つまみを見せる点なら、続きがtrue。
+    fn all(&self, picked: Option<usize>) -> impl Iterator<Item = (usize, &Node, bool)> {
+        let picked = picked.and_then(|i| self.spot(i));
+        self.parts.iter().enumerate().flat_map(move |(k, p)| {
+            let (from, near) = (self.start(k), picked.filter(|s| s.0 == k).map(|s| s.1));
+            p.iter().enumerate().map(move |(j, n)| (from + j, n, shows_handles(near, j, p.len(), self.is_closed(k))))
+        })
+    }
+}
+
 impl Tab {
-    /// 選んでいるペンの線の、点と作業台への変形。
-    fn nodes(&self) -> Option<(Id, Vec<Node>, bool, Affine)> {
+    /// 選んでいる、点を直せる線。
+    fn nodes(&self) -> Option<Lines> {
         let l = self.one()?;
         let Content::Shape(s) = &l.content else { return None };
-        (s.kind == ShapeKind::Path).then(|| (l.id, s.nodes(), s.closed, Affine::translate(self.origin(l.id)) * l.xf.affine()))
+        (s.kind == ShapeKind::Path).then(|| Lines { id: l.id, parts: s.parts(), closed: s.closed, m: Affine::translate(self.origin(l.id)) * l.xf.affine() })
     }
     /// 点を変える。ほかの点が動かないよう、位置を合わせ直す。
-    fn set_nodes(&mut self, id: Id, nodes: &[Node], closed: bool) {
-        let Some(l) = self.doc.layer_mut(id) else { return };
+    fn set_nodes(&mut self, n: &Lines) {
+        let Some(l) = self.doc.layer_mut(n.id) else { return };
         l.keep_mask(|l| {
             let m = l.xf.affine();
             let Content::Shape(s) = &mut l.content else { return };
-            let at = s.set_nodes(nodes, closed);
+            let at = s.set_parts(&n.parts, n.closed);
             l.xf.pin(Point::ZERO, m * at);
         });
     }
     /// 描きかけの線。元に戻すなどでなくなっていれば、終わったことにする。
     pub fn drawing(&mut self) -> Option<Drawing> {
         if let Some(Drawing::On(id)) = self.drawing
-            && !self.nodes().is_some_and(|(i, _, closed, _)| i == id && !closed)
+            && !self.nodes().is_some_and(|n| n.id == id && !n.closed)
         {
             self.drawing = None;
         }
@@ -50,49 +96,58 @@ impl Tab {
     }
     /// 選んでいる点。
     pub fn picked_node(&self) -> Option<usize> {
-        let (_, nodes, ..) = self.nodes()?;
-        self.node.filter(|&i| i < nodes.len())
+        let n = self.nodes()?;
+        self.node.filter(|&i| i < n.len())
     }
     pub fn node_is_curve(&self) -> bool {
-        self.nodes().zip(self.picked_node()).is_some_and(|((_, n, ..), i)| n[i].before != [0.0; 2] || n[i].after != [0.0; 2])
+        self.nodes().zip(self.picked_node()).is_some_and(|(n, i)| n.get(i).is_some_and(|n| n.before != [0.0; 2] || n.after != [0.0; 2]))
     }
 
     /// 角と曲線を切り替える。
     pub fn turn_node(&mut self, i: usize) {
-        let Some((id, mut nodes, closed, _)) = self.nodes() else { return };
-        let len = nodes.len();
-        let Some(n) = nodes.get(i).copied() else { return };
+        let Some(mut all) = self.nodes() else { return };
+        let Some((k, j)) = all.spot(i) else { return };
+        let closed = all.is_closed(k);
+        let nodes = &mut all.parts[k];
+        let (len, n) = (nodes.len(), nodes[j]);
         if n.before != [0.0; 2] || n.after != [0.0; 2] {
-            (nodes[i].before, nodes[i].after) = ([0.0; 2], [0.0; 2]);
+            (nodes[j].before, nodes[j].after) = ([0.0; 2], [0.0; 2]);
         } else {
             // 前後の点を結ぶ向きに、なめらかなつまみを出す
-            let prev = if i > 0 { Some(i - 1) } else { closed.then_some(len - 1) }.map(|k| nodes[k].point());
-            let next = if i + 1 < len { Some(i + 1) } else { closed.then_some(0) }.map(|k| nodes[k].point());
+            let prev = if j > 0 { Some(j - 1) } else { closed.then_some(len - 1) }.map(|k| nodes[k].point());
+            let next = if j + 1 < len { Some(j + 1) } else { closed.then_some(0) }.map(|k| nodes[k].point());
             let p = n.point();
             let (a, b) = (prev.unwrap_or(p), next.unwrap_or(p));
             let dir = (b - a) / (b - a).hypot().max(1e-6);
             let (x, y) = (dir * (p - a).hypot() / 3.0, dir * (b - p).hypot() / 3.0);
-            (nodes[i].before, nodes[i].after) = ([-x.x, -x.y], [y.x, y.y]);
+            (nodes[j].before, nodes[j].after) = ([-x.x, -x.y], [y.x, y.y]);
         }
-        self.edit("点の曲がり方を変更", None, |_| {});
-        self.set_nodes(id, &nodes, closed);
+        self.change_nodes("点の曲がり方を変更", &all);
         self.node = Some(i);
     }
 
-    /// 点を消す。1つしか残らないなら、線ごと消す。
+    /// 線を変えて、1回の操作として覚える。
+    fn change_nodes(&mut self, label: &str, n: &Lines) {
+        self.edit(label, None, |_| {});
+        let before = (self.doc.has_links() || self.doc.has_slots()).then(|| self.doc.clone());
+        self.set_nodes(n);
+        before.into_iter().for_each(|b| self.sync(&b));
+    }
+
+    /// 点を消す。形にならなくなった線は、線ごと消す。
     pub fn drop_node(&mut self, i: usize) {
-        let Some((id, mut nodes, closed, _)) = self.nodes() else { return };
-        if i >= nodes.len() {
-            return;
+        let Some(mut n) = self.nodes() else { return };
+        let Some((k, j)) = n.spot(i) else { return };
+        n.parts[k].remove(j);
+        if n.parts.len() == 1 {
+            n.closed &= n.parts[0].len() > 2;
+        } else if n.parts[k].len() < 3 {
+            n.parts.remove(k);
         }
-        nodes.remove(i);
-        self.edit("点を消す", None, |_| {});
-        if nodes.len() < 2 {
-            self.doc.remove(id);
-            self.tidy();
+        if n.parts[0].len() < 2 {
+            self.edit("点を消す", None, |d| drop(d.remove(n.id)));
         } else {
-            let closed = closed && nodes.len() > 2;
-            self.set_nodes(id, &nodes, closed);
+            self.change_nodes("点を消す", &n);
         }
         self.node = None;
     }
@@ -106,16 +161,14 @@ impl Tab {
                 true
             }
             Some(Drawing::On(_)) => {
-                let Some((id, mut nodes, closed, m)) = self.nodes() else { return false };
-                nodes.pop();
-                self.edit("最後の点を取り消す", None, |_| {});
-                if let [first] = nodes[..] {
-                    self.doc.remove(id);
-                    self.tidy();
-                    self.drawing = Some(Drawing::First(moved(&first, m)));
+                let Some(mut n) = self.nodes() else { return false };
+                n.parts[0].pop();
+                if let [first] = n.parts[0][..] {
+                    self.edit("最後の点を取り消す", None, |d| drop(d.remove(n.id)));
+                    self.drawing = Some(Drawing::First(moved(&first, n.m)));
                 } else {
-                    self.set_nodes(id, &nodes, closed);
-                    self.node = Some(nodes.len() - 1);
+                    self.change_nodes("最後の点を取り消す", &n);
+                    self.node = Some(n.len() - 1);
                 }
                 true
             }
@@ -152,8 +205,9 @@ impl App {
                 self.begin(pos, d, Kind::Pen { old, node: 1, closing: false });
                 self.first_line(first, d);
             }
-            Some(Drawing::On(id)) => {
-                let Some((_, mut nodes, _, m)) = t.nodes() else { return };
+            Some(Drawing::On(_)) => {
+                let Some(mut n) = t.nodes() else { return };
+                let (m, nodes) = (n.m, &mut n.parts[0]);
                 let last = nodes.len() - 1;
                 // 最後の点をもう一度押すと（ダブルクリックでも）描き終わり
                 if near(m * nodes[last].point()) {
@@ -171,7 +225,8 @@ impl App {
                     nodes.push(Node::corner(m.inverse() * d));
                     t.node = Some(last + 1);
                 }
-                t.set_nodes(id, &nodes, closing);
+                n.closed = closing;
+                t.set_nodes(&n);
             }
             None => {
                 if let Some(g) = self.grab_at(pos) {
@@ -223,16 +278,16 @@ impl App {
             (n.before, n.after) = ([-v.x, -v.y], [v.x, v.y]);
             return;
         }
-        let Some((id, mut nodes, closed, m)) = t.nodes() else { return };
-        let q = m.inverse() * d;
-        let Some(n) = nodes.get_mut(node) else { return };
+        let Some(mut all) = t.nodes() else { return };
+        let q = all.m.inverse() * d;
+        let Some(n) = all.get_mut(node) else { return };
         let v = q - n.point();
         n.before = [-v.x, -v.y];
         // 閉じる時は、描き始めに決めた曲がり方を残す
         if !closing {
             n.after = [v.x, v.y];
         }
-        t.set_nodes(id, &nodes, closed);
+        t.set_nodes(&all);
     }
 
     // ---- 描いた後に直す
@@ -240,18 +295,18 @@ impl App {
     /// 押した所の点かつまみ。
     pub(super) fn grab_at(&self, pos: Pos2) -> Option<Grab> {
         let t = &self.tabs[self.cur];
-        let (_, nodes, closed, m) = t.nodes()?;
-        let at = |p: Point| t.view.to_screen(m * p).distance(pos);
+        let all = t.nodes()?;
+        let at = |p: Point| t.view.to_screen(all.m * p).distance(pos);
         let mut best: Option<(f32, Grab)> = None;
         let mut see = |dist: f32, g: Grab| {
             if dist < NEAR && best.is_none_or(|b| dist < b.0) {
                 best = Some((dist, g));
             }
         };
-        for (i, n) in nodes.iter().enumerate() {
+        for (i, n, handles) in all.all(t.picked_node()) {
             // 重なっている時は、点を先につかめるようにする
             see(at(n.point()) - 3.0, Grab::Point(i));
-            if shows_handles(t.picked_node(), i, nodes.len(), closed) {
+            if handles {
                 if n.before != [0.0; 2] {
                     see(at(n.before()), Grab::Before(i));
                 }
@@ -282,19 +337,21 @@ impl App {
     pub(super) fn drag_node(&mut self, before: &Document, start: Point, d: Point, g: Grab, shift: bool, alt: bool) {
         let t = &mut self.tabs[self.cur];
         t.doc = before.clone();
-        let Some((id, mut nodes, closed, m)) = t.nodes() else { return };
+        let Some(mut all) = t.nodes() else { return };
+        let m = all.m;
         let q = m.inverse() * d;
+        let (Grab::Point(i) | Grab::Before(i) | Grab::After(i)) = g;
+        let Some(n) = all.get_mut(i) else { return };
         match g {
-            Grab::Point(i) => {
+            Grab::Point(_) => {
                 let mut v = d - start;
                 if shift {
                     if v.x.abs() > v.y.abs() { v.y = 0.0 } else { v.x = 0.0 }
                 }
-                let p = m.inverse() * (m * nodes[i].point() + v);
-                nodes[i].at = [p.x, p.y];
+                let p = m.inverse() * (m * n.point() + v);
+                n.at = [p.x, p.y];
             }
-            Grab::Before(i) | Grab::After(i) => {
-                let n = &mut nodes[i];
+            Grab::Before(_) | Grab::After(_) => {
                 let first = matches!(g, Grab::Before(_));
                 let q = if shift { m.inverse() * straight(m * n.point(), d) } else { q };
                 let v = q - n.point();
@@ -309,19 +366,23 @@ impl App {
                 }
             }
         }
-        t.set_nodes(id, &nodes, closed);
+        t.set_nodes(&all);
     }
 
     /// 線の端を押すと続きを描き、途中を押すと点を足す。
     pub(super) fn split_at(&mut self, pos: Pos2, d: Point) -> bool {
         let t = &mut self.tabs[self.cur];
-        let Some((id, mut nodes, closed, m)) = t.nodes() else { return false };
-        if t.is_locked(id) {
+        let Some(mut all) = t.nodes() else { return false };
+        if t.is_locked(all.id) {
             return false;
         }
-        let segs: Vec<PathSeg> = (m * nodes_path(&nodes, closed)).segments().collect();
-        let near = segs.iter().enumerate().map(|(i, s)| (i, *s, s.nearest(d, 0.01))).min_by(|a, b| a.2.distance_sq.total_cmp(&b.2.distance_sq));
-        let Some((i, seg, at)) = near else { return false };
+        let m = all.m;
+        let near = (all.parts.iter().enumerate())
+            .flat_map(|(k, p)| (m * nodes_path(p, all.is_closed(k))).segments().enumerate().map(|(i, s)| (k, i, s, s.nearest(d, 0.01))).collect::<Vec<_>>())
+            .min_by(|a, b| a.3.distance_sq.total_cmp(&b.3.distance_sq));
+        let Some((k, i, seg, at)) = near else { return false };
+        let from = all.start(k);
+        let nodes = &mut all.parts[k];
         if at.distance_sq.sqrt() * t.view.zoom / t.view.ppp > 7.0 || i >= nodes.len() {
             return false;
         }
@@ -341,10 +402,10 @@ impl App {
         }
         nodes.insert(i + 1, new);
         // 足した点は、そのまま引いて動かせる
-        self.begin(pos, d, Kind::Node { grab: Grab::Point(i + 1), base: None });
+        self.begin(pos, d, Kind::Node { grab: Grab::Point(from + i + 1), base: None });
         let t = &mut self.tabs[self.cur];
-        t.set_nodes(id, &nodes, closed);
-        t.node = Some(i + 1);
+        t.set_nodes(&all);
+        t.node = Some(from + i + 1);
         if let Some(Kind::Node { base, .. }) = self.drag.as_mut().map(|g| &mut g.kind) {
             *base = Some(t.doc.clone());
         }
@@ -354,20 +415,19 @@ impl App {
     /// 線の端から描き続ける。
     pub fn go_on(&mut self) {
         let t = &mut self.tabs[self.cur];
-        let Some((id, mut nodes, false, _)) = t.nodes() else { return };
+        let Some(mut n) = t.nodes().filter(|n| !n.closed) else { return };
         if t.picked_node() == Some(0) {
-            nodes.reverse();
-            nodes.iter_mut().for_each(|n| std::mem::swap(&mut n.before, &mut n.after));
-            t.edit("続きを描く", None, |_| {});
-            t.set_nodes(id, &nodes, false);
+            n.parts[0].reverse();
+            n.parts[0].iter_mut().for_each(|n| std::mem::swap(&mut n.before, &mut n.after));
+            t.change_nodes("続きを描く", &n);
         }
-        t.node = Some(nodes.len() - 1);
-        t.drawing = Some(Drawing::On(id));
+        t.node = Some(n.len() - 1);
+        t.drawing = Some(Drawing::On(n.id));
     }
     /// 選んだ点から、描き続けられるか。
     pub fn can_go_on(&self) -> bool {
         let t = &self.tabs[self.cur];
-        t.drawing.is_none() && t.nodes().zip(t.picked_node()).is_some_and(|((_, n, closed, _), i)| !closed && (i == 0 || i + 1 == n.len()))
+        t.drawing.is_none() && t.nodes().zip(t.picked_node()).is_some_and(|(n, i)| !n.closed && (i == 0 || i + 1 == n.len()))
     }
 
     // ---- 表示
@@ -386,8 +446,12 @@ impl App {
             draw_node(q, v.to_screen(n.point()), true, acc);
             return;
         }
-        let Some((_, nodes, closed, m)) = t.nodes() else { return };
-        q.add(Draw::line(flat(&v, &(m * nodes_path(&nodes, closed))), Pen::new(1.5, acc)));
+        let Some(all) = t.nodes() else { return };
+        let m = all.m;
+        for (k, p) in all.parts.iter().enumerate() {
+            q.add(Draw::line(flat(&v, &(m * nodes_path(p, all.is_closed(k)))), Pen::new(1.5, acc)));
+        }
+        let nodes = &all.parts[0];
         let on = |p: Point| v.to_screen(m * p);
         if drawing.is_some()
             && let Some(n) = nodes.last()
@@ -398,12 +462,10 @@ impl App {
                 q.circle_stroke(on(nodes[0].point()), 10.0, Pen::new(2.0, acc));
             }
         }
-        for (i, n) in nodes.iter().enumerate() {
-            if shows_handles(picked, i, nodes.len(), closed) {
-                draw_handles(q, &v, &moved(n, m), acc);
-            }
+        for (_, n, _) in all.all(picked).filter(|a| a.2) {
+            draw_handles(q, &v, &moved(n, m), acc);
         }
-        for (i, n) in nodes.iter().enumerate() {
+        for (i, n, _) in all.all(picked) {
             draw_node(q, on(n.point()), picked == Some(i), acc);
         }
     }

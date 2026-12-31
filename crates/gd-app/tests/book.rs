@@ -55,13 +55,13 @@ fn samples_change_what_is_selected() {
     assert_eq!((tile, a2, b2), (Tile::Checker, a, b));
     s.press("スタイルの見本");
     s.tab().select(vec![2, 3]);
-    s.press("スタイル 氷");
+    s.press("スタイル 二重フチ");
     for id in [2, 3] {
         assert_eq!(s.doc().layer(id).unwrap().effects.strokes.len(), 2);
     }
     // 使った物は「最近」に出て、新しい物が先に来る
     let names: Vec<_> = s.app().library.recent.iter().map(|e| e.name.clone()).collect();
-    assert_eq!(names, ["氷", "市松", "星", "水玉", "夕焼け", "体力"]);
+    assert_eq!(names, ["二重フチ", "市松", "星", "水玉", "夕焼け", "体力"]);
     s.press("見本帳を閉じる");
     assert!(s.app().book.is_none());
 }

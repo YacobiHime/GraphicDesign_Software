@@ -412,7 +412,7 @@ impl App {
                 vertical: false,
                 line_height: 1.0,
                 spacing: 0.0,
-                ruby: vec![],
+                ..Default::default()
             };
             let mut d = Document::new("", (300.0 * k) as u32, (24.0 * k) as u32, None);
             d.screens[0].layers.push(Layer::new(900, Content::Text(text)));
@@ -852,6 +852,9 @@ impl App {
     fn props(&mut self, ui: &mut Ui) {
         let mut run = None;
         self.brush_props(ui);
+        if self.tabs[self.cur].sel.len() > 1 {
+            self.join_props(ui, &mut run);
+        }
         let t = &self.tabs[self.cur];
         if t.sel.len() > 1 {
             section(ui, &format!("{}個を選択中", t.sel.len()), None, |ui| {
@@ -1013,6 +1016,7 @@ impl App {
             if rewrite {
                 *run = Some(Cmd::EditText);
             }
+            self.letter_props(ui, x, run);
             self.ruby_props(ui, l.id, x);
         }
         self.paint_props(ui, l, run);
@@ -1053,6 +1057,11 @@ impl App {
                     self.fill_props(ui, l, f, run);
                 }
                 shape.into_iter().for_each(|s| self.line_props(ui, s, run));
+                if let Content::Text(_) = &l.content
+                    && wide(ui, "文字を図形に変える…").clicked()
+                {
+                    *run = Some(Cmd::ToShape(false));
+                }
                 let t = &mut self.tabs[cur];
                 if let Some(s) = shape
                     && s.kind == ShapeKind::Rect
@@ -1130,6 +1139,7 @@ impl App {
                         }
                     });
                 }
+                self.inside_props(ui, l, run);
                 self.blur_props(ui, l, run);
             });
         }
@@ -1233,7 +1243,16 @@ impl App {
             Layer::new(
                 900,
                 Content::Text(Text {
-                    text: "あ".into(), font, weight: 900, size: 60.0, fill, align: Align::Center, vertical: false, line_height: 1.0, spacing: 0.0, ruby: vec![]
+                    text: "あ".into(),
+                    font,
+                    weight: 900,
+                    size: 60.0,
+                    fill,
+                    align: Align::Center,
+                    vertical: false,
+                    line_height: 1.0,
+                    spacing: 0.0,
+                    ..Default::default()
                 }),
             )
         } else {

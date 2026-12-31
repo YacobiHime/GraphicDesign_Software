@@ -496,3 +496,48 @@ fn pictures_of_cut_outs() {
     s.steps(3);
     s.shot(&d, "6-near");
 }
+
+#[test]
+#[ignore = "人が見るための絵を作る"]
+fn pictures_of_logos() {
+    let Some((mut s, d)) = begin() else { return };
+    let mut doc = Document::new("画面", 1280, 720, None);
+    let mut back = shape(2, 0.0, 0.0, 1280.0, 720.0, 0);
+    *back.fill_mut().unwrap() = Fill::grad(Color::hex(0x1b2057), Color::hex(0x6d4bb0));
+    let mut t = text(3, 200.0, 180.0, 150.0, "月夜の魔法");
+    if let Content::Text(x) = &mut t.content {
+        x.font = "Dela Gothic One".into();
+    }
+    *t.fill_mut().unwrap() = Fill::ramp(&[0xffe9a0, 0xe0a42c, 0xf4cf6a].map(Color::hex));
+    let style = STYLES.iter().find(|s| s.name == "金の浮き彫り").unwrap();
+    t.effects = (style.effects)(1.8);
+    (doc.next_id, doc.screens[0].layers) = (100, vec![back, t]);
+    s.open("a", doc);
+    s.run(Cmd::Fit);
+    s.click(400.0, 260.0);
+    s.shot(&d, "1-plain");
+    s.run(Cmd::Bend);
+    s.shot(&d, "2-bend");
+    s.run(Cmd::Letters);
+    s.press("次の字");
+    s.app().run(Cmd::Bounce, &Default::default());
+    s.press("選んだ文字の色");
+    s.app().apply_color(Color::hex(0xff6f91));
+    s.shot(&d, "3-letters");
+    s.key(Modifiers::NONE, Key::Escape);
+    s.run(Cmd::ToShape(false));
+    s.shot(&d, "4-shape");
+    let p = s.at(330.0, 260.0);
+    s.tab().view.change(p, |v| v.zoom *= 3.0);
+    s.shot(&d, "5-nodes");
+    s.run(Cmd::Fit);
+    s.app().tool = gd_app::state::Tool::Select;
+    s.tab().doc.screens[0].layers.push(shape(50, 300.0, 520.0, 260.0, 120.0, 0xff8fb0));
+    s.tab().doc.screens[0].layers.push(shape(51, 460.0, 560.0, 200.0, 120.0, 0x4fc3a1));
+    s.tab().select(vec![50, 51]);
+    s.shot(&d, "6-join");
+    s.press("重なりを抜く");
+    s.run(Cmd::Bevel);
+    s.run(Cmd::Inner);
+    s.shot(&d, "7-joined");
+}

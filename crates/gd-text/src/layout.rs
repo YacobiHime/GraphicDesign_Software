@@ -3,8 +3,8 @@
 use std::{collections::HashMap, ops::Range};
 
 use gd_core::{
-    Align, Text,
-    kurbo::{Affine, BezPath, Line as Segment, Point, Rect, Vec2},
+    Align, Bender, Color, Mark, Text,
+    kurbo::{Affine, BezPath, Line as Segment, ParamCurveNearest as _, Point, Rect, Vec2},
 };
 use rustybuzz::{
     Direction, Face, UnicodeBuffer,
@@ -23,8 +23,20 @@ const RUBY_PITCH: f64 = 1.55;
 /// ルビが隣の文字の上へはみ出してよい幅
 const HANG: f64 = 0.25;
 
+/// 1文字分（合字や縦中横は、まとめて1つ）の形。
+pub struct Piece {
+    /// 元の文字列での範囲。ルビは、付いている相手の範囲
+    pub range: Range<usize>,
+    pub path: BezPath,
+    /// その文字だけの色
+    pub color: Option<Color>,
+}
+
 pub struct Layout {
     pub outline: BezPath,
+    /// `outline`を文字ごとに分けた物
+    pub pieces: Vec<Piece>,
+    bender: Option<Bender>,
     /// 文字の箱（縁取りは含まない）
     pub bounds: Rect,
     pub lines: Vec<Line>,
@@ -196,6 +208,23 @@ struct Unit {
     room: [f64; 2],
 }
 
+/// 1文字分の、大きさ・位置・向きを変える。`across`は`units`と同じ。返すのは、その文字の箱。
+fn restyle(u: &mut Unit, m: &Mark, vertical: bool, size: f64, across: f64) -> Rect {
+    let base = across + ASCENT * size;
+    let long = u.advance * m.size;
+    // 横書きは字の下の線を、縦書きは列の中心を動かさずに大きさを変える
+    let (fixed, r) = if vertical {
+        let half = size * m.size / 2.0;
+        (Vec2::new(across, 0.0), Rect::new(across - half, 0.0, across + half, long))
+    } else {
+        (Vec2::new(0.0, base), Rect::new(0.0, base - ASCENT * size * m.size, long, base + (1.0 - ASCENT) * size * m.size))
+    };
+    let turn = Affine::translate(Vec2::new(m.dx, m.dy) * size) * Affine::rotate_about(m.rot.to_radians(), r.center());
+    u.path.apply_affine(turn * Affine::translate(fixed) * Affine::scale(m.size) * Affine::translate(-fixed));
+    u.advance = long;
+    turn.transform_rect_bbox(r)
+}
+
 /// 文字をまとまりごとに組む。`across`は、横書きなら仮想ボディの上端、縦書きなら列の中心。
 fn units(faces: &[Option<Face>], runs: &[Run], line: &str, start: usize, size: f64, across: f64) -> Vec<Unit> {
     let mut out = vec![];
@@ -297,7 +326,7 @@ fn fit(line: &str, start: usize, body: &mut [Unit], list: &mut [Above], gap: f64
 pub fn layout(fonts: &Fonts, t: &Text) -> Layout {
     let (primary, substituted) = fonts.primary(&t.font, t.weight);
     let (lh, gap, small) = (t.size * t.line_height, t.spacing * t.size, t.size * RUBY);
-    let mut out = Layout { outline: BezPath::new(), bounds: Rect::ZERO, lines: vec![], vertical: t.vertical, substituted };
+    let mut out = Layout { outline: BezPath::new(), pieces: vec![], bender: None, bounds: Rect::ZERO, lines: vec![], vertical: t.vertical, substituted };
     let mut faces: Vec<Loaded> = primary.into_iter().collect();
     let mut seen = HashMap::new();
 
@@ -329,6 +358,14 @@ pub fn layout(fonts: &Fonts, t: &Text) -> Layout {
         let (body_at, ruby_at) =
             if t.vertical { (pos - lh / 2.0, pos - lh / 2.0 + (t.size + small) / 2.0) } else { (pos + (lh - t.size) / 2.0, pos + (lh - t.size) / 2.0 - small) };
         let mut body = units(&parsed, &runs, line, *start, t.size, body_at);
+        let looks: Vec<(Mark, Option<Rect>)> = body
+            .iter_mut()
+            .map(|u| {
+                let m = t.mark_at(u.range.start);
+                let own = m.size != 1.0 || m.dx != 0.0 || m.dy != 0.0 || m.rot != 0.0;
+                (m, own.then(|| restyle(u, &m, t.vertical, t.size, body_at)))
+            })
+            .collect();
         let mut above: Vec<Above> = (t.ruby.iter().zip(&ruby_runs))
             .filter_map(|(r, runs)| {
                 let from = body.iter().position(|u| u.range.start == r.start)?;
@@ -339,14 +376,19 @@ pub fn layout(fonts: &Fonts, t: &Text) -> Layout {
             .collect();
         fit(line, *start, &mut body, &mut above, gap, t.size);
 
-        let mut path = BezPath::new();
+        let mut pieces: Vec<Piece> = vec![];
+        let mut more: Option<Rect> = None;
         let mut stops = vec![(*start, 0.0)];
         let mut starts = vec![];
         let (mut pen, mut wide) = (0.0f64, [0.0f64; 2]);
-        for u in &mut body {
+        for (u, (mark, own)) in body.iter_mut().zip(looks) {
             starts.push(pen);
-            u.path.apply_affine(along(pen + u.room[0]));
-            path.extend(&u.path);
+            let at = along(pen + u.room[0]);
+            u.path.apply_affine(at);
+            pieces.push(Piece { range: u.range.clone(), path: std::mem::take(&mut u.path), color: mark.color });
+            if let Some(r) = own.map(|r| at.transform_rect_bbox(r)) {
+                more = Some(more.map_or(r, |m| m.union(r)));
+            }
             let all = u.room[0] + u.advance + u.room[1];
             // 合字は、含まれる文字の数で等分する
             for (j, e) in u.marks.iter().enumerate() {
@@ -360,11 +402,12 @@ pub fn layout(fonts: &Fonts, t: &Text) -> Layout {
         // 行末の字間は、そろえの計算に入れない
         let length = if stops.len() > 1 { pen - gap } else { 0.0 };
         for r in &mut above {
+            let range = body[r.over.start].range.start..body[r.over.end - 1].range.end;
             let mut pen = starts[r.over.start] - r.hang;
             wide[0] = wide[0].min(pen);
             for u in &mut r.units {
                 u.path.apply_affine(along(pen + u.room[0]));
-                path.extend(&u.path);
+                pieces.push(Piece { range: range.clone(), path: std::mem::take(&mut u.path), color: None });
                 pen += u.room[0] + u.advance + u.room[1];
             }
             wide[1] = wide[1].max(pen - length);
@@ -378,8 +421,8 @@ pub fn layout(fonts: &Fonts, t: &Text) -> Layout {
             s.1 = length;
         }
         stops.iter_mut().for_each(|s| s.1 += shift);
-        path.apply_affine(along(shift));
-        out.outline.extend(path);
+        pieces.iter_mut().for_each(|p| p.path.apply_affine(along(shift)));
+        out.pieces.extend(pieces);
         let (a, b) = (shift + wide[0], shift + length + wide[1]);
         let r = if t.vertical { Rect::new(pos - lh, a, pos, b) } else { Rect::new(a, pos, b, pos + lh) };
         let r = match (above.is_empty(), t.vertical) {
@@ -387,9 +430,17 @@ pub fn layout(fonts: &Fonts, t: &Text) -> Layout {
             (_, true) => Rect { x1: r.x1.max(ruby_at + small / 2.0), ..r },
             (_, false) => Rect { y0: r.y0.min(ruby_at), ..r },
         };
+        let r = more.map_or(r, |m| r.union(along(shift).transform_rect_bbox(m)));
         out.bounds = if n == 0 { r } else { out.bounds.union(r) };
         out.lines.push(Line { range: *start..start + line.len(), pos, size: lh, stops });
     }
+    out.pieces.retain(|p| !p.path.elements().is_empty());
+    out.bender = t.bend.over(out.bounds, t.vertical);
+    if let Some(b) = out.bender {
+        out.pieces.iter_mut().for_each(|p| p.path = b.path(&p.path, t.size * 0.0015));
+        out.bounds = b.rect(out.bounds);
+    }
+    out.outline = out.pieces.iter().flat_map(|p| p.path.elements().iter().copied()).collect();
     out
 }
 
@@ -398,15 +449,56 @@ impl Layout {
         self.lines.iter().rposition(|l| l.range.start <= byte).unwrap_or(0)
     }
 
-    /// 文字の境目を示す線。横書きは縦線、縦書きは横線。
+    /// 文字の境目を示す線。横書きは縦線、縦書きは横線。曲げた文字では、一緒に傾く。
     pub fn caret(&self, byte: usize) -> Segment {
         let l = &self.lines[self.line_of(byte)];
-        let p = l.at(byte);
-        if self.vertical { Segment::new((l.pos, p), (l.pos - l.size, p)) } else { Segment::new((p, l.pos), (p, l.pos + l.size)) }
+        self.edge(l, l.at(byte))
+    }
+    /// 行`l`の、位置`p`を横切る線。
+    fn edge(&self, l: &Line, p: f64) -> Segment {
+        let s = if self.vertical { Segment::new((l.pos, p), (l.pos - l.size, p)) } else { Segment::new((p, l.pos), (p, l.pos + l.size)) };
+        self.bender.map_or(s, |b| Segment::new(b.at(s.p0), b.at(s.p1)))
+    }
+
+    /// 色を変えた文字と、残りの形。色を変えた文字がなければNone。
+    pub fn tints(&self) -> Option<(BezPath, Vec<(Color, BezPath)>)> {
+        self.pieces.iter().any(|p| p.color.is_some()).then(|| {
+            let (mut rest, mut own) = (BezPath::new(), Vec::<(Color, BezPath)>::new());
+            for p in &self.pieces {
+                let to = match p.color {
+                    None => &mut rest,
+                    Some(c) => {
+                        let i = own.iter().position(|o| o.0 == c).unwrap_or_else(|| {
+                            own.push((c, BezPath::new()));
+                            own.len() - 1
+                        });
+                        &mut own[i].1
+                    }
+                };
+                to.extend(p.path.elements().iter().copied());
+            }
+            (rest, own)
+        })
     }
 
     /// 押した場所に一番近い、文字の境目。
     pub fn hit(&self, p: Point) -> usize {
+        if self.bender.is_some() {
+            // 文字の中を押した時は、その文字の、近い方の端
+            for l in &self.lines {
+                for w in l.stops.windows(2) {
+                    let (a, b) = (self.edge(l, w[0].1), self.edge(l, w[1].1));
+                    let q = [a.p0, b.p0, b.p1, a.p1];
+                    let side = |i: usize| (q[(i + 1) % 4] - q[i]).cross(p - q[i]);
+                    if (0..4).all(|i| side(i) >= 0.0) || (0..4).all(|i| side(i) <= 0.0) {
+                        return if a.nearest(p, 0.01).distance_sq <= b.nearest(p, 0.01).distance_sq { w[0].0 } else { w[1].0 };
+                    }
+                }
+            }
+            // 外を押した時は、文字の境目の線に近い所
+            let all = self.lines.iter().flat_map(|l| l.stops.iter().map(move |s| (s.0, self.edge(l, s.1))));
+            return all.map(|(i, e)| (i, e.nearest(p, 0.01).distance_sq)).min_by(|a, b| a.1.total_cmp(&b.1)).map_or(0, |a| a.0);
+        }
         let (along, across) = if self.vertical { (p.y, -p.x) } else { (p.x, p.y) };
         // 行の間は、ルビのある次の行に入れる
         let n = self.lines.iter().position(|l| across < l.pos.abs() + l.size).unwrap_or(self.lines.len() - 1);
@@ -435,15 +527,16 @@ impl Layout {
         self.lines[self.line_of(byte)].range.clone()
     }
 
-    /// 選んだ範囲を示す四角。
-    pub fn selection(&self, range: Range<usize>) -> Vec<Rect> {
-        self.lines
-            .iter()
-            .filter(|l| l.range.start <= range.end && l.range.end >= range.start)
-            .map(|l| {
-                let (a, b) = (l.at(range.start.max(l.range.start)), l.at(range.end.min(l.range.end)));
-                if self.vertical { Rect::new(l.pos - l.size, a, l.pos, b) } else { Rect::new(a, l.pos, b, l.pos + l.size) }
-            })
-            .collect()
+    /// 選んだ範囲を示す四角。順に、行の始まり側の上・終わり側の上・終わり側の下・始まり側の下。
+    /// 縦書きでは、右を上とみなす。曲げた文字では、細かく分けて曲がりに沿わせる。
+    pub fn selection(&self, range: Range<usize>) -> Vec<[Point; 4]> {
+        let mut out = vec![];
+        for l in self.lines.iter().filter(|l| l.range.start <= range.end && l.range.end >= range.start) {
+            let (a, b) = (l.at(range.start.max(l.range.start)), l.at(range.end.min(l.range.end)));
+            let n = if self.bender.is_some() { ((b - a) / l.size * 6.0).ceil().clamp(1.0, 200.0) as usize } else { 1 };
+            let edges: Vec<Segment> = (0..=n).map(|i| self.edge(l, a + (b - a) * i as f64 / n as f64)).collect();
+            out.extend(edges.windows(2).map(|w| [w[0].p0, w[1].p0, w[1].p1, w[0].p1]));
+        }
+        out
     }
 }

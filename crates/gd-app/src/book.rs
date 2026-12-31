@@ -324,7 +324,7 @@ impl App {
                     vertical: false,
                     line_height: 1.0,
                     spacing: 0.0,
-                    ruby: vec![],
+                    ..Default::default()
                 };
                 let mut l = layer(Content::Text(text), fw / 2.0, fh * 0.19);
                 l.effects = effects.clone();

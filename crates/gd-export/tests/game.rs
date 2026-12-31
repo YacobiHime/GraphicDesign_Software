@@ -30,7 +30,7 @@ fn button(d: &mut Document, at: [f64; 2], size: [f64; 2], name: &str, label: &st
         vertical: false,
         line_height: 1.25,
         spacing: 0.0,
-        ruby: vec![],
+        ..Default::default()
     };
     let mut l = Layer::new(text, Content::Text(t));
     l.xf = Xf::at(at[0] + size[0] / 2.0, at[1] + size[1] / 2.0 - 15.0);
@@ -334,7 +334,7 @@ fn retouched_materials_look_the_same() {
         vertical: false,
         line_height: 1.25,
         spacing: 0.0,
-        ruby: vec![],
+        ..Default::default()
     };
     t.set_ruby(0, "設定".len(), "はじ");
     let mut l = Layer::new(id, Content::Text(t));

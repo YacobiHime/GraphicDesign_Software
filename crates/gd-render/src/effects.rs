@@ -1,7 +1,7 @@
 //! 縁取り・影・光彩に使う、1色分の濃さ（マスク）の計算。
 
 use gd_core::{
-    Corner, Stroke,
+    Bevel, Corner, Stroke,
     kurbo::{self, BezPath, Cap, Join, PathEl, StrokeOpts},
 };
 use rayon::prelude::*;
@@ -46,31 +46,72 @@ pub fn steps(strokes: &[Stroke]) -> Vec<f64> {
         .collect()
 }
 
-/// それぞれの画素から、一番近い絵までの距離。`limit`より遠い所は大きな値になる。
+const FAR: f32 = 1e12;
+
+/// 形の外の画素の中心から、形の縁までの距離。形の中は0。`limit`より遠い所は、大きな値のままになる。
+///
+/// 縁の位置は、画素の濃さから1画素より細かく求める。縦に切った縁の点と、横に切った縁の点の、
+/// 近い方までの距離を取るので、少しだけ傾いた線もなめらかに太らせられる。
 pub fn distance(cov: &[u8], w: usize, h: usize, limit: f64) -> Vec<f32> {
-    const FAR: f32 = 1e12;
-    // 縦方向の距離を先に求め、その後で横方向に合わせる（Felzenszwalbの方法）
+    let mut turned = vec![0u8; w * h];
+    transpose(cov, &mut turned, w, h);
+    let (mut a, b) = rayon::join(|| down(cov, w, h, limit), || down(&turned, h, w, limit));
+    let mut back = vec![0f32; w * h];
+    transpose(&b, &mut back, h, w);
+    a.par_iter_mut().zip(back).for_each(|(a, b)| *a = a.min(b));
+    a
+}
+
+/// 縦の列ごとに縁の場所を求めてから、横へ広げる（Felzenszwalbの方法）。
+fn down(cov: &[u8], w: usize, h: usize, limit: f64) -> Vec<f32> {
+    let reach = limit.max(0.0) as f32 + 1.0;
     let mut col = vec![FAR; w * h];
-    let reach = limit.ceil() as usize + 1;
-    let mut last = vec![usize::MAX; w];
+    let a = |x: usize, y: usize| cov[y * w + x] as f32 / 255.0;
+    // 行`y`の画素は形の中、`y - 1`（`up`なら`y + 1`）は外。その間の縁の、`y`の中心からの隔たり
+    let edge = |x: usize, y: usize, up: bool| {
+        let at = |n: isize| {
+            let y = y as isize + if up { -n } else { n };
+            if y < 0 || y >= h as isize { None } else { Some(a(x, y as usize)) }
+        };
+        let (here, out) = (a(x, y), at(-1).unwrap_or(0.0));
+        let (far, next) = (at(-2).filter(|v| *v < out).unwrap_or(0.0), at(1).unwrap_or(1.0));
+        let d = if next < 0.5 {
+            // 1画素ほどの細い線。どちら側へはみ出しているかで、濃さの足りない側を決める
+            match (out > 0.02, next > 0.02) {
+                (true, _) => 0.5 + out,
+                (_, true) => here - 0.5,
+                _ => here / 2.0,
+            }
+        } else if (next - here).abs() < 0.04 && here < 0.97 {
+            // 縦の縁に沿って半分だけ塗られた列。その濃さを1と見る
+            0.5 + (out + far) / here
+        } else {
+            // 傾いた線では、縁が3画素か4画素にまたがる
+            here + out + far - if next > here { 1.0 - next } else { 0.0 } - 0.5
+        };
+        d.clamp(0.0, 1.0)
+    };
+    // 縁の場所。まだ見つかっていない列は、とても遠い
+    let mut last = vec![-FAR; w];
     for y in 0..h {
         for x in 0..w {
+            let v = &mut col[y * w + x];
             if cov[y * w + x] >= 128 {
-                last[x] = y;
-                col[y * w + x] = 0.0;
-            } else if last[x] != usize::MAX && y - last[x] <= reach {
-                col[y * w + x] = ((y - last[x]) as f32).powi(2);
+                *v = 0.0;
+                last[x] = if y + 1 < h && cov[(y + 1) * w + x] < 128 { y as f32 + edge(x, y, true) } else { y as f32 };
+            } else if y as f32 - last[x] <= reach {
+                *v = (y as f32 - last[x]).max(0.0).powi(2);
             }
         }
     }
-    last.fill(usize::MAX);
+    last.fill(FAR);
     for y in (0..h).rev() {
         for x in 0..w {
+            let v = &mut col[y * w + x];
             if cov[y * w + x] >= 128 {
-                last[x] = y;
-            } else if last[x] != usize::MAX && last[x] - y <= reach {
-                let d = ((last[x] - y) as f32).powi(2);
-                col[y * w + x] = col[y * w + x].min(d);
+                last[x] = if y > 0 && cov[(y - 1) * w + x] < 128 { y as f32 - edge(x, y, false) } else { y as f32 };
+            } else if last[x] - y as f32 <= reach {
+                *v = v.min((last[x] - y as f32).max(0.0).powi(2));
             }
         }
     }
@@ -78,7 +119,7 @@ pub fn distance(cov: &[u8], w: usize, h: usize, limit: f64) -> Vec<f32> {
     out.par_chunks_mut(w).zip(col.par_chunks(w)).for_each_init(
         || (vec![0usize; w], vec![0f32; w + 1]),
         |(v, z), (o, f)| {
-            let meet = |p: usize, q: usize| ((f[q] + (q * q) as f32) - (f[p] + (p * p) as f32)) / (2 * (q - p)) as f32;
+            let meet = |p: usize, q: usize| (f[q] - f[p]) / (2 * (q - p)) as f32 + (q + p) as f32 / 2.0;
             let mut k = 0;
             v[0] = 0;
             z[0] = f32::NEG_INFINITY;
@@ -116,14 +157,15 @@ pub fn distance(cov: &[u8], w: usize, h: usize, limit: f64) -> Vec<f32> {
 
 /// 距離から、`grow`だけ太らせた濃さを作る。
 pub fn grown(cov: &[u8], dist: &[f32], grow: f64) -> Vec<u8> {
-    // 距離は画素の中心どうしで測っているので、絵の縁までの半画素を足す
-    let g = grow as f32 + 1.0;
+    let g = grow as f32 + 0.5;
     cov.par_iter().zip(dist).map(|(&c, &d)| c.max(((g - d).clamp(0.0, 1.0) * 255.0 + 0.5) as u8)).collect()
 }
 
 /// ぼかし。箱型のぼかしを3回重ねて、なめらかな山の形に近づける。
 pub fn blur(cov: &[u8], w: usize, h: usize, sigma: f64) -> Vec<f32> {
-    let mut a: Vec<f32> = cov.par_iter().map(|&c| c as f32 / 255.0).collect();
+    smooth(cov.par_iter().map(|&c| c as f32 / 255.0).collect(), w, h, sigma)
+}
+fn smooth(mut a: Vec<f32>, w: usize, h: usize, sigma: f64) -> Vec<f32> {
     if sigma < 0.05 {
         return a;
     }
@@ -149,6 +191,26 @@ pub fn blur(cov: &[u8], w: usize, h: usize, sigma: f64) -> Vec<f32> {
     a
 }
 
+/// 縁を斜めに削った時の、面ごとの明るさ。1で光に正面から向き、-1で真裏を向く。
+pub fn slope(cov: &[u8], w: usize, h: usize, b: &Bevel) -> Vec<f32> {
+    let size = b.size.max(0.5);
+    let out: Vec<u8> = cov.par_iter().map(|c| 255 - c).collect();
+    // 縁から離れるほど高くなり、`size`で平らになる
+    let high: Vec<f32> = distance(&out, w, h, size + 1.0).into_par_iter().map(|d| d.min(size as f32)).collect();
+    let high = smooth(high, w, h, 0.6 + b.soft.clamp(0.0, 1.0) * size * 0.4);
+    let (lx, ly) = (b.angle.to_radians().sin() as f32, -b.angle.to_radians().cos() as f32);
+    let at = |x: usize, y: usize| high[y * w + x];
+    let mut v = vec![0.0; w * h];
+    v.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+        for (x, o) in row.iter_mut().enumerate() {
+            let gx = at((x + 1).min(w - 1), y) - at(x.saturating_sub(1), y);
+            let gy = at(x, (y + 1).min(h - 1)) - at(x, y.saturating_sub(1));
+            *o = (-(gx * lx + gy * ly) / 2.0).clamp(-1.0, 1.0);
+        }
+    });
+    v
+}
+
 fn box_row(src: &[f32], dst: &mut [f32], r: f64) {
     let n = src.len() as i64;
     let whole = r.floor() as i64;
@@ -162,7 +224,7 @@ fn box_row(src: &[f32], dst: &mut [f32], r: f64) {
         sum += at(i + whole + 1) - at(i - whole);
     }
 }
-fn transpose(src: &[f32], dst: &mut [f32], w: usize, h: usize) {
+fn transpose<T: Copy + Send + Sync>(src: &[T], dst: &mut [T], w: usize, h: usize) {
     dst.par_chunks_mut(h).enumerate().for_each(|(x, col)| {
         for (y, o) in col.iter_mut().enumerate() {
             *o = src[y * w + x];

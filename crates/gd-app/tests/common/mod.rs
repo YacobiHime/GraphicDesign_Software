@@ -180,7 +180,7 @@ pub fn text(id: Id, x: f64, y: f64, size: f64, s: &str) -> Layer {
         vertical: false,
         line_height: 1.25,
         spacing: 0.0,
-        ruby: vec![],
+        ..Default::default()
     };
     let mut l = Layer::new(id, Content::Text(t));
     l.xf = Xf::at(x, y);

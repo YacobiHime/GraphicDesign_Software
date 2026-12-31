@@ -203,7 +203,7 @@ fn old_files_without_parts_still_load() {
 }
 
 fn text(s: &str) -> Text {
-    Text { text: s.into(), font: "".into(), weight: 400, size: 40.0, fill: Fill::None, align: Align::Start, vertical: false, line_height: 1.0, spacing: 0.0, ruby: vec![] }
+    Text { text: s.into(), font: "".into(), weight: 400, size: 40.0, fill: Fill::None, align: Align::Start, vertical: false, line_height: 1.0, spacing: 0.0, ..Default::default() }
 }
 
 #[test]

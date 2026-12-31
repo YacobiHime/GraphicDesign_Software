@@ -208,10 +208,17 @@ fn sample(dir: &Path) -> (Document, PathBuf) {
             vertical: true,
             line_height: 1.2,
             spacing: 0.0,
-            ruby: vec![],
+            ..Default::default()
         }),
     );
     t.effects = (STYLES[2].effects)(0.2);
+    // 1文字ずつの見た目と、曲げ方も
+    if let Content::Text(x) = &mut t.content {
+        x.set_mark(0..3, |m| (m.size, m.rot, m.color) = (1.3, 12.0, Some(Color::hex(0xff8800))));
+        x.bend = Bend { curve: Curve::Arc, amount: 0.4, slant: 0.1, ..Default::default() };
+    }
+    t.effects.inner = Some(Shadow::INNER);
+    t.effects.bevel = Some(Bevel::default());
     doc.screens[0].layers.push(t);
     (doc, art)
 }

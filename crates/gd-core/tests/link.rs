@@ -19,7 +19,7 @@ fn words(d: &mut Document, x: f64, y: f64, s: &str) -> Layer {
         vertical: false,
         line_height: 1.25,
         spacing: 0.0,
-        ruby: vec![],
+        ..Default::default()
     };
     let mut l = Layer::new(d.new_id(), Content::Text(t));
     l.xf = Xf::at(x, y);

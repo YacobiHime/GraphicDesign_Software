@@ -5,7 +5,7 @@
 use std::ops::Range;
 
 use eframe::egui::{Event, ImeEvent, Key, Modifiers};
-use gd_core::{Content, Document, Id, Text};
+use gd_core::{Content, Document, Id, Mark, Text};
 use gd_text::{Fonts, Layout, layout};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -22,6 +22,8 @@ pub struct TextEditing {
     pub preedit: Option<Range<usize>>,
     /// 変換中の文字のうち、今選んでいる文節
     pub clause: Option<Range<usize>>,
+    /// 変換中だった文字の見た目。確定した文字が受け継ぐ
+    pub look: Option<Mark>,
     undo: Vec<(String, usize)>,
     redo: Vec<(String, usize)>,
     /// 最後に動いた時刻。動かした直後はカーソルを点滅させない
@@ -39,7 +41,7 @@ pub enum Next {
 
 impl TextEditing {
     pub fn new(id: Id, before: Document, fresh: bool, len: usize) -> Self {
-        TextEditing { id, before, fresh, caret: len, anchor: 0, preedit: None, clause: None, undo: vec![], redo: vec![], touched: 0.0 }
+        TextEditing { id, before, fresh, caret: len, anchor: 0, preedit: None, clause: None, look: None, undo: vec![], redo: vec![], touched: 0.0 }
     }
     pub fn range(&self) -> Range<usize> {
         self.caret.min(self.anchor)..self.caret.max(self.anchor)

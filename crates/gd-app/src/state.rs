@@ -79,6 +79,13 @@ pub enum Target {
     Stroke(usize),
     Shadow,
     Glow,
+    /// 内側の影
+    Inner,
+    /// 立体的な縁の、明るい所と暗い所
+    Light,
+    Shade,
+    /// 文字の一部だけの色。本文での範囲
+    Mark(usize, usize),
 }
 
 impl Target {
@@ -96,6 +103,13 @@ impl Target {
             Target::Stroke(i) => l.effects.strokes.get(i).map(|s| s.color),
             Target::Shadow => l.effects.shadow.map(|s| s.color),
             Target::Glow => l.effects.glow.map(|g| g.color),
+            Target::Inner => l.effects.inner.map(|s| s.color),
+            Target::Light => l.effects.bevel.map(|b| b.light),
+            Target::Shade => l.effects.bevel.map(|b| b.shade),
+            Target::Mark(from, _) => match &l.content {
+                Content::Text(t) => t.mark_at(from).color.or(t.fill.first()),
+                _ => None,
+            },
         }
     }
     pub fn set(self, l: &mut Layer, c: Color) {
@@ -120,6 +134,14 @@ impl Target {
             Target::Stroke(i) => l.effects.strokes.get_mut(i).into_iter().for_each(|s| s.color = c),
             Target::Shadow => l.effects.shadow.iter_mut().for_each(|s| s.color = c),
             Target::Glow => l.effects.glow.iter_mut().for_each(|g| g.color = c),
+            Target::Inner => l.effects.inner.iter_mut().for_each(|s| s.color = c),
+            Target::Light => l.effects.bevel.iter_mut().for_each(|b| b.light = c),
+            Target::Shade => l.effects.bevel.iter_mut().for_each(|b| b.shade = c),
+            Target::Mark(from, to) => {
+                if let Content::Text(t) = &mut l.content {
+                    t.set_mark(from..to, |m| m.color = Some(c));
+                }
+            }
         }
     }
     pub fn label(self, l: &Layer) -> String {
@@ -132,6 +154,10 @@ impl Target {
             Target::Stroke(i) => format!("縁取り {}", i + 1),
             Target::Shadow => "影".into(),
             Target::Glow => "光彩".into(),
+            Target::Inner => "内側の影".into(),
+            Target::Light => "縁の明るい所".into(),
+            Target::Shade => "縁の暗い所".into(),
+            Target::Mark(..) => "選んだ文字".into(),
         }
     }
 }

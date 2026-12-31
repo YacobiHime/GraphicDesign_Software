@@ -1,5 +1,5 @@
 use gd_core::{
-    Align, Color, Fill, Text,
+    Align, Bend, Color, Curve, Fill, Mark, Text,
     kurbo::{Point, Shape},
 };
 use gd_text::{Fonts, layout};
@@ -18,7 +18,7 @@ fn text(s: &str) -> Text {
         vertical: false,
         line_height: 1.2,
         spacing: 0.0,
-        ruby: vec![],
+        ..Default::default()
     }
 }
 
@@ -164,4 +164,61 @@ fn vertical_ruby_goes_to_the_right() {
     // 行をまたぐルビや、範囲の壊れたルビは無視する
     t.ruby = vec![gd_core::Ruby { start: 3, end: 13, text: "あ".into() }, gd_core::Ruby { start: 1, end: 2, text: "あ".into() }];
     layout(&f, &t);
+}
+
+#[test]
+fn one_letter_is_changed_in_place() {
+    let f = fonts();
+    let plain = layout(&f, &text("月夜の"));
+    let with = |g: &dyn Fn(&mut Mark)| {
+        let mut t = text("月夜の");
+        t.set_mark(3..6, g);
+        layout(&f, &t)
+    };
+    let ink = |l: &gd_text::Layout, i: usize| l.pieces[i].path.bounding_box();
+    // 動かしても、ほかの字の場所は変わらない
+    let up = with(&|m| m.dy = -0.2);
+    assert!((ink(&up, 1).y0 - ink(&plain, 1).y0 + 20.0).abs() < 1e-6);
+    assert_eq!((ink(&up, 0), ink(&up, 2)), (ink(&plain, 0), ink(&plain, 2)));
+    // 大きくすると、字の下の線をそろえたまま、次の字が離れる
+    let big = with(&|m| m.size = 1.5);
+    assert!((ink(&big, 1).width() / ink(&plain, 1).width() - 1.5).abs() < 0.01);
+    assert!((ink(&big, 2).x0 - ink(&plain, 2).x0 - 50.0).abs() < 1.0, "{:?} {:?}", ink(&big, 2), ink(&plain, 2));
+    assert!((big.lines[0].stops[2].1 - big.lines[0].stops[1].1 - 150.0).abs() < 1e-6, "カーソルの場所も合う");
+    // 向きを変えても、字の中心はほぼ動かない
+    let turned = with(&|m| m.rot = 90.0);
+    let d = ink(&turned, 1).center() - ink(&plain, 1).center();
+    assert!(d.hypot() < 12.0, "{d:?}");
+    // 色は、形とは別に取り出せる
+    assert!(plain.tints().is_none());
+    let red = with(&|m| m.color = Some(Color::hex(0xff0000)));
+    let (rest, own) = red.tints().unwrap();
+    assert_eq!((own.len(), own[0].1.bounding_box()), (1, ink(&plain, 1)));
+    assert_eq!(rest.elements().len() + own[0].1.elements().len(), plain.outline.elements().len());
+}
+
+#[test]
+fn bent_text_keeps_its_carets() {
+    let f = fonts();
+    for vertical in [false, true] {
+        let t = Text { vertical, ..text("月夜の魔法\n使い") };
+        let flat = layout(&f, &t);
+        for curve in [Curve::Arc, Curve::Arch, Curve::Top, Curve::Bottom, Curve::Bulge, Curve::Wave, Curve::Rise] {
+            for amount in [-1.0, -0.4, 0.4, 1.0] {
+                let bend = Bend { curve, amount, slant: 0.3, side: 0.4, depth: -0.4 };
+                let l = layout(&f, &Text { bend, ..t.clone() });
+                let ink = l.outline.bounding_box();
+                assert!(ink.is_finite() && l.bounds.inflate(3.0, 3.0).union(ink) == l.bounds.inflate(3.0, 3.0), "{curve:?} {amount}: {ink:?} {:?}", l.bounds);
+                assert_eq!(l.lines.len(), flat.lines.len());
+                // 描いてある字を押すと、その字の前か後ろにカーソルが来る
+                for p in &l.pieces {
+                    let at = l.hit(p.path.bounding_box().center());
+                    assert!(at == p.range.start || at == p.range.end, "{vertical} {curve:?} {amount}: {:?} → {at}", p.range);
+                }
+            }
+        }
+    }
+    // 曲げる強さが0なら、何も変わらない
+    let t = Text { bend: Bend { curve: Curve::Arc, ..Default::default() }, ..text("月夜") };
+    assert_eq!(layout(&f, &t).outline, layout(&f, &text("月夜")).outline);
 }

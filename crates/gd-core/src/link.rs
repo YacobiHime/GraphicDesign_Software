@@ -240,6 +240,7 @@ impl Copying<'_> {
             (Content::Text(p), Content::Text(q)) if !self.words => {
                 p.text.clone_from(&q.text);
                 p.ruby.clone_from(&q.ruby);
+                p.marks.clone_from(&q.marks);
             }
             (Content::Image { nine: p, .. }, Content::Image { nine: q, .. }) => *p = *q,
             (Content::Folder(p), Content::Folder(q)) => {
@@ -318,6 +319,7 @@ impl Copying<'_> {
         {
             q.text.clone_from(&p.text);
             q.ruby.clone_from(&p.ruby);
+            q.marks.clone_from(&p.marks);
         }
 
         if !geo || a1.is_folder() {
@@ -566,6 +568,7 @@ impl Document {
             if let Some(Content::Text(t)) = self.layer_mut(i).filter(|l| l.id != id).map(|l| &mut l.content) {
                 t.text.clone_from(&text.text);
                 t.ruby.clone_from(&text.ruby);
+                t.marks.clone_from(&text.marks);
             }
         }
     }

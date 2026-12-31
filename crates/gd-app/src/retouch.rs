@@ -6,7 +6,7 @@ use gd_core::*;
 use crate::{
     App,
     commands::Cmd,
-    state::{BRUSH_MAX, Tool},
+    state::{BRUSH_MAX, Target, Tool},
     theme::{font, pal},
     widgets::*,
 };
@@ -91,8 +91,13 @@ impl App {
                         }
                     }
                 } else {
+                    if self.enabled(Cmd::ToShape(false)) && button(ui, "点で直せる形にする").clicked() {
+                        *run = Some(Cmd::ToShape(false));
+                    }
                     ui.label(
-                        RichText::new(if shape.is_some() {
+                        RichText::new(if self.enabled(Cmd::ToShape(false)) {
+                            "変えると、点が出て形を直せます"
+                        } else if shape.is_some() {
                             "点を押すと直せます。線の途中を押すと点を足します"
                         } else {
                             "クリックで角、ドラッグで曲線になります"
@@ -170,8 +175,8 @@ impl App {
             if seg(ui, &[("中を塗る", ""), ("線だけ", "")], s.line.is_some() as usize, None).is_some() {
                 *run = Some(Cmd::Line);
             }
-            if s.kind == ShapeKind::Path && self.tool != Tool::Pen && quiet(ui, "点を直す").clicked() {
-                *run = Some(Cmd::Tool(Tool::Pen));
+            if self.tool != Tool::Pen && quiet(ui, "点を直す").clicked() {
+                *run = Some(if s.kind == ShapeKind::Path { Cmd::Tool(Tool::Pen) } else { Cmd::ToShape(false) });
             }
         });
         if let Some(w) = s.line
@@ -392,6 +397,65 @@ impl App {
             self.tabs[self.cur].edit_sel("トーンカーブ", Some("curve"), |l| {
                 let c = &mut l.effects.curves;
                 *[&mut c.all, &mut c.red, &mut c.green, &mut c.blue][n] = pts.clone();
+            });
+        }
+    }
+
+    /// 塗りの上に重なる、内側の影と立体的な縁。
+    pub fn inside_props(&mut self, ui: &mut Ui, l: &Layer, run: &mut Option<Cmd>) {
+        let pro = self.set.pro;
+        let t = &mut self.tabs[self.cur];
+        if check(ui, "内側の影", l.effects.inner.is_some()) {
+            *run = Some(Cmd::Inner);
+        }
+        let on = t.target == Target::Inner;
+        if let Some(s) = l.effects.inner {
+            let mut set = |key: &str, f: &dyn Fn(&mut Shadow)| t.edit_sel("内側の影", Some(key), |l| l.effects.inner.iter_mut().for_each(f));
+            let mut pick = false;
+            ui.horizontal(|ui| {
+                pick = chip(ui, &Fill::Solid(s.color), on, "内側の影").clicked();
+                if let Some(v) = Bar::new("内側の影の濃さ", 0.0..=100.0, "%").show(ui, s.opacity * 100.0) {
+                    set("inner opacity", &|s| s.opacity = (v / 100.0).clamp(0.0, 1.0));
+                }
+            });
+            let r = (s.dx.abs().max(s.dy.abs()) * 1.5).max(30.0).round();
+            if pro && let Some(v) = Bar::new("内側の影の横", -r..=r, "px").show(ui, s.dx) {
+                set("inner x", &|s| s.dx = v);
+            }
+            if let Some(v) = Bar::new("内側の影の縦", -r..=r, "px").show(ui, s.dy) {
+                set("inner y", &|s| s.dy = v);
+            }
+            if let Some(v) = Bar::new("内側の影のぼかし", 0.0..=(s.blur * 2.0).max(40.0).round(), "px").show(ui, s.blur) {
+                set("inner blur", &|s| s.blur = v.max(0.0));
+            }
+            if pick {
+                t.target = Target::Inner;
+            }
+        }
+        if check(ui, "立体的な縁", l.effects.bevel.is_some()) {
+            *run = Some(Cmd::Bevel);
+        }
+        if let Some(b) = l.effects.bevel {
+            let mut set = |key: &str, f: &dyn Fn(&mut Bevel)| t.edit_sel("立体的な縁", Some(key), |l| l.effects.bevel.iter_mut().for_each(f));
+            if let Some(v) = Bar::new("縁の幅", 1.0..=(b.size * 2.0).max(40.0).round(), "px").show(ui, b.size) {
+                set("bevel size", &|b| b.size = v.clamp(0.5, 500.0));
+            }
+            if let Some(v) = Bar::new("明暗の強さ", 0.0..=100.0, "%").show(ui, b.power * 100.0) {
+                set("bevel power", &|b| b.power = (v / 100.0).clamp(0.0, 1.0));
+            }
+            if let Some(v) = Bar::new("なめらかさ", 0.0..=100.0, "%").show(ui, b.soft * 100.0) {
+                set("bevel soft", &|b| b.soft = (v / 100.0).clamp(0.0, 1.0));
+            }
+            if let Some(v) = Bar::new("光の向き", -180.0..=180.0, "°").show(ui, b.angle) {
+                set("bevel angle", &|b| b.angle = v);
+            }
+            ui.horizontal(|ui| {
+                for (target, c, name) in [(Target::Light, b.light, "縁の明るい所"), (Target::Shade, b.shade, "縁の暗い所")] {
+                    if chip(ui, &Fill::Solid(c), t.target == target, name).clicked() {
+                        t.target = target;
+                    }
+                }
+                ui.label(RichText::new("明るい所と暗い所の色").small().color(pal(ui).sub));
             });
         }
     }

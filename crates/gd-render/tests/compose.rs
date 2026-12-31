@@ -164,7 +164,7 @@ fn sample_text() -> Text {
         vertical: false,
         line_height: 1.2,
         spacing: 0.0,
-        ruby: vec![],
+        ..Default::default()
     }
 }
 
@@ -367,4 +367,93 @@ fn tiles_never_wait_for_each_other() {
         done.send(()).unwrap();
     });
     wait.recv_timeout(std::time::Duration::from_secs(30)).expect("描画が固まった");
+}
+
+#[test]
+fn strokes_of_pictures_follow_slanted_edges() {
+    // 少し傾いた板。輪郭から作る縁取りと、画素から作る縁取りが、ほぼ同じになる
+    let plate = Shape { w: 200.0, h: 60.0, fill: Fill::Solid(Color::WHITE), ..Default::default() };
+    let stroke = vec![Stroke { color: Color::BLACK, width: 7.0, corner: Corner::Round }];
+    for rot in [0.0, 2.0, 11.0, 45.0, 88.5] {
+        let xf = Xf { rot, ..Xf::at(60.3, 50.6) };
+        let mut a = Bench::new(260, 300, None);
+        let l = a.push(Content::Shape(plate.clone()));
+        (l.xf, l.effects.strokes) = (xf, stroke.clone());
+        let mut b = Bench::new(260, 300, None);
+        let mut inner = Layer::new(b.doc.new_id(), Content::Shape(plate.clone()));
+        inner.xf = xf;
+        b.push(Content::Folder(Folder::new(vec![inner]))).effects.strokes = stroke.clone();
+        let (p, q) = (a.scene().flatten(), b.scene().flatten());
+        // 角の数画素だけは、少し丸くなる
+        let m = xf.affine();
+        let corners = [(0.0, 0.0), (200.0, 0.0), (200.0, 60.0), (0.0, 60.0)].map(|c| m * gd_core::kurbo::Point::from(c));
+        for (i, (p, q)) in p.chunks_exact(4).zip(q.chunks_exact(4)).enumerate() {
+            let at = gd_core::kurbo::Point::new((i % 260) as f64 + 0.5, (i / 260) as f64 + 0.5);
+            let near = corners.iter().any(|c| c.distance(at) < 11.0);
+            let d = p[3].abs_diff(q[3]);
+            assert!(d < if near { 150 } else { 40 }, "{rot}度 {at:?}: {d}");
+        }
+    }
+    // 細い線画のまわりにも、むらなく付く
+    for (width, rot) in [(1.0, 0.0), (1.5, 0.0), (1.5, 7.0), (2.5, 30.0), (1.2, 45.0)] {
+        let xf = Xf { rot, ..Xf::at(60.3, 80.45) };
+        let line = Shape { w: 150.0, h: width, fill: Fill::Solid(Color::WHITE), ..Default::default() };
+        let mut a = Bench::new(260, 220, None);
+        let l = a.push(Content::Shape(line.clone()));
+        (l.xf, l.effects.strokes) = (xf, stroke.clone());
+        let mut b = Bench::new(260, 220, None);
+        let mut inner = Layer::new(b.doc.new_id(), Content::Shape(line));
+        inner.xf = xf;
+        b.push(Content::Folder(Folder::new(vec![inner]))).effects.strokes = stroke.clone();
+        let (p, q) = (a.scene().flatten(), b.scene().flatten());
+        let off: Vec<u8> = p.chunks_exact(4).zip(q.chunks_exact(4)).map(|(p, q)| p[3].abs_diff(q[3])).filter(|d| *d > 0).collect();
+        let mean = off.iter().map(|&d| d as f64).sum::<f64>() / off.len().max(1) as f64;
+        assert!(mean < 45.0, "太さ{width} {rot}度: 縁の違いの平均 {mean:.1}");
+    }
+}
+
+#[test]
+fn inner_shadow_stays_inside() {
+    let mut t = Bench::new(80, 80, None);
+    let l = t.push(Content::Shape(Shape { w: 40.0, h: 40.0, fill: Fill::Solid(Color::WHITE), ..Default::default() }));
+    l.xf = Xf::at(20.0, 20.0);
+    l.effects.inner = Some(Shadow { color: Color::BLACK, opacity: 0.5, dx: 0.0, dy: 10.0, blur: 0.0 });
+    near(t.at(40, 25), [127, 127, 127, 255]);
+    assert_eq!((t.at(40, 35), t.at(40, 18)[3], t.at(40, 61)[3]), ([255; 4], 0, 0));
+    // 塗りがなくても、影だけが見える
+    *t.doc.screens[0].layers[0].fill_mut().unwrap() = Fill::None;
+    near(t.at(40, 25), [0, 0, 0, 128]);
+    assert_eq!(t.at(40, 35)[3], 0);
+}
+
+#[test]
+fn raised_edges_face_the_light() {
+    for (angle, bright, dark) in [(0.0, (40, 23), (40, 56)), (90.0, (56, 40), (23, 40)), (180.0, (40, 56), (40, 23)), (-90.0, (23, 40), (56, 40))] {
+        for picture in [false, true] {
+            let mut t = Bench::new(80, 80, None);
+            let l = if picture {
+                t.image(40, 40, |_, _| [128, 128, 128, 255])
+            } else {
+                t.push(Content::Shape(Shape { w: 40.0, h: 40.0, fill: Fill::Solid(Color::hex(0x808080)), ..Default::default() }))
+            };
+            l.xf = Xf::at(20.0, 20.0);
+            l.effects.bevel = Some(Bevel { angle, size: 6.0, ..Default::default() });
+            let (b, d) = (t.at(bright.0, bright.1), t.at(dark.0, dark.1));
+            assert!(b[0] > 160 && d[0] < 90, "{angle} {picture}: {b:?} {d:?}");
+            assert_eq!((t.at(40, 40), t.at(18, 40)[3]), ([128, 128, 128, 255], 0));
+        }
+    }
+}
+
+#[test]
+fn colored_letters_share_the_edges() {
+    let mut t = Bench::new(400, 220, None);
+    let mut x = sample_text();
+    x.set_mark(3..6, |m| m.color = Some(Color::hex(0xff0000)));
+    let l = t.push(Content::Text(x));
+    (l.xf, l.effects) = (Xf::at(30.0, 20.0), (STYLES[2].effects)(1.0));
+    let px = t.scene().flatten();
+    let reds: Vec<usize> = px.chunks_exact(4).enumerate().filter(|(_, p)| **p == [255, 0, 0, 255]).map(|(i, _)| i % 400).collect();
+    let (min, max) = (reds.iter().min().unwrap(), reds.iter().max().unwrap());
+    assert!(reds.len() > 200 && *min >= 108 && *max <= 192, "2文字目だけが赤い: {} {min} {max}", reds.len());
 }

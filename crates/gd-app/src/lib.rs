@@ -10,6 +10,7 @@ mod fills;
 mod icons;
 pub mod jobs;
 pub mod keys;
+mod letters;
 pub mod library;
 mod materials;
 pub mod packs;
@@ -17,6 +18,7 @@ mod panels;
 mod parts;
 mod retouch;
 mod sample;
+mod shapes;
 pub mod single;
 mod slots;
 pub mod start;
@@ -154,6 +156,9 @@ pub struct App {
     pub back: bool,
     /// 「ルビ」の欄を開いているか
     ruby_open: bool,
+    bend_open: bool,
+    /// 次に描く時に、見える所まで送る欄
+    reveal: Option<&'static str>,
     /// トーンカーブで変える色（0:全体 1:赤 2:緑 3:青）
     curve: usize,
     /// キャンバスの上の、ペン先の位置
@@ -247,6 +252,8 @@ impl App {
             hover: None,
             back: false,
             ruby_open: false,
+            bend_open: false,
+            reveal: None,
             curve: 0,
             cursor_at: None,
             force: None,

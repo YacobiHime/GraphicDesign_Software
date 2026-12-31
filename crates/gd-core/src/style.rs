@@ -1,5 +1,6 @@
 //! 色・塗り・効果。
 
+use kurbo::Rect;
 use serde::{Deserialize, Serialize};
 
 use crate::{Id, Tile};
@@ -157,6 +158,26 @@ impl Fill {
             *size *= k;
         }
     }
+    /// 箱`from`に塗っていた色が、`from`の一部の`to`でも同じ場所に来るようにする。円形のグラデーションと柄は、そのまま。
+    pub fn moved(&self, from: Rect, to: Rect) -> Self {
+        let Fill::Gradient { angle, round: false, .. } = *self else { return *self };
+        let (s, c) = angle.to_radians().sin_cos();
+        let long = |r: Rect| (r.width() * s.abs() + r.height() * c.abs()).max(1e-6);
+        let d = to.center() - from.center();
+        // `to`の中の場所tは、`from`の中では k * t + b
+        let k = long(to) / long(from);
+        let b = (d.y * c - d.x * s) / long(from) + 0.5 - k / 2.0;
+        let stops = self.stops();
+        let color = |t: f64| {
+            let t = (k * t + b).clamp(0.0, 1.0) as f32;
+            let i = stops.partition_point(|s| s.0 <= t).clamp(1, stops.len() - 1);
+            let ((t0, p), (t1, q)) = (stops[i - 1], stops[i]);
+            let r = ((t - t0) / (t1 - t0).max(1e-6)).clamp(0.0, 1.0);
+            Color(std::array::from_fn(|i| (p.0[i] as f32 + (q.0[i] as f32 - p.0[i] as f32) * r).round() as u8))
+        };
+        let inner: Vec<(f32, Color)> = stops.iter().map(|&(t, c)| (((t as f64 - b) / k) as f32, c)).filter(|s| s.0 > 1e-3 && s.0 < 0.999).collect();
+        Fill::Gradient { a: color(0.0), b: color(1.0), angle, mid: Stops::new(&inner), round: false }.or_solid()
+    }
     /// 柄に使っている絵
     pub fn asset(&self) -> Option<Id> {
         if let Fill::Pattern { tile: Tile::Image(id), .. } = self { Some(*id) } else { None }
@@ -215,6 +236,33 @@ pub struct Glow {
 impl Default for Glow {
     fn default() -> Self {
         Glow { color: Color::hex(0xffe27a), blur: 14.0 }
+    }
+}
+
+impl Shadow {
+    /// 内側に付ける影の、始めの形
+    pub const INNER: Shadow = Shadow { color: Color::BLACK, opacity: 0.45, dx: 0.0, dy: 4.0, blur: 6.0 };
+}
+
+/// 縁を斜めに削って、盛り上がって見せる。
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Bevel {
+    /// 斜めにする縁の幅
+    pub size: f64,
+    /// 光の来る向き（度）。0で真上、90で右から
+    pub angle: f64,
+    /// 0でくっきりした面、1でなめらかな丸み
+    pub soft: f64,
+    /// 明暗の強さ
+    pub power: f64,
+    pub light: Color,
+    pub shade: Color,
+}
+
+impl Default for Bevel {
+    fn default() -> Self {
+        Bevel { size: 8.0, angle: -30.0, soft: 0.3, power: 0.7, light: Color::WHITE, shade: Color::BLACK }
     }
 }
 
@@ -311,6 +359,11 @@ pub struct Effects {
     pub strokes: Vec<Stroke>,
     pub shadow: Option<Shadow>,
     pub glow: Option<Glow>,
+    /// 内側の影。塗りの上に重なる
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inner: Option<Shadow>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bevel: Option<Bevel>,
     pub adjust: Adjust,
     #[serde(skip_serializing_if = "Curves::is_default")]
     pub curves: Curves,
@@ -321,7 +374,11 @@ pub struct Effects {
 impl Effects {
     /// 外側の形を使う効果があるか。あれば、画素を作り直さないと描けない。
     pub fn has_edge(&self) -> bool {
-        self.stroke_width() > 0.0 || self.shadow.is_some() || self.glow.is_some()
+        self.stroke_width() > 0.0 || self.shadow.is_some() || self.glow.is_some() || self.has_inside()
+    }
+    /// 塗りの上に重なる効果があるか。
+    pub fn has_inside(&self) -> bool {
+        self.inner.is_some() || self.bevel.is_some()
     }
     /// 縁取りの幅の合計
     pub fn stroke_width(&self) -> f64 {
@@ -350,6 +407,10 @@ fn strokes(k: f64, list: &[(u32, f64)]) -> Vec<Stroke> {
 }
 fn shadow(k: f64, color: u32, opacity: f64, dy: f64, blur: f64) -> Option<Shadow> {
     Some(Shadow { color: Color::hex(color), opacity, dx: 0.0, dy: dy * k, blur: blur * k })
+}
+
+fn bevel(k: f64, size: f64, soft: f64, power: f64, light: u32, shade: u32) -> Option<Bevel> {
+    Some(Bevel { size: size * k, angle: -30.0, soft, power, light: Color::hex(light), shade: Color::hex(shade) })
 }
 
 /// 引数は大きさの倍率（文字80pxを1とする）。小さい文字に太い縁が付くのを防ぐ。
@@ -446,5 +507,66 @@ pub const STYLES: &[Style] = &[
         group: "自然",
         fill: grad3([0xf3d9ff, 0xa766e8, 0x4a1f8c]),
         effects: |k| Effects { strokes: strokes(k, &[(0x1a0833, 5.0)]), glow: Some(Glow { color: Color::hex(0x8f3dff), blur: 18.0 * k }), ..Default::default() },
+    },
+    Style {
+        name: "金の浮き彫り",
+        group: "金属",
+        fill: grad3([0xffe9a0, 0xe0a42c, 0xf4cf6a]),
+        effects: |k| Effects {
+            strokes: strokes(k, &[(0x5a3208, 4.0)]),
+            shadow: shadow(k, 0x000000, 0.5, 4.0, 5.0),
+            bevel: bevel(k, 7.0, 0.35, 0.8, 0xfffbe6, 0x6b3a00),
+            ..Default::default()
+        },
+    },
+    Style {
+        name: "銀の浮き彫り",
+        group: "金属",
+        fill: grad3([0xe8edf3, 0x9aa8b8, 0xd4dce5]),
+        effects: |k| Effects {
+            strokes: strokes(k, &[(0x2c3542, 4.0)]),
+            shadow: shadow(k, 0x000000, 0.5, 4.0, 5.0),
+            bevel: bevel(k, 7.0, 0.35, 0.85, 0xffffff, 0x243040),
+            ..Default::default()
+        },
+    },
+    Style {
+        name: "ぷっくり",
+        group: "立体",
+        fill: Some(Fill::Solid(Color::hex(0xff7fa8))),
+        effects: |k| Effects {
+            strokes: strokes(k, &[(0xffffff, 5.0)]),
+            shadow: shadow(k, 0x8a2a50, 0.4, 4.0, 6.0),
+            bevel: bevel(k, 16.0, 1.0, 0.65, 0xffffff, 0xb0184f),
+            ..Default::default()
+        },
+    },
+    Style {
+        name: "押せるボタン",
+        group: "立体",
+        fill: grad(0x6fb4ff, 0x2f6fd8),
+        effects: |k| Effects {
+            strokes: strokes(k, &[(0x17397a, 3.0)]),
+            shadow: shadow(k, 0x000000, 0.4, 5.0, 6.0),
+            bevel: bevel(k, 6.0, 0.2, 0.55, 0xffffff, 0x0b2456),
+            ..Default::default()
+        },
+    },
+    Style {
+        name: "宝石",
+        group: "立体",
+        fill: grad3([0x8ff0ff, 0x1f9bd6, 0x57d3f2]),
+        effects: |k| Effects {
+            strokes: strokes(k, &[(0x0b3b66, 3.0)]),
+            inner: Some(Shadow { color: Color::hex(0x06305c), opacity: 0.6, dx: 0.0, dy: 0.0, blur: 14.0 * k }),
+            bevel: bevel(k, 11.0, 0.0, 0.7, 0xffffff, 0x04355f),
+            ..Default::default()
+        },
+    },
+    Style {
+        name: "くぼみ",
+        group: "立体",
+        fill: Some(Fill::Solid(Color::hex(0x3b4256))),
+        effects: |k| Effects { inner: Some(Shadow { color: Color::BLACK, opacity: 0.75, dx: 0.0, dy: 5.0 * k, blur: 10.0 * k }), ..Default::default() },
     },
 ];

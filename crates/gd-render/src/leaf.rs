@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use gd_core::{
-    Adjust, Asset, Cells, Content, Curves, Effects, Fill, Slice, Xf, curve_steps,
+    Adjust, Asset, Cells, Color, Content, Curves, Effects, Fill, Slice, Xf, curve_steps,
     kurbo::{Affine, BezPath, Point, Rect, Shape as _},
 };
 use gd_text::Layout;
@@ -11,7 +11,7 @@ use rayon::prelude::*;
 
 use crate::{
     effects,
-    paint::Painter,
+    paint::{Painter, unit},
     raster::{Pyramid, Raster},
     soften::soften,
     warp::{meet, reach, warp},
@@ -89,10 +89,10 @@ fn body(j: &Job) -> Option<Drawn> {
     let (fx, edge) = (j.fx, j.fx.has_edge());
     let tone = Tone::of(&fx.adjust, &fx.curves).filter(|_| edge);
     // 輪郭の分かる物は、縁取りもなめらかな線のまま作る。マスクで欠けた形は、画素から作るしかない
-    let lines = |path: &BezPath, local: Rect, fill: &Fill| {
+    let lines = |path: &BezPath, tints: Option<Tints>, local: Rect, fill: &Fill| {
         let none = Effects::default();
         let fx = if j.veil.is_none() { fx } else { &none };
-        vector(path, local, fill, j.asset.zip(j.source.as_deref()), fx, tone.as_ref(), m).map(|(r, at)| (r, at, None))
+        vector(path, tints, local, fill, j.asset.zip(j.source.as_deref()), fx, tone.as_ref(), m).map(|(r, at)| (r, at, None))
     };
     let (drawn, vector) = match j.content {
         Content::Image { nine, .. } => {
@@ -111,9 +111,9 @@ fn body(j: &Job) -> Option<Drawn> {
         Content::Paint { px } => (painted(px, j, m)?, false),
         Content::Text(t) => {
             let l = j.layout?;
-            (lines(&l.outline, l.bounds, &t.fill)?, true)
+            (lines(&l.outline, l.tints(), l.bounds, &t.fill)?, true)
         }
-        Content::Shape(s) => (lines(&s.outline(), s.rect(), &s.fill)?, true),
+        Content::Shape(s) => (lines(&s.outline(), None, s.rect(), &s.fill)?, true),
         Content::Folder(_) => return None,
     };
     if !edge || (vector && j.veil.is_none()) {
@@ -201,7 +201,20 @@ fn pixel_box(ink: Rect, fx: &Effects) -> Option<(i32, i32, u32, u32)> {
     Some((r.x0 as i32, r.y0 as i32, r.width().min(MAX) as u32, r.height().min(MAX) as u32))
 }
 
-fn vector(outline: &BezPath, local: Rect, fill: &Fill, tile: Option<(&Asset, &Raster)>, fx: &Effects, tone: Option<&Tone>, m: Affine) -> Option<(Arc<Raster>, [i32; 2])> {
+/// 色を変えた文字。残りの形と、色ごとの形
+type Tints = (BezPath, Vec<(Color, BezPath)>);
+
+#[allow(clippy::too_many_arguments)]
+fn vector(
+    outline: &BezPath,
+    tints: Option<Tints>,
+    local: Rect,
+    fill: &Fill,
+    tile: Option<(&Asset, &Raster)>,
+    fx: &Effects,
+    tone: Option<&Tone>,
+    m: Affine,
+) -> Option<(Arc<Raster>, [i32; 2])> {
     if outline.elements().is_empty() {
         return None;
     }
@@ -212,6 +225,10 @@ fn vector(outline: &BezPath, local: Rect, fill: &Fill, tile: Option<(&Asset, &Ra
     let (x, y, w, h) = pixel_box(ink, fx)?;
     let shift = Affine::translate((-x as f64, -y as f64));
     let body = effects::coverage(&(shift * path), w, h);
+    let tints = tints.map(|(rest, list)| {
+        let cover = |p: BezPath| effects::coverage(&(shift * m * p), w, h);
+        (cover(rest), list.into_iter().map(|(c, p)| (unit(c), cover(p))).collect::<Vec<_>>())
+    });
     let layers: Vec<Vec<u8>> = grown
         .into_par_iter()
         .map(|p| {
@@ -222,14 +239,24 @@ fn vector(outline: &BezPath, local: Rect, fill: &Fill, tile: Option<(&Asset, &Ra
         .collect();
     let to_local = (shift * m).inverse();
     let paint = Painter::new(fill, local, to_local, tile);
-    let paint = |x, y| {
-        let c = paint.at(x, y);
+    let paint = |i: usize| {
+        let c = paint.at(i % w as usize, i / w as usize);
+        // 文字の境目では、それぞれが占める広さの割合で混ぜる
+        let c = tints.as_ref().map_or(c, |(rest, list)| {
+            let all = list.iter().fold(rest[i] as f32, |a, l| a + l.1[i] as f32);
+            if all <= 0.0 {
+                return c;
+            }
+            let mut o = c.map(|v| v * rest[i] as f32 / all);
+            list.iter().for_each(|(t, v)| (0..4).for_each(|j| o[j] += t[j] * v[i] as f32 / all));
+            o
+        });
         tone.map_or(c, |t| {
             let [r, g, b] = t.apply([c[0], c[1], c[2]]);
             [r, g, b, c[3]]
         })
     };
-    Some((Arc::new(compose(w, h, &body, layers, fx, matches!(fill, Fill::None), |i| paint(i % w as usize, i / w as usize))), [x, y]))
+    Some((Arc::new(compose(w, h, &body, layers, fx, matches!(fill, Fill::None), paint)), [x, y]))
 }
 
 /// 影・光彩・縁取り・中身を、下から順に重ねる。
@@ -244,9 +271,30 @@ fn compose(w: u32, h: u32, body: &[u8], strokes: Vec<Vec<u8>>, fx: &Effects, hol
     } else {
         shape
     };
+    let inner = fx.inner.map(|s| (effects::blur(body, wu, hu, s.blur.max(0.0) / 2.0), s));
+    let slope = fx.bevel.map(|b| (effects::slope(body, wu, hu, &b), b));
     let shadow = fx.shadow.map(|s| (effects::blur(shape, wu, hu, s.blur.max(0.0) / 2.0), s));
     let glow = fx.glow.map(|g| (effects::blur(shape, wu, hu, g.blur.max(0.0) / 2.0), g));
-    let f = |c: gd_core::Color| c.0.map(|v| v as f32 / 255.0);
+    let f = unit;
+    // 塗りの色に、内側の影と縁の明暗を重ねる。塗りが透けていても、影と明暗は見える
+    let inside = |i: usize, x: usize, y: usize| {
+        let mut c = color(i);
+        let mut lay = |s: [f32; 4], a: f32| {
+            let a = (s[3] * a).clamp(0.0, 1.0);
+            let all = a + c[3] * (1.0 - a);
+            if a > 0.0 {
+                (0..3).for_each(|j| c[j] = (s[j] * a + c[j] * c[3] * (1.0 - a)) / all);
+                c[3] = all;
+            }
+        };
+        if let Some((v, s)) = &inner {
+            lay(f(s.color), (1.0 - shifted(v, wu, hu, x as f64 - s.dx, y as f64 - s.dy)) * s.opacity as f32);
+        }
+        if let Some((v, b)) = &slope {
+            lay(f(if v[i] > 0.0 { b.light } else { b.shade }), v[i].abs() * b.power as f32);
+        }
+        c
+    };
     let mut px = vec![0u8; wu * hu * 4];
     px.par_chunks_mut(wu * 4).enumerate().for_each(|(y, row)| {
         for (x, o) in row.chunks_exact_mut(4).enumerate() {
@@ -270,7 +318,7 @@ fn compose(w: u32, h: u32, body: &[u8], strokes: Vec<Vec<u8>>, fx: &Effects, hol
                 over(f(s.color), v as f32 / 255.0);
             }
             if body[i] > 0 {
-                over(color(i), body[i] as f32 / 255.0);
+                over(inside(i, x, y), body[i] as f32 / 255.0);
             }
             if c[3] > 0.0 {
                 (0..3).for_each(|j| o[j] = (c[j] / c[3] * 255.0 + 0.5).min(255.0) as u8);

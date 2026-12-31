@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 use kurbo::{Affine, BezPath, Cap, Join, PathEl, Point, Rect, Shape as _, StrokeOpts, Vec2};
 use serde::{Deserialize, Serialize};
 
-use crate::{BlendMode, Cells, Color, Effects, Fill, Nine, Part, Tile};
+use crate::{Bend, BlendMode, Cells, Color, Effects, Fill, Mark, Nine, Part, Tile};
 
 pub type Id = u64;
 
@@ -176,6 +176,30 @@ pub struct Text {
     /// 前から順に並ぶ。重ならない
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ruby: Vec<Ruby>,
+    /// 一部の文字だけの見た目。前から順に並び、重ならない
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<Mark>,
+    #[serde(default, skip_serializing_if = "Bend::is_flat")]
+    pub bend: Bend,
+}
+
+impl Default for Text {
+    fn default() -> Self {
+        Text {
+            text: String::new(),
+            font: String::new(),
+            weight: 400,
+            size: 40.0,
+            fill: Fill::Solid(Color::BLACK),
+            align: Align::Start,
+            vertical: false,
+            line_height: 1.25,
+            spacing: 0.0,
+            ruby: vec![],
+            marks: vec![],
+            bend: Bend::default(),
+        }
+    }
 }
 
 /// ふりがな。`start`から`end`は、本文でのバイトの位置。
@@ -187,30 +211,37 @@ pub struct Ruby {
 }
 
 impl Text {
-    /// 本文を`old`から書き換えた後に呼び、ルビを元の文字に付いて行かせる。
+    /// 本文を`old`から書き換えた後に呼び、ルビと一部だけの見た目を、元の文字に付いて行かせる。
     pub fn follow(&mut self, old: &str) {
         let new = &self.text;
-        if self.ruby.is_empty() || old == new {
+        if (self.ruby.is_empty() && self.marks.is_empty()) || old == new {
             return;
         }
         let head = old.char_indices().zip(new.chars()).find(|((_, a), b)| a != b).map_or(old.len().min(new.len()), |((i, _), _)| i);
         let tail = old[head..].chars().rev().zip(new[head..].chars().rev()).take_while(|(a, b)| a == b).map(|(a, _)| a.len_utf8()).sum::<usize>();
         // 書き換わった範囲。前の本文では`head..was`、今は`head..now`
         let (was, now) = (old.len() - tail, new.len() - tail);
-        self.ruby.retain_mut(|r| {
-            if r.end <= head {
+        let fix = |start: &mut usize, end: &mut usize| {
+            if *end <= head {
                 return true;
             }
-            if r.start < head && r.end <= was {
-                r.end = head;
+            if *start < head && *end <= was {
+                *end = head;
             } else {
-                if r.start >= head {
-                    r.start = r.start.max(was) - was + now;
+                if *start >= head {
+                    *start = (*start).max(was) - was + now;
                 }
-                r.end = r.end.max(was) - was + now;
+                *end = (*end).max(was) - was + now;
             }
-            r.start < r.end
-        });
+            *start < *end
+        };
+        self.ruby.retain_mut(|r| fix(&mut r.start, &mut r.end));
+        // 選んで打ち直した文字は、元の見た目を受け継ぐ
+        let heir = Some(self.mark_at(head)).filter(|m| was > head && m.start <= head && m.end >= was);
+        self.marks.retain_mut(|m| fix(&mut m.start, &mut m.end));
+        if let Some(h) = heir.filter(|_| now > head) {
+            self.set_mark(head..now, |m| *m = h);
+        }
     }
     pub fn ruby_of(&self, start: usize, end: usize) -> Option<&str> {
         self.ruby.iter().find(|r| (r.start, r.end) == (start, end)).map(|r| r.text.as_str())
@@ -303,7 +334,14 @@ impl Shape {
 
     /// 局所座標の点から、箱に合った線を作る。返す点は、箱の左上の位置。
     pub fn set_nodes(&mut self, nodes: &[Node], closed: bool) -> Point {
-        let more: Vec<Vec<Node>> = self.more.iter().map(|m| m.iter().map(|n| n.scaled(self.w, self.h)).collect()).collect();
+        let mut parts = self.parts();
+        parts.resize(parts.len().max(1), vec![]);
+        parts[0] = nodes.to_vec();
+        self.set_parts(&parts, closed)
+    }
+    /// 離れた部分や穴も含めて、線をまとめて置き換える。2つ目からは、いつも閉じた線になる。
+    pub fn set_parts(&mut self, parts: &[Vec<Node>], closed: bool) -> Point {
+        let (nodes, more) = parts.split_first().map_or((&[][..], &[][..]), |(a, b)| (&a[..], b));
         (self.kind, self.closed) = (ShapeKind::Path, closed);
         let b = more.iter().map(|m| nodes_path(m, true).bounding_box()).fold(nodes_path(nodes, closed).bounding_box(), |a, b| a.union(b));
         let b = if nodes.is_empty() { Rect::ZERO } else { b };
@@ -349,14 +387,19 @@ impl Shape {
         let mut s = Shape::default();
         if !parts.is_empty() {
             let (nodes, closed) = parts.remove(0);
-            s.more = parts.into_iter().map(|p| p.0).collect();
-            s.set_nodes(&nodes, closed || !s.more.is_empty());
+            let all: Vec<Vec<Node>> = [nodes].into_iter().chain(parts.into_iter().map(|p| p.0)).collect();
+            s.set_parts(&all, closed || all.len() > 1);
         }
         s
     }
     /// 局所座標での点。
     pub fn nodes(&self) -> Vec<Node> {
         self.nodes.iter().map(|n| n.scaled(self.w, self.h)).collect()
+    }
+    /// 局所座標での、線ごとの点。先頭が`nodes`で、続きが穴や離れた部分。
+    pub fn parts(&self) -> Vec<Vec<Node>> {
+        let real = |m: &Vec<Node>| m.iter().map(|n| n.scaled(self.w, self.h)).collect();
+        if self.nodes.is_empty() { vec![] } else { [&self.nodes].into_iter().chain(&self.more).map(real).collect() }
     }
 
     pub fn path(&self) -> BezPath {
@@ -372,7 +415,7 @@ impl Shape {
         match self.kind {
             ShapeKind::Rect if self.radius <= 0.0 => Rect::new(0.0, 0.0, w, h).to_path(0.01),
             ShapeKind::Rect => Rect::new(0.0, 0.0, w, h).to_rounded_rect(self.radius.min(w / 2.0).min(h / 2.0)).to_path(0.01),
-            ShapeKind::Ellipse => kurbo::Ellipse::new((w / 2.0, h / 2.0), (w / 2.0, h / 2.0), 0.0).to_path(0.01),
+            ShapeKind::Ellipse => crate::join::closed(&kurbo::Ellipse::new((w / 2.0, h / 2.0), (w / 2.0, h / 2.0), 0.0).to_path(0.01)),
             ShapeKind::Path => {
                 let mut p = nodes_path(&self.nodes(), self.closed);
                 for m in &self.more {

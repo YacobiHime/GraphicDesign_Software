@@ -9,7 +9,7 @@ fn shape(d: &mut Document, name: &str, kind: ShapeKind, at: [f64; 4], fill: Fill
     l
 }
 fn text(d: &mut Document, font: &str, s: &str, at: [f64; 2], size: f64, fill: Fill) -> Layer {
-    let t = Text { text: s.into(), font: font.into(), weight: 700, size, fill, align: Align::Start, vertical: false, line_height: 1.2, spacing: 0.02, ruby: vec![] };
+    let t = Text { text: s.into(), font: font.into(), weight: 700, size, fill, align: Align::Start, vertical: false, line_height: 1.2, spacing: 0.02, ..Default::default() };
     let mut l = Layer::new(d.new_id(), Content::Text(t));
     l.xf = Xf::at(at[0], at[1]);
     l

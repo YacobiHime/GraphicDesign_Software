@@ -28,7 +28,7 @@ fn main() {
     let mut text = |s: &str, font: &str, style: usize, x: f64, y: f64, vertical: bool| {
         let id = d.new_id();
         let fill = STYLES[style].fill.unwrap_or(Fill::Solid(Color::WHITE));
-        let t = Text { text: s.into(), font: font.into(), weight: 700, size: 300.0, fill, align: Align::Start, vertical, line_height: 1.15, spacing: 0.0, ruby: vec![] };
+        let t = Text { text: s.into(), font: font.into(), weight: 700, size: 300.0, fill, align: Align::Start, vertical, line_height: 1.15, spacing: 0.0, ..Default::default() };
         let mut l = Layer::new(id, Content::Text(t));
         (l.xf, l.effects) = (Xf::at(x, y), (STYLES[style].effects)(300.0 / 80.0));
         d.screens[0].layers.push(l);
