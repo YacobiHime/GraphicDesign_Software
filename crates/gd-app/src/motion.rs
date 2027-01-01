@@ -1093,15 +1093,19 @@ impl App {
                 (s.playing, s.sim, s.show_joints) = (!s.playing, None, false);
             }
             ui.add_space(6.0);
-            if check(ui, "顔がマウスを追う", s.follow) {
+            // 姿勢を直す時は右の欄が出て狭いので、入る物だけを出す
+            let tight = ui.available_width() < 430.0;
+            if (!tight || own.is_none()) && check(ui, "顔がマウスを追う", s.follow) {
                 s.follow = !s.follow;
                 s.playing |= s.follow;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(RichText::new(format!("{:.1} / {:.1}秒", s.clock.min(t.secs), t.secs)).color(p.sub));
-                ui.label(RichText::new(if s.follow { "マウスを追っています" } else { &t.name }).font(bold(12.5)));
+                if !tight || own.is_none() {
+                    ui.label(RichText::new(if s.follow { "マウスを追っています" } else { &t.name }).font(bold(12.5)));
+                }
                 if let (Some(i), Some(k)) = (own, s.key.filter(|k| *k < t.keys.len() && t.keys.len() > 1))
-                    && button(ui, "選んだ姿勢を消す").clicked()
+                    && if tight { icon_button(ui, "trash", false, Tip::new("選んだ姿勢を消す")) } else { button(ui, "選んだ姿勢を消す") }.clicked()
                 {
                     let id = s.screen;
                     self.tabs[self.cur].edit("姿勢を消す", None, |d| {

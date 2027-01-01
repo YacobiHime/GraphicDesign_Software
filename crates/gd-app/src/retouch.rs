@@ -40,7 +40,7 @@ impl App {
                         _ if lined => "後から元に戻せます。縁取りは、残った形に付き直します",
                         _ => "隠すだけなので、後から元に戻せます",
                     };
-                    ui.label(RichText::new(s).color(sub));
+                    hint(ui, &s);
                 }
             }
             Tool::Region => {
@@ -56,7 +56,7 @@ impl App {
                 } else {
                     "ドラッグで囲んでください。何も選んでいなければ、囲んだ所にあるものを選びます"
                 };
-                ui.label(RichText::new(help).color(sub));
+                hint(ui, help);
             }
             Tool::Pen => {
                 let t = &mut self.tabs[self.cur];
@@ -81,7 +81,7 @@ impl App {
                     if button(ui, "描き終わる").clicked() {
                         self.tabs[self.cur].drawing = None;
                     }
-                    ui.label(RichText::new("最初の点を押すと閉じます。Backspaceで1つ戻します").color(sub));
+                    hint(ui, "最初の点を押すと閉じます。Backspaceで1つ戻します");
                 } else if self.enabled(Cmd::TurnNode) {
                     let curve = self.tabs[self.cur].node_is_curve();
                     for (c, name) in [(Cmd::TurnNode, if curve { "角にする" } else { "曲線にする" }), (Cmd::DropNode, "点を消す"), (Cmd::GoOn, "ここから続きを描く")]
@@ -94,16 +94,14 @@ impl App {
                     if self.enabled(Cmd::ToShape(false)) && button(ui, "点で直せる形にする").clicked() {
                         *run = Some(Cmd::ToShape(false));
                     }
-                    ui.label(
-                        RichText::new(if self.enabled(Cmd::ToShape(false)) {
-                            "変えると、点が出て形を直せます"
-                        } else if shape.is_some() {
-                            "点を押すと直せます。線の途中を押すと点を足します"
-                        } else {
-                            "クリックで角、ドラッグで曲線になります"
-                        })
-                        .color(sub),
-                    );
+                    let help = if self.enabled(Cmd::ToShape(false)) {
+                        "変えると、点が出て形を直せます"
+                    } else if shape.is_some() {
+                        "点を押すと直せます。線の途中を押すと点を足します"
+                    } else {
+                        "クリックで角、ドラッグで曲線になります"
+                    };
+                    hint(ui, help);
                 }
             }
             _ => {}

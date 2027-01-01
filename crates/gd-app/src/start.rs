@@ -197,8 +197,8 @@ impl NewDoc {
 }
 
 /// 紙の形と大きさを見せるカード。
-fn size_card(ui: &mut Ui, on: bool, name: &str, s: &Screen, clear: bool, note: &str) -> egui::Response {
-    card(ui, vec2(218.0, 84.0), on, &format!("白紙 {name}"), |ui, r| {
+fn size_card(ui: &mut Ui, w: f32, on: bool, name: &str, s: &Screen, clear: bool, note: &str) -> egui::Response {
+    card(ui, vec2(w, 84.0), on, &format!("白紙 {name}"), |ui, r| {
         let c = pal(ui);
         let (ink, sub) = if on { (c.accink, c.accink) } else { (c.ink, c.sub) };
         let k = 54.0 / s.width.max(s.height) as f32;
@@ -326,7 +326,7 @@ impl App {
         self.preview(file);
         let tex = self.preview_texture(ui, file);
         let gone = matches!(self.previews.get(file), Some(Preview::Ready(None)));
-        card(ui, vec2(218.0, 166.0), on, &format!("{kind} {name}"), |ui, r| {
+        card(ui, vec2(self.card, 166.0), on, &format!("{kind} {name}"), |ui, r| {
             let c = pal(ui);
             let pic = Rect::from_min_max(r.min + vec2(8.0, 8.0), pos2(r.right() - 8.0, r.bottom() - 28.0));
             match tex {
@@ -355,7 +355,8 @@ impl App {
                 let h = (ui.ctx().content_rect().height() - 190.0).min(560.0);
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
-                        ui.set_width(694.0);
+                        // 狭い窓では一覧の方を縮めて、右の数字が読めるようにする
+                        ui.set_width((ui.available_width() - 232.0).min(694.0));
                         ScrollArea::vertical().id_salt(("new", n.cat)).auto_shrink(false).max_height(h).show(ui, |ui| make |= self.new_list(ui, n, &recent));
                     });
                     ui.add_space(8.0);
@@ -376,6 +377,7 @@ impl App {
     fn new_list(&mut self, ui: &mut Ui, n: &mut NewDoc, recent: &[Recent]) -> bool {
         let mut make = false;
         ui.spacing_mut().item_spacing = vec2(10.0, 9.0);
+        self.card = ((ui.available_width() - 26.0) / 3.0).clamp(150.0, 218.0);
         let cat = CATS[n.cat];
         if n.cat == 0 {
             if recent.is_empty() {
@@ -391,7 +393,7 @@ impl App {
                             Some(f) => self.picture_card(ui, on, "最近", &r.name, &f),
                             None => {
                                 let s = Screen { width: r.w, height: r.h, print: r.print, ..paper(1.0, 1.0, 72.0, 0.0) };
-                                size_card(ui, on, &r.name, &s, r.clear, if r.clear { "背景は透明" } else { "" })
+                                size_card(ui, self.card, on, &r.name, &s, r.clear, if r.clear { "背景は透明" } else { "" })
                             }
                         };
                         if res.clicked() {
@@ -446,7 +448,7 @@ impl App {
                         Px(w, h) => Screen { width: w, height: h, print: None, ..paper(1.0, 1.0, 72.0, 0.0) },
                         Mm(w, h, dpi, bleed) => paper(w, h, dpi, bleed),
                     };
-                    let res = size_card(ui, n.pick == Pick::Size(Some(i)), q.name, &s, q.clear, q.note);
+                    let res = size_card(ui, self.card, n.pick == Pick::Size(Some(i)), q.name, &s, q.clear, q.note);
                     if res.clicked() {
                         n.preset(i);
                     }

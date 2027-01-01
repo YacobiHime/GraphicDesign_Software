@@ -755,6 +755,8 @@ pub struct Settings {
     pub labels: bool,
     /// レイヤーを左に置く（sai2に近い配置）
     pub layers_left: bool,
+    /// プロパティとレイヤーの場所のうち、レイヤーの割合。Noneなら自動
+    pub layers_part: Option<f32>,
     /// 「くわしい」
     pub pro: bool,
     pub sai: Option<PathBuf>,
@@ -807,6 +809,7 @@ impl Default for Settings {
             dark: true,
             labels: true,
             layers_left: false,
+            layers_part: None,
             pro: false,
             sai: None,
             recent: vec![],

@@ -188,7 +188,10 @@ impl App {
                                 run = Some(c);
                             }
                         }
-                        if let Some(v) = Bar::new("ふちのぼかし", 0.0..=60.0, "px").width(150.0).show(ui, self.set.region_soft) {
+                        // 狭い時は出さない。上のバーにも同じ物がある
+                        if inside.width() > 620.0
+                            && let Some(v) = Bar::new("ふちのぼかし", 0.0..=60.0, "px").width(150.0).show(ui, self.set.region_soft)
+                        {
                             self.set.region_soft = v.max(0.0);
                         }
                     } else {

@@ -565,18 +565,21 @@ impl App {
         self.try_one(b);
         let close = dialog(ctx, "まとめて加工", vec2(980.0, 720.0), |ui| {
             egui::Frame::new().inner_margin(egui::Margin { left: 18, right: 18, top: 12, bottom: 16 }).show(ui, |ui| {
-                let high = (ui.ctx().content_rect().height() - 32.0).min(720.0) - 130.0;
+                let report = b.done.as_ref().map_or(0.0, |r| 34.0 + if r.failed.is_empty() && r.notes.is_empty() { 0.0 } else { 70.0 });
+                let high = (ui.ctx().content_rect().height() - 32.0).min(720.0) - 134.0 - report;
                 ui.add_enabled_ui(!b.is_running(), |ui| {
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = 20.0;
                         let w = (ui.available_width() - 20.0) / 2.0;
                         for right in [false, true] {
                             ui.allocate_ui(vec2(w, high), |ui| {
+                                // 下の書き出すボタンは、いつも見える所に置く
                                 ui.vertical(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 8.0;
-                                    ui.set_width(w);
-                                    ui.set_min_height(high);
-                                    if right { self.batch_files(ui, b, high) } else { self.batch_steps(ui, b, high) }
+                                    ScrollArea::vertical().id_salt(("batch", right)).max_height(high).auto_shrink(false).show(ui, |ui| {
+                                        ui.spacing_mut().item_spacing.x = 8.0;
+                                        ui.set_width(w - 8.0);
+                                        if right { self.batch_files(ui, b, high) } else { self.batch_steps(ui, b, high) }
+                                    });
                                 });
                             });
                         }

@@ -143,6 +143,10 @@ pub struct App {
     /// キャンバスの場所と、下の案内の場所
     pub work: egui::Rect,
     pub toast_box: egui::Rect,
+    /// 練習の案内の場所
+    coach_box: egui::Rect,
+    /// 新規作成の、カードの幅
+    card: f32,
     pub library: library::Library,
     saved_library: library::Library,
     /// 離した時に反映する、絵を透明にするやり方
@@ -251,6 +255,8 @@ impl App {
             book_area: egui::Rect::NOTHING,
             work: egui::Rect::NOTHING,
             toast_box: egui::Rect::NOTHING,
+            coach_box: egui::Rect::NOTHING,
+            card: 218.0,
             backdrop: None,
             saved_library: library.clone(),
             library,

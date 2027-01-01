@@ -98,9 +98,10 @@ impl App {
                     return;
                 }
                 let h = (ctx.content_rect().height() - 190.0).clamp(240.0, 500.0);
+                let wide = (ui.available_width() - 250.0).min(590.0);
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
-                        ui.set_width(590.0);
+                        ui.set_width(wide);
                         ScrollArea::vertical().max_height(h).auto_shrink([false, true]).show(ui, |ui| self.game_list(ui, e, &all));
                         ui.add_space(4.0);
                         note(ui, "大きさは、縁取りや影のはみ出しも含みます。素材の中に別の素材がある時は、それを抜いた絵になります。");
@@ -108,7 +109,9 @@ impl App {
                     ui.add_space(12.0);
                     ui.vertical(|ui| {
                         ui.set_width(ui.available_width());
-                        go = self.game_options(ui, e);
+                        ScrollArea::vertical().id_salt("game options").max_height(h - 36.0).auto_shrink([false, true]).show(ui, |ui| self.game_options(ui, e));
+                        ui.add_space(4.0);
+                        go = self.game_go(ui, e);
                     });
                 });
             });
@@ -196,7 +199,7 @@ impl App {
         }
     }
 
-    fn game_options(&mut self, ui: &mut Ui, e: &mut ExportState) -> bool {
+    fn game_options(&mut self, ui: &mut Ui, e: &mut ExportState) {
         ui.label(RichText::new("倍率").font(bold(13.0)));
         let g = &mut self.set.game;
         for (k, name) in [(1, "1倍"), (2, "2倍（@2x）"), (3, "3倍（@3x）")] {
@@ -242,7 +245,11 @@ impl App {
             }
             elided(ui, dir.display().to_string());
         });
-        ui.add_space(12.0);
+    }
+
+    /// 書き出すボタン。押したら`true`。
+    fn game_go(&mut self, ui: &mut Ui, e: &ExportState) -> bool {
+        let dir = self.game_dir();
         let list = self.game_items(&e.off);
         let files = gd_export::files(&list, &self.tabs[self.cur].name, &self.set.game);
         let n = files.iter().filter(|f| f.ends_with(".png") || f.ends_with(".svg")).count();

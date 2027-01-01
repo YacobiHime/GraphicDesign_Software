@@ -1581,6 +1581,9 @@ impl App {
         if self.toast.is_some() && self.toast_box.is_positive() {
             area.max.y = area.max.y.min(self.toast_box.top());
         }
+        if self.coach_box.is_positive() {
+            area.min.y = area.min.y.max(self.coach_box.bottom());
+        }
         let id = WId::unique("task bar");
         let size = ui.ctx().memory(|m| m.area_rect(id)).map_or(vec2(360.0, 38.0), |r| r.size());
         let inside = area.shrink(8.0);
@@ -1608,101 +1611,122 @@ impl App {
         egui::Area::new(id).order(Order::Middle).fixed_pos(best).constrain(false).show(ui.ctx(), |ui| {
             egui::Frame::popup(ui.style()).inner_margin(4).corner_radius(8).show(ui, |ui| {
                 ui.set_min_height(29.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    let mut b = |ui: &mut Ui, c: Cmd, i: &str, text: &str, main: bool| {
-                        if icon_text(ui, i, text, main).clicked() {
-                            run = Some(c);
+                // 何を出すかを先に決め、1段に入りきらなければ2段にする
+                let mut all: Vec<(Cmd, &str, &str, bool)> = vec![];
+                let mut b = |c: Cmd, i: &'static str, text: &'static str, main: bool| all.push((c, i, text, main));
+                match one.as_ref().map(|l| &l.content) {
+                    _ if spotting => b(Cmd::CutSpot, "check", "クリックして消すのを終わる", true),
+                    None => {
+                        if self.enabled(Cmd::LinkSame) {
+                            b(Cmd::LinkSame, "part", "見た目を揃えて連動", false);
                         }
-                    };
-                    match one.as_ref().map(|l| &l.content) {
-                        _ if spotting => b(ui, Cmd::CutSpot, "check", "クリックして消すのを終わる", true),
-                        None => {
-                            if self.enabled(Cmd::LinkSame) {
-                                b(ui, Cmd::LinkSame, "part", "見た目を揃えて連動", false);
-                            }
-                            b(ui, Cmd::MakePart, "part", "部品にする", false);
-                            b(ui, Cmd::Align(commands::Edge::Center), "ac", "左右の中央を揃える", false);
-                            if t.sel.len() > 2 {
-                                b(ui, Cmd::Spread(own.width() > own.height()), "am", "等間隔に並べる", false);
-                            }
-                            b(ui, Cmd::Group, "folder", "フォルダにまとめる", true);
+                        b(Cmd::MakePart, "part", "部品にする", false);
+                        b(Cmd::Align(commands::Edge::Center), "ac", "左右の中央を揃える", false);
+                        if t.sel.len() > 2 {
+                            b(Cmd::Spread(own.width() > own.height()), "am", "等間隔に並べる", false);
                         }
-                        Some(Content::Text(x)) => {
-                            b(ui, Cmd::EditText, "edit", "文字を書き換える", true);
-                            b(ui, Cmd::AddStroke, "text", "縁取りを追加", false);
-                            let (i, s) = if x.vertical { ("horz", "横書きに") } else { ("vert", "縦書きに") };
-                            b(ui, Cmd::Vertical, i, s, false);
+                        b(Cmd::Group, "folder", "フォルダにまとめる", true);
+                    }
+                    Some(Content::Text(x)) => {
+                        b(Cmd::EditText, "edit", "文字を書き換える", true);
+                        b(Cmd::AddStroke, "text", "縁取りを追加", false);
+                        let (i, s) = if x.vertical { ("horz", "横書きに") } else { ("vert", "縦書きに") };
+                        b(Cmd::Vertical, i, s, false);
+                    }
+                    Some(Content::Shape(s)) if s.kind == ShapeKind::Path => {
+                        b(Cmd::Tool(Tool::Pen), "pen", "点を直す", true);
+                        b(Cmd::Line, "shape", if s.line.is_some() { "中を塗る形にする" } else { "線だけにする" }, false);
+                        b(Cmd::AddStroke, "shape", "縁取りを追加", false);
+                    }
+                    Some(Content::Paint { .. }) => {
+                        b(Cmd::Tool(Tool::Brush), "brush", "続きを描く", true);
+                        b(Cmd::Tool(Tool::Eraser), "eraser", "消す", false);
+                        b(Cmd::AddStroke, "shape", "縁取りを追加", false);
+                    }
+                    Some(Content::Shape(s)) => {
+                        b(Cmd::AddStroke, "shape", "縁取りを追加", true);
+                        b(Cmd::Gradient, "fill", if matches!(s.fill, Fill::Gradient { .. }) { "1色に戻す" } else { "グラデーション" }, false);
+                        b(Cmd::MakeButton, "part", "文字を入れてボタンにする", false);
+                        b(Cmd::Slot, "image", "絵の枠にする", false);
+                    }
+                    Some(Content::Image { .. }) => {
+                        if self.enabled(Cmd::Sai) {
+                            b(Cmd::Sai, "image", "sai2で開く", true);
                         }
-                        Some(Content::Shape(s)) if s.kind == ShapeKind::Path => {
-                            b(ui, Cmd::Tool(Tool::Pen), "pen", "点を直す", true);
-                            b(ui, Cmd::Line, "shape", if s.line.is_some() { "中を塗る形にする" } else { "線だけにする" }, false);
-                            b(ui, Cmd::AddStroke, "shape", "縁取りを追加", false);
+                        if plain {
+                            b(Cmd::ClearBack, "image", "背景を透明に", false);
                         }
-                        Some(Content::Paint { .. }) => {
-                            b(ui, Cmd::Tool(Tool::Brush), "brush", "続きを描く", true);
-                            b(ui, Cmd::Tool(Tool::Eraser), "eraser", "消す", false);
-                            b(ui, Cmd::AddStroke, "shape", "縁取りを追加", false);
-                        }
-                        Some(Content::Shape(s)) => {
-                            b(ui, Cmd::AddStroke, "shape", "縁取りを追加", true);
-                            b(ui, Cmd::Gradient, "fill", if matches!(s.fill, Fill::Gradient { .. }) { "1色に戻す" } else { "グラデーション" }, false);
-                            b(ui, Cmd::MakeButton, "part", "文字を入れてボタンにする", false);
-                            b(ui, Cmd::Slot, "image", "絵の枠にする", false);
-                        }
-                        Some(Content::Image { .. }) => {
-                            if self.enabled(Cmd::Sai) {
-                                b(ui, Cmd::Sai, "image", "sai2で開く", true);
-                            }
-                            if plain {
-                                b(ui, Cmd::ClearBack, "image", "背景を透明に", false);
-                            }
-                            b(ui, Cmd::Tool(Tool::Region), "crop", "一部を切り抜く", false);
-                            b(ui, Cmd::Tool(Tool::Warp), "warp", "変形", false);
-                            b(ui, Cmd::Tool(Tool::Brush), "brush", "上に描く", false);
-                            if full {
-                                b(ui, Cmd::Tool(Tool::Text), "text", "文字を置く", false);
-                            } else {
-                                b(ui, Cmd::MakeButton, "part", "ボタンにする", false);
-                            }
-                        }
-                        Some(Content::Finish(_)) => {}
-                        Some(Content::Folder(Folder { part: Some(p), .. })) if p.slot => {
-                            let full = self.enabled(Cmd::SlotInside);
-                            b(ui, Cmd::SlotSwap, "image", if full { "絵を入れ替える…" } else { "絵を入れる…" }, !full);
-                            if full {
-                                b(ui, Cmd::SlotInside, "edit", "中の絵を動かす", true);
-                                b(ui, Cmd::SlotFit(true), "fit", "枠いっぱいに", false);
-                            }
-                        }
-                        Some(Content::Folder(Folder { part: Some(p), .. })) => {
-                            b(ui, Cmd::EnterPart, "edit", "中を編集", true);
-                            if p.states.is_none() {
-                                b(ui, Cmd::MakeButton, "states", "ボタンの状態を作る", false);
-                            }
-                            if p.slice.is_none() {
-                                b(ui, Cmd::Slice, "stretch", "伸ばせるようにする", false);
-                            }
-                            if one.as_ref().is_some_and(|l| l.export.is_none()) {
-                                b(ui, Cmd::MarkExport, "exp", "素材にする", false);
-                            }
-                        }
-                        Some(Content::Folder(f)) => {
-                            if f.psd.is_some() {
-                                b(ui, Cmd::Sai, "image", "sai2で開く", true);
-                            }
-                            b(ui, Cmd::Tool(Tool::Warp), "warp", "変形", false);
-                            b(ui, Cmd::MakePart, "part", "部品にする", false);
-                            b(ui, Cmd::Ungroup, "folder", "まとまりを解除", false);
+                        b(Cmd::Tool(Tool::Region), "crop", "一部を切り抜く", false);
+                        b(Cmd::Tool(Tool::Warp), "warp", "変形", false);
+                        b(Cmd::Tool(Tool::Brush), "brush", "上に描く", false);
+                        if full {
+                            b(Cmd::Tool(Tool::Text), "text", "文字を置く", false);
+                        } else {
+                            b(Cmd::MakeButton, "part", "ボタンにする", false);
                         }
                     }
-                    ui.separator();
-                    for (c, i, name) in [(Cmd::Duplicate, "copy", "複製"), (Cmd::Delete, "trash", "削除")] {
-                        if sized_icon(ui, i, false, Tip { name, key: self.set.keys.show(c), ..Default::default() }, 29.0, 18.0).clicked() {
-                            run = Some(c);
+                    Some(Content::Finish(_)) => {}
+                    Some(Content::Folder(Folder { part: Some(p), .. })) if p.slot => {
+                        let full = self.enabled(Cmd::SlotInside);
+                        b(Cmd::SlotSwap, "image", if full { "絵を入れ替える…" } else { "絵を入れる…" }, !full);
+                        if full {
+                            b(Cmd::SlotInside, "edit", "中の絵を動かす", true);
+                            b(Cmd::SlotFit(true), "fit", "枠いっぱいに", false);
                         }
                     }
-                });
+                    Some(Content::Folder(Folder { part: Some(p), .. })) => {
+                        b(Cmd::EnterPart, "edit", "中を編集", true);
+                        if p.states.is_none() {
+                            b(Cmd::MakeButton, "states", "ボタンの状態を作る", false);
+                        }
+                        if p.slice.is_none() {
+                            b(Cmd::Slice, "stretch", "伸ばせるようにする", false);
+                        }
+                        if one.as_ref().is_some_and(|l| l.export.is_none()) {
+                            b(Cmd::MarkExport, "exp", "素材にする", false);
+                        }
+                    }
+                    Some(Content::Folder(f)) => {
+                        if f.psd.is_some() {
+                            b(Cmd::Sai, "image", "sai2で開く", true);
+                        }
+                        b(Cmd::Tool(Tool::Warp), "warp", "変形", false);
+                        b(Cmd::MakePart, "part", "部品にする", false);
+                        b(Cmd::Ungroup, "folder", "まとまりを解除", false);
+                    }
+                }
+                let wide = |t: &str| ui.painter().layout_no_wrap(t.into(), font(13.0), Color32::WHITE).size().x + 45.0;
+                let (mut rows, mut x) = (vec![vec![]], 84.0);
+                for a in all {
+                    let w = wide(a.2);
+                    if x + w > inside.width() && !rows[rows.len() - 1].is_empty() {
+                        rows.push(vec![]);
+                        x = 84.0;
+                    }
+                    x += w;
+                    let n = rows.len() - 1;
+                    rows[n].push(a);
+                }
+                let last = rows.len() - 1;
+                ui.spacing_mut().item_spacing = vec2(2.0, 3.0);
+                for (n, row) in rows.into_iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        for (c, i, text, main) in row {
+                            if icon_text(ui, i, text, main).clicked() {
+                                run = Some(c);
+                            }
+                        }
+                        if n < last {
+                            return;
+                        }
+                        ui.separator();
+                        for (c, i, name) in [(Cmd::Duplicate, "copy", "複製"), (Cmd::Delete, "trash", "削除")] {
+                            if sized_icon(ui, i, false, Tip { name, key: self.set.keys.show(c), ..Default::default() }, 29.0, 18.0).clicked() {
+                                run = Some(c);
+                            }
+                        }
+                    });
+                }
             });
         });
         if let Some(c) = run {
@@ -1719,13 +1743,14 @@ impl App {
             "下のボタンをクリックして、右の「押した時」を押してみる",
             "右上の「書き出し」を押してみる",
         ];
+        self.coach_box = SRect::NOTHING;
         let Some((uid, done)) = self.practice else { return };
         if self.tabs[self.cur].uid != uid || self.dialog.is_some() || self.tabs[self.cur].inside.is_some() {
             return;
         }
         let Some(n) = done.iter().position(|d| !d) else { return };
         let mut close = false;
-        egui::Area::new(WId::unique("coach")).order(Order::Middle).pivot(Align2::CENTER_TOP).fixed_pos(area.center_top() + vec2(0.0, 9.0)).show(ui.ctx(), |ui| {
+        let r = egui::Area::new(WId::unique("coach")).order(Order::Middle).pivot(Align2::CENTER_TOP).fixed_pos(area.center_top() + vec2(0.0, 9.0)).show(ui.ctx(), |ui| {
             egui::Frame::popup(ui.style()).inner_margin(egui::Margin { left: 12, right: 4, top: 3, bottom: 3 }).corner_radius(8).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new(format!("練習 {}/{}", n + 1, STEPS.len())).font(bold(13.0)).color(pal(ui).acc));
@@ -1734,6 +1759,7 @@ impl App {
                 });
             });
         });
+        self.coach_box = r.response.rect;
         if close {
             self.practice = None;
         }

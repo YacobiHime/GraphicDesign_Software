@@ -65,9 +65,8 @@ pub fn sized_icon(ui: &mut Ui, name: &str, on: bool, t: Tip, size: f32, glyph: f
 }
 
 /// 絵と名前が縦に並ぶ、道具のボタン。
-pub fn tool_button(ui: &mut Ui, name: &str, on: bool, label: bool, t: Tip) -> Response {
+pub fn tool_button(ui: &mut Ui, name: &str, on: bool, label: bool, h: f32, t: Tip) -> Response {
     let p = pal(ui);
-    let h = if label { 45.0 } else { 36.0 };
     let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
     let (bg, ink) = if on {
         (p.accbg, p.accink)
@@ -77,10 +76,12 @@ pub fn tool_button(ui: &mut Ui, name: &str, on: bool, label: bool, t: Tip) -> Re
         (Color32::TRANSPARENT, p.ink)
     };
     ui.painter().rect_filled(r, 4.0, bg);
-    let at = if label { r.center_top() + vec2(0.0, 16.0) } else { r.center() };
-    icon(ui.painter(), name, at, 21.0, ink);
+    // 低い窓では、絵と名前を詰めて、全部の道具が入るようにする
+    let k = ((h - 34.0) / 11.0).clamp(0.0, 1.0);
+    let at = if label { r.center_top() + vec2(0.0, 10.0 + 6.0 * k) } else { r.center() };
+    icon(ui.painter(), name, at, if label { 17.0 + 4.0 * k } else { h.min(21.0) }, ink);
     if label {
-        ui.painter().text(r.center_bottom() - vec2(0.0, 3.0), Align2::CENTER_BOTTOM, t.name, font(12.0), ink);
+        ui.painter().text(r.center_bottom() - vec2(0.0, 3.0 * k), Align2::CENTER_BOTTOM, t.name, font(12.0), ink);
     }
     tip(named(res, ui, on, t.name), t)
 }
@@ -136,6 +137,18 @@ pub fn quiet(ui: &mut Ui, text: &str) -> Response {
     let c = pal(ui).sub;
     ui.add(egui::Button::new(RichText::new(text).color(c)).fill(Color32::TRANSPARENT))
 }
+/// 上のバーの説明。場所が足りなければ縮め、操作する物の邪魔をしない。
+pub fn hint(ui: &mut Ui, text: &str) {
+    let w = ui.clip_rect().width() - (ui.cursor().left() - ui.max_rect().left()) - 8.0;
+    if w > 70.0 {
+        let text = RichText::new(text).color(pal(ui).sub);
+        ui.scope(|ui| {
+            ui.set_max_width(w);
+            ui.add(egui::Label::new(text).truncate());
+        });
+    }
+}
+
 pub fn note(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).small().weak().line_height(Some(17.0)));
 }
@@ -360,7 +373,9 @@ pub fn dialog(ctx: &egui::Context, title: &str, size: egui::Vec2, add: impl FnOn
         let y = ui.cursor().top();
         ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(1.0, p.line));
         ui.spacing_mut().item_spacing.y = 6.0;
-        add(ui);
+        // 低い窓で入りきらない時は、中身を送れるようにする
+        let high = screen.height() - 32.0 - (y - ui.min_rect().top());
+        egui::ScrollArea::vertical().id_salt("dialog body").max_height(high).auto_shrink([false, true]).show(ui, add);
     });
     close || m.should_close()
 }

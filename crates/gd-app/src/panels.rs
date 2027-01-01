@@ -117,11 +117,25 @@ impl App {
             }
             ui.add_space(8.0);
             let p = pal(ui);
-            let (r, res) = ui.allocate_exact_size(vec2(182.0, 27.0), Sense::click());
+            // 狭い窓では、右の保存と書き出しに重ならないように縮める
+            let busy = self.jobs.busy + self.jobs.saving > 0;
+            let room = ui.available_width() - if self.tabs.is_empty() { 0.0 } else { 122.0 + if busy { 20.0 } else { 0.0 } };
+            let w = if room >= 182.0 {
+                182.0
+            } else if room >= 104.0 {
+                104.0
+            } else {
+                32.0
+            };
+            let (r, res) = ui.allocate_exact_size(vec2(w, 27.0), Sense::click());
             ui.painter().rect(r, 4.0, p.field, Pen::new(1.0, if res.hovered() { p.acc } else { p.line }), StrokeKind::Inside);
             icon(ui.painter(), "find", r.left_center() + vec2(16.0, 0.0), 17.0, p.sub);
-            ui.painter().text(r.left_center() + vec2(32.0, 0.0), Align2::LEFT_CENTER, "機能を探す", font(13.0), p.sub);
-            ui.painter().text(r.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, self.set.keys.show(Cmd::Find), font(11.5), p.sub);
+            if w > 40.0 {
+                ui.painter().text(r.left_center() + vec2(if w > 120.0 { 32.0 } else { 28.0 }, 0.0), Align2::LEFT_CENTER, "機能を探す", font(13.0), p.sub);
+            }
+            if w > 120.0 {
+                ui.painter().text(r.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, self.set.keys.show(Cmd::Find), font(11.5), p.sub);
+            }
             res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "機能を探す"));
             if tip(
                 res,
@@ -153,6 +167,45 @@ impl App {
 
     /// 道具と選んだ物で、中身が変わるバー。
     pub fn option_bar(&mut self, ui: &mut Ui) {
+        let id = egui::Id::unique("options ahead");
+        // 矢印で送った分。毎回、少しずつ近づける
+        let mut ahead: f32 = ui.ctx().data(|d| d.get_temp(id)).unwrap_or(0.0);
+        ui.style_mut().always_scroll_the_only_direction = true;
+        let out = ScrollArea::horizontal()
+            .id_salt("options")
+            .auto_shrink(false)
+            .scroll_source(egui::scroll_area::ScrollSource::MOUSE_WHEEL)
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(ui, |ui| {
+                if ahead != 0.0 {
+                    let step = if ahead.abs() < 2.0 { ahead } else { ahead * 0.4 };
+                    ui.scroll_with_delta_animation(vec2(-step, 0.0), egui::style::ScrollAnimation::none());
+                    ahead -= step;
+                    ui.ctx().request_repaint();
+                }
+                self.options(ui)
+            });
+        let (r, at) = (out.inner_rect, out.state.clamped_offset().x);
+        let rest = out.content_size.x - r.width() - at;
+        for (show, name, label, x, by) in [(at > 1.0, "left", "前の項目を見る", r.left() + 11.0, -0.6), (rest > 1.0, "right", "続きの項目を見る", r.right() - 11.0, 0.6)]
+        {
+            if show {
+                let b = Rect::from_center_size(pos2(x, r.center().y), vec2(24.0, 30.0));
+                let res = ui.interact(b, id.with(name), Sense::click());
+                let p = pal(ui);
+                ui.painter().rect_filled(b.expand2(vec2(3.0, 6.0)), 0.0, p.panel);
+                ui.painter().rect_filled(b, 4.0, if res.hovered() { p.hover } else { p.field });
+                icon(ui.painter(), name, b.center(), 15.0, p.ink);
+                if tip(named(res, ui, false, label), Tip::new(label)).clicked() {
+                    ahead = r.width() * by;
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
+        ui.ctx().data_mut(|d| d.insert_temp(id, ahead));
+    }
+
+    fn options(&mut self, ui: &mut Ui) {
         let mut run = None;
         ui.horizontal_centered(|ui| {
             self.record_mark(ui);
@@ -188,7 +241,7 @@ impl App {
                     Tool::Shape if !name.is_empty() => format!("ドラッグした大きさで「{name}」を描く。Shiftで元の縦横の割合。"),
                     _ => i.help.into(),
                 };
-                ui.label(RichText::new(help).color(pal(ui).sub));
+                hint(ui, &help);
                 return;
             }
             let sel = t.sel.len();
@@ -235,7 +288,10 @@ impl App {
                 }
                 Content::Image { asset, .. } => {
                     let name = self.tabs[self.cur].doc.assets.get(asset).map(|a| a.name.clone()).unwrap_or_default();
-                    ui.add(egui::Label::new(RichText::new(name).color(pal(ui).sub)).truncate());
+                    ui.scope(|ui| {
+                        ui.set_max_width(240.0);
+                        ui.add(egui::Label::new(RichText::new(name).color(pal(ui).sub)).truncate());
+                    });
                     if self.enabled(Cmd::Sai) && button(ui, "sai2で開く").clicked() {
                         run = Some(Cmd::Sai);
                     }
@@ -437,6 +493,10 @@ impl App {
 
     pub fn tool_bar(&mut self, ui: &mut Ui) {
         ui.spacing_mut().item_spacing.y = 2.0;
+        let n = TOOLS.iter().flatten().count() as f32;
+        let gaps = (TOOLS.len() as f32 - n) * 11.0;
+        let most = if self.set.labels { 45.0 } else { 36.0 };
+        let h = ((ui.available_height() - gaps) / n - 2.0).clamp(most - 11.0, most);
         for t in TOOLS {
             let Some(i) = t else {
                 let r = ui.available_rect_before_wrap();
@@ -448,7 +508,7 @@ impl App {
             if i.tool == Tool::Hand {
                 key = if key.is_empty() { "スペース".into() } else { format!("{key}／スペース") };
             }
-            if tool_button(ui, i.icon, self.tool == i.tool, self.set.labels, Tip { name: i.name, help: i.help, key: &key, also: i.also }).clicked() {
+            if tool_button(ui, i.icon, self.tool == i.tool, self.set.labels, h, Tip { name: i.name, help: i.help, key: &key, also: i.also }).clicked() {
                 self.set_tool(i.tool);
             }
         }
@@ -661,9 +721,16 @@ impl App {
         let short = all.height() < 600.0;
         let color = if which.contains(&0) && !self.fold[0] { if short { COLOR - 34.0 } else { COLOR }.min(free) } else { 0.0 };
         free -= color;
+        let both = which.contains(&1) && which.contains(&2) && !self.fold[1] && !self.fold[2];
         let layers = match (which.contains(&2), which.contains(&1)) {
             (true, _) if self.fold[2] => 0.0,
-            (true, true) if !self.fold[1] => (free * 0.5).max(if short { 176.0 } else { 210.0 }).min(free),
+            (true, true) if both => {
+                let least = if short { 150.0 } else { 210.0 };
+                match self.set.layers_part {
+                    Some(k) => (free * k).clamp(130.0, (free - 60.0).max(130.0)).min(free),
+                    None => (free * 0.5).max(least).min(free),
+                }
+            }
             (true, _) => free,
             _ => 0.0,
         };
@@ -702,10 +769,33 @@ impl App {
                     if let Some(r) = self.pane(ui, 2, area, "レイヤー", |_, _| {}) {
                         self.body(ui, r, |a, ui| a.layers(ui));
                     }
+                    if both {
+                        self.splitter(ui, area, free);
+                    }
                 }
             }
         }
         ui.allocate_rect(all, Sense::hover());
+    }
+
+    /// プロパティとレイヤーの境目。引くと、場所の分け方を変える。
+    fn splitter(&mut self, ui: &mut Ui, area: Rect, free: f32) {
+        let line = Rect::from_min_max(pos2(area.left(), area.top() - 4.0), pos2(area.right(), area.top() + 5.0));
+        let res = ui.interact(line, ui.scope_id().with("split"), Sense::click_and_drag());
+        res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Splitter, true, "プロパティとレイヤーの境目"));
+        if res.hovered() || res.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+            ui.painter().hline(area.x_range(), area.top(), Pen::new(2.0, pal(ui).acc));
+        }
+        if res.double_clicked() {
+            self.set.layers_part = None;
+        } else if res.dragged()
+            && let Some(at) = res.interact_pointer_pos()
+            && free > 0.0
+        {
+            self.set.layers_part = Some(((area.bottom() - HEAD - at.y) / free).clamp(0.05, 0.95));
+        }
+        res.on_hover_text("引くと、広さを変えられます。ダブルクリックで元の広さ");
     }
 
     // ---- 色
@@ -1749,6 +1839,11 @@ impl App {
         let mut free = if self.home || self.dialog.is_some() || !self.work.is_positive() { all } else { self.work.shrink(8.0) };
         if self.book.is_some() && !self.home {
             free.max.x = free.max.x.min(self.book_area.left() - 8.0);
+        }
+        // 見本帳の横が狭い時は、下の案内の段に出す
+        let mut low = low;
+        if free.width() < 330.0 {
+            (free, low) = (self.work.shrink(8.0), 1.0);
         }
         let at = pos2(free.center().x, ctx.content_rect().bottom() - low);
         let long = ctx.fonts_mut(|f| f.layout_no_wrap(text.clone(), font(13.0), Color32::WHITE).size().x);

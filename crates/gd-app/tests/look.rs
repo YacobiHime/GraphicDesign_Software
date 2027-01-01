@@ -13,7 +13,9 @@ use gd_text::Fonts;
 
 fn begin() -> Option<(Window, std::path::PathBuf)> {
     let dir = std::path::PathBuf::from(std::env::var_os("GD_SHOTS")?);
-    let h = Harness::builder().with_size([1360.0, 860.0]).with_step_dt(1.0 / 60.0).allow_missing_glyphs().wgpu().build_eframe(|cc| {
+    // 小さい窓での見え方は「GD_SIZE=1280x640」で調べる
+    let size = std::env::var("GD_SIZE").ok().and_then(|v| v.split_once('x').map(|(w, h)| [w.parse().unwrap(), h.parse().unwrap()]));
+    let h = Harness::builder().with_size(size.unwrap_or([1360.0f32, 860.0])).with_step_dt(1.0 / 60.0).allow_missing_glyphs().wgpu().build_eframe(|cc| {
         let mut a = App::new(cc, Arc::new(Fonts::system()), None, vec![]);
         a.headless = true;
         a
@@ -383,6 +385,10 @@ fn pictures_of_brushes() {
     s.shot(&d, "page");
     s.app().set.pro = true;
     s.run(Cmd::Tool(gd_app::state::Tool::Eraser));
+    if let Some(b) = &mut s.app().book {
+        b.query = "かすれ".into();
+    }
+    s.steps(2);
     s.press("ブラシ かすれ筆");
     s.drag([120.0, 40.0], [300.0, 560.0]);
     s.shot(&d, "rub");

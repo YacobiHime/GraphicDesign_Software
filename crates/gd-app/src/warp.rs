@@ -865,7 +865,7 @@ impl App {
                     Way::Rub => "絵の上をなぞってください。何度直しても、絵は荒れません",
                 },
             };
-            ui.add(eframe::egui::Label::new(RichText::new(help).color(sub)).truncate());
+            crate::widgets::hint(ui, help);
         }
     }
     pub(crate) fn warp_hints(&self) -> &'static [(&'static str, &'static str)] {

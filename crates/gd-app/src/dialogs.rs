@@ -507,7 +507,7 @@ impl App {
                 if list.is_empty() {
                     note(ui, "見つかりませんでした。別の言葉で試してください。");
                 }
-                ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                ScrollArea::vertical().max_height((ui.ctx().content_rect().height() - 180.0).min(420.0)).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
                     for (n, i) in list.iter().enumerate() {
                         let c = pal(ui);
