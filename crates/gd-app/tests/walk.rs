@@ -635,3 +635,47 @@ fn walk_with_pieces() {
     s.steps(60);
     s.shot("書き出し");
 }
+
+/// 枠から飛び出す絵と、すりガラス。
+#[test]
+#[ignore = "人が見るための絵を作る"]
+fn walk_with_glass_and_pop() {
+    use gd_app::hub::{Begin, Place};
+    use gd_core::{work::Kind, *};
+    let Some((mut s, data)) = begin(vec2(1440.0, 900.0), "glass") else { return };
+    s.app().set.work_dir = Some(data.path().join("作業"));
+    s.app().set.coach = Place::Side;
+    let mut b = Begin::new(Kind::Parts);
+    b.pick = 6;
+    s.app().begin_work(&b);
+    s.wait("保存", |a| a.jobs.saving == 0);
+    let at = data.path().join("人.png");
+    art(&at, [0, 0, 0, 0]);
+    let (px, w, h) = {
+        let i = image::open(&at).unwrap().to_rgba8();
+        (i.as_raw().clone(), i.width(), i.height())
+    };
+    let mut ids = [0; 2];
+    s.tab().edit("x", None, |d| {
+        let a = d.new_id();
+        d.assets.insert(a, Arc::new(Asset { name: "人".into(), width: w, height: h, origin: [0, 0], source: None, cut: None, warp: None, pixels: Arc::new(px) }));
+        let (sw, sh) = (d.screens[0].width as f64, d.screens[0].height as f64);
+        let k = sh * 0.75 / h as f64;
+        let frame = Shape { w: sw * 0.35, h: sh * 0.5, radius: 24.0, fill: Fill::grad(Color::hex(0xffd36b), Color::hex(0xff8a5c)), ..Default::default() };
+        let frame = Layer { xf: Xf::at(sw * 0.08, sh * 0.35), ..Layer::new(d.new_id(), Content::Shape(frame)) };
+        let p = Layer { xf: Xf { sx: k, sy: k, ..Xf::at(sw * 0.08, sh * 0.12) }, clip: true, ..Layer::new(d.new_id(), Content::Image { asset: a, nine: None }) };
+        ids[0] = d.new_id();
+        let f = Folder { part: Some(Part { slot: true, ..Default::default() }), ..Folder::new(vec![frame, p]) };
+        d.screens[0].layers.push(Layer::new(ids[0], Content::Folder(f)));
+        ids[1] = d.new_id();
+        let g = Shape { w: sw * 0.5, h: sh * 0.3, radius: 24.0, fill: Fill::Solid(Color::WHITE), ..Default::default() };
+        d.screens[0].layers.push(Layer { xf: Xf::at(sw * 0.3, sh * 0.5), ..Layer::new(ids[1], Content::Shape(g)) });
+    });
+    s.tab().select(vec![ids[0]]);
+    s.press("飛び出す側 上");
+    s.press("選んでいない時を白黒にする");
+    s.shot("飛び出す");
+    s.tab().select(vec![ids[1]]);
+    s.press("すりガラスにする");
+    s.shot("すりガラス");
+}
