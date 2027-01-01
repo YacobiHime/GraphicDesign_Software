@@ -265,3 +265,25 @@ fn half_seen_folders_mix_the_finish() {
     let c = at(&render(&d), 100, 100);
     assert!(c[0].abs_diff(192) <= 1, "{c:?}");
 }
+
+/// 薄い影に仕上げを重ねても、絵にした時に影が濃くならない。
+#[test]
+fn soft_shadows_keep_their_density_when_settled() {
+    for (bg, folder) in [(None, false), (Some(Color::WHITE), true)] {
+        let mut d = Document::new("a", 320, 200, bg);
+        let mut l = plate(&mut d, 40.0, 40.0, 220.0, 100.0, Fill::Solid(Color::hex(0xa9ed7b)));
+        l.effects.shadow = Some(Shadow { color: Color::BLACK, opacity: 0.6, dx: 6.0, dy: 8.0, blur: 14.0 });
+        let (a, b) = (coat(&mut d, Finish::new(FinishKind::Shift)), coat(&mut d, Finish::new(FinishKind::Tint)));
+        let list = vec![l, a, b];
+        d.screens[0].layers = if folder { vec![Layer::new(d.new_id(), Content::Folder(Folder::new(list)))] } else { list };
+        let got = renderer().settle(&d, 0).unwrap();
+        assert!(worst(&render(&d), &render(&got)) < 6, "{bg:?} {}", worst(&render(&d), &render(&got)));
+        // 置き換えた後に、番号が重なっていない
+        let mut ids = vec![];
+        got.screens[0].layers.iter().for_each(|l| l.visit(&mut |l| ids.push(l.id)));
+        let n = ids.len();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!((ids.len(), ids.last().is_some_and(|&i| i < got.next_id)), (n, true));
+    }
+}

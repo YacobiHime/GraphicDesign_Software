@@ -84,6 +84,12 @@ pub enum Msg {
         path: PathBuf,
         result: Done<()>,
     },
+    /// まとめて加工が終わった
+    Batched(crate::batch::Report),
+    /// まとめて加工の見本
+    Tried(u64, crate::batch::Tried),
+    /// 手順を残し終えた
+    StepsKept(Done<()>),
     Moved {
         dir: PathBuf,
         result: Done<usize>,
@@ -307,10 +313,10 @@ impl App {
 
     fn handle(&mut self, m: Msg) {
         match &m {
-            Msg::Changed(_) | Msg::Saved { .. } | Msg::BackedUp | Msg::Kept(_) | Msg::Template { .. } | Msg::Stage(_) => {}
+            Msg::Changed(_) | Msg::Saved { .. } | Msg::BackedUp | Msg::Kept(_) | Msg::Template { .. } | Msg::Stage(_) | Msg::Tried(..) | Msg::StepsKept(_) => {}
             _ => self.jobs.busy = self.jobs.busy.saturating_sub(1),
         }
-        if matches!(m, Msg::Saved { .. } | Msg::BackedUp | Msg::Kept(_) | Msg::Template { .. }) {
+        if matches!(m, Msg::Saved { .. } | Msg::BackedUp | Msg::Kept(_) | Msg::Template { .. } | Msg::StepsKept(_)) {
             self.jobs.saving = self.jobs.saving.saturating_sub(1);
         }
         match m {
@@ -378,6 +384,10 @@ impl App {
                 }
                 Err(e) => self.dialog = Some(Dialog::Message { title: "ひな形を保存できませんでした".into(), text: e.0 }),
             },
+            Msg::Batched(r) => self.batched(r),
+            Msg::Tried(k, r) => self.tried(k, r),
+            Msg::StepsKept(Ok(())) => {}
+            Msg::StepsKept(Err(e)) => self.dialog = Some(Dialog::Message { title: "手順を残せませんでした".into(), text: e.0 }),
             Msg::Stage(b) => self.stage_back(*b),
             Msg::Drafted { path, result } => self.drafted(path, result),
             Msg::Moved { dir, result } => self.moved(dir, result),
@@ -464,6 +474,7 @@ impl App {
                         self.put_picture(&file_name(&path), Some(path.clone()), p, true);
                         // 開いて見ただけなら、閉じる時に保存を聞かない
                         self.tabs[i].history = History::new();
+                        self.tabs[i].first = self.tabs[i].doc.clone();
                         self.tabs[i].sel.clear();
                     } else if let Some(slot) = slots.find(|&i| {
                         // 連動する枠には、もう同じ絵が入っている。続きの絵で入れ替えない
@@ -696,6 +707,8 @@ impl App {
             d.insert(at, f);
             guess_all(d);
         });
+        // 分ける前の絵には、分けた後のレイヤーがない。ここからの操作を手順にする
+        t.first = t.doc.clone();
         t.select(vec![new]);
         self.stage_split(uid);
         let mut s = format!(

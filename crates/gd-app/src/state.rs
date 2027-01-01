@@ -266,6 +266,8 @@ pub struct Tab {
     pub name: String,
     pub path: Option<PathBuf>,
     pub doc: Document,
+    /// 開いた時の作品。したことを手順にする時に使う
+    pub first: Document,
     pub history: History,
     pub sel: Vec<Id>,
     /// 何も選んでいない時の、作業中の画面
@@ -307,6 +309,7 @@ impl Tab {
             name: name.into(),
             path: None,
             screen: doc.screens[0].id,
+            first: doc.clone(),
             doc,
             history: History::new(),
             sel: vec![],
@@ -779,6 +782,8 @@ pub struct Settings {
     pub use_rub: bool,
     /// ブラシごとに、選んだ時の設定と、変えた後の設定
     pub kept: std::collections::BTreeMap<String, (BrushSet, BrushSet)>,
+    /// まとめて加工の書き出し方
+    pub batch: crate::batch::BatchSet,
     /// 変形の道具
     pub warp: crate::warp::WarpSet,
     /// 範囲選択の形（0:四角 1:丸 2:自由）と、縁のぼかし
@@ -820,6 +825,7 @@ impl Default for Settings {
             rub: None,
             use_rub: false,
             kept: Default::default(),
+            batch: Default::default(),
             warp: Default::default(),
             region_shape: 0,
             region_soft: 0.0,

@@ -716,3 +716,54 @@ fn pictures_of_warps() {
     s.steps(2);
     s.shot(&d, "4-rub");
 }
+
+/// まとめて加工の画面。
+#[test]
+#[ignore = "人が見るための絵を作る"]
+fn pictures_of_batches() {
+    use gd_app::{Dialog, batch::From};
+    let Some((mut s, d)) = begin() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let mut files = vec![];
+    for (i, (w, h)) in [(1280, 720), (720, 1280), (1000, 1000), (1600, 900)].into_iter().enumerate() {
+        let mut doc = Document::new("絵", 1280, 720, Some(Color::WHITE));
+        doc.screens[0].layers = art::art(&mut doc, 1.0);
+        (doc.screens[0].width, doc.screens[0].height) = if h > w {
+            (405, 720)
+        } else if h == w {
+            (720, 720)
+        } else {
+            (1280, 720)
+        };
+        let x = (doc.screens[0].width as f64 - 1280.0) / 2.0;
+        doc.screens[0].layers.iter_mut().for_each(|l| l.translate(gd_core::kurbo::Vec2::new(x, 0.0)));
+        let mut r = gd_render::Renderer::new(Arc::new(Fonts::system()));
+        let scene = r.scenes(&doc).remove(0);
+        let p = dir.path().join(format!("イラスト{}.png", i + 1));
+        gd_io::write_picture(&p, doc.screens[0].width, doc.screens[0].height, scene.flatten(), Some((w, h)), None, gd_io::Format::Png).unwrap();
+        files.push(p);
+    }
+    s.app().read_files(vec![files[0].clone()], gd_app::jobs::How::Open);
+    s.wait("開く", |a| !a.tabs.is_empty());
+    let id = s.doc().screens[0].layers[0].id;
+    s.tab().select(vec![id]);
+    s.run(Cmd::Record);
+    s.run(Cmd::Finish(gd_core::FinishKind::Edge));
+    s.run(Cmd::Finish(gd_core::FinishKind::Soft));
+    s.shot(&d, "0-record");
+    s.run(Cmd::Record);
+    if let Some(Dialog::Batch(b)) = &mut s.app().dialog {
+        b.files = files.clone();
+    }
+    s.wait("見本", |a| matches!(&a.dialog, Some(Dialog::Batch(b)) if b.has_sample()));
+    s.shot(&d, "1-steps");
+    s.app().open_batch(From::Stock(3));
+    if let Some(Dialog::Batch(b)) = &mut s.app().dialog {
+        b.files = files;
+    }
+    s.wait("見本", |a| matches!(&a.dialog, Some(Dialog::Batch(b)) if b.has_sample()));
+    s.shot(&d, "2-stock");
+    s.press("4枚を加工して書き出す");
+    s.steps(200);
+    s.shot(&d, "3-done");
+}

@@ -453,31 +453,25 @@ impl Renderer {
     pub fn settle(&mut self, doc: &Document, screen: usize) -> Option<Document> {
         let mut doc = doc.clone();
         spread(&mut doc.screens[screen].layers);
-        let doc = &doc;
         let mut ids = vec![];
         doc.screens[screen].layers.iter().for_each(|l| l.visit(&mut |l| ids.extend(l.finish().map(|_| l.id))));
         if ids.is_empty() {
             return None;
         }
-        let scene = self.scenes(doc).swap_remove(screen);
-        let mut out = doc.clone();
-        for id in ids {
-            // 隠してある物は、空の絵にする
-            let shown = doc.layer(id).is_some_and(|l| l.visible);
-            let px = scene.coat(id).filter(|_| shown);
-            let asset = px.map(|px| {
-                let a = out.new_id();
-                let name = doc.layer(id).map_or(String::new(), |l| doc.layer_name(l));
-                out.assets.insert(a, Arc::new(Asset { name, width: scene.width, height: scene.height, cut: None, warp: None, origin: [0, 0], source: None, pixels: Arc::new(px) }));
-                a
-            });
-            let name = doc.layer(id).map(|l| doc.layer_name(l)).unwrap_or_default();
-            if let Some(l) = out.layer_mut(id) {
-                l.content = asset.map_or_else(|| Content::Paint { px: Arc::default() }, |asset| Content::Image { asset, nine: None });
-                (l.name, l.xf, l.effects) = (name, Xf::default(), Effects::default());
-            }
+        let scene = self.scenes(&doc).swap_remove(screen);
+        let out = printed(&doc, &scene, &ids);
+        // 影のように薄い所へ絵を重ねると、その分だけ濃くなる。目立つ時は、下の絵で切り抜く形にする
+        let want = scene.flatten();
+        let plain = far(&want, &self.scenes(&out).swap_remove(screen).flatten());
+        if plain <= want.len() / 4 / 1000 {
+            return Some(out);
         }
-        Some(out)
+        let alone = doc.screens[screen].background.is_none();
+        nest(&mut doc.screens[screen].layers, alone, &mut doc.next_id);
+        let scene = self.scenes(&doc).swap_remove(screen);
+        let nested = printed(&doc, &scene, &ids);
+        let better = far(&want, &self.scenes(&nested).swap_remove(screen).flatten()) < plain;
+        Some(if better { nested } else { out })
     }
 
     /// フォルダを1枚の絵にして、縁取りやぼかしを付ける。中身ごと動かしただけなら、前の結果をずらして使う。
@@ -536,6 +530,73 @@ impl Renderer {
         let q = at.inverse() * p;
         m.hide.get(q.x.floor() as i32, q.y.floor() as i32)[0] > 240
     }
+}
+
+/// 仕上げのレイヤー`ids`を、`scene`で見えている色の絵に置き換える。
+fn printed(doc: &Document, scene: &Scene, ids: &[Id]) -> Document {
+    let mut out = doc.clone();
+    for &id in ids {
+        // 隠してある物は、空の絵にする
+        let shown = doc.layer(id).is_some_and(|l| l.visible);
+        let px = scene.coat(id).filter(|_| shown);
+        let name = doc.layer(id).map(|l| doc.layer_name(l)).unwrap_or_default();
+        let asset = px.map(|px| {
+            let a = out.new_id();
+            out.assets.insert(
+                a,
+                Arc::new(Asset { name: name.clone(), width: scene.width, height: scene.height, cut: None, warp: None, origin: [0, 0], source: None, pixels: Arc::new(px) }),
+            );
+            a
+        });
+        if let Some(l) = out.layer_mut(id) {
+            l.content = asset.map_or_else(|| Content::Paint { px: Arc::default() }, |asset| Content::Image { asset, nine: None });
+            (l.name, l.xf, l.effects) = (name, Xf::default(), Effects::default());
+        }
+    }
+    out
+}
+
+/// 白の上に置いた時に、はっきり違って見える画素の数。
+fn far(a: &[u8], b: &[u8]) -> usize {
+    let on_white = |p: &[u8], i: usize| (p[i] as i32 * p[3] as i32 + 255 * (255 - p[3] as i32)) / 255;
+    a.par_chunks(1 << 16)
+        .zip(b.par_chunks(1 << 16))
+        .map(|(a, b)| a.chunks(4).zip(b.chunks(4)).filter(|(p, q)| (0..3).any(|i| (on_white(p, i) - on_white(q, i)).abs() > 5)).count())
+        .sum()
+}
+
+/// 仕上げより下の物をフォルダにまとめ、仕上げをそこへクリッピングする。濃さが下の絵と同じに保たれる。
+/// `alone`は、この並びが、外の絵と混ざらずに重なるか。
+fn nest(list: &mut Vec<Layer>, alone: bool, next: &mut Id) {
+    for l in list.iter_mut() {
+        let alone = l.blend != BlendMode::PassThrough || scene::stands_alone(l);
+        if let Some(c) = l.children_mut() {
+            nest(c, alone, next);
+        }
+    }
+    let finish = |l: &Layer| l.visible && !l.clip && l.finish().is_some();
+    if !alone || !list.iter().any(finish) {
+        return;
+    }
+    let mut out: Vec<Layer> = vec![];
+    // すぐ下が、まとめたフォルダと、そこへクリッピングした仕上げだけか
+    let mut ready = false;
+    for mut l in std::mem::take(list) {
+        if finish(&l) && !out.is_empty() {
+            if !ready {
+                let mut f = Layer::new(*next, Content::Folder(gd_core::Folder { open: false, ..gd_core::Folder::new(std::mem::take(&mut out)) }));
+                (f.name, f.blend) = ("仕上げの下の絵".into(), BlendMode::Normal);
+                *next += 1;
+                out.push(f);
+            }
+            l.clip = true;
+            ready = true;
+        } else {
+            ready &= l.clip;
+        }
+        out.push(l);
+    }
+    *list = out;
 }
 
 /// クリッピングした「通過」のフォルダに仕上げが入っている時は、中の物を1つずつクリッピングした物とみなす。

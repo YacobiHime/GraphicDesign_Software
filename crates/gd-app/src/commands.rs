@@ -181,6 +181,10 @@ pub enum Cmd {
     NextVariant,
     PrevVariant,
     ExportVariants,
+    /// 同じ加工を、ほかの絵にもする
+    Batch,
+    /// ここからの操作を手順にする・終える
+    Record,
     /// 動く立ち絵
     Motion,
     MotionSample,
@@ -334,6 +338,8 @@ pub const COMMANDS: &[Info] = &[
     i(Cmd::NextVariant, "次の差分を見せる", "", "表情 衣装 切り替え 立ち絵"),
     i(Cmd::PrevVariant, "前の差分を見せる", "", "表情 衣装 切り替え 立ち絵"),
     i(Cmd::ExportVariants, "差分をまとめて書き出す…", "", "表情 衣装 立ち絵 組み合わせ 一括 バリエーション 全パターン"),
+    i(Cmd::Batch, "同じ加工を、ほかの絵にもする…", "", "まとめて加工 アクション バッチ 一括処理 一括変換 自動処理 手順 繰り返し マクロ リサイズ ドロップレット"),
+    i(Cmd::Record, "ここからの操作を、手順として記録する", "", "アクション 記録 録画 マクロ 自動 手順"),
     i(Cmd::Motion, "動く立ち絵を作る・編集に戻る", "", "アニメーション モーション Live2D まばたき 呼吸 揺れ 口パク 動画 GIF APNG スプライト リグ"),
     i(Cmd::MotionSample, "動く立ち絵の見本を開く", "", "アニメーション モーション Live2D 練習"),
     i(Cmd::Play, "動きを再生する・止める", "", "アニメーション プレビュー"),
@@ -394,7 +400,7 @@ pub fn info(c: Cmd) -> Option<&'static Info> {
 
 #[rustfmt::skip]
 pub const MENUS: &[(&str, &[Option<Cmd>])] = &[
-    ("ファイル", &[Some(Cmd::New), Some(Cmd::Open), Some(Cmd::Home), None, Some(Cmd::Place), Some(Cmd::LoadPack), None, Some(Cmd::Save), Some(Cmd::SaveAs), Some(Cmd::SaveTemplate), Some(Cmd::CloseTab), None, Some(Cmd::Export), Some(Cmd::ExportSelected), Some(Cmd::ExportGame), Some(Cmd::ExportVariants), None, Some(Cmd::Settings)]),
+    ("ファイル", &[Some(Cmd::New), Some(Cmd::Open), Some(Cmd::Home), None, Some(Cmd::Place), Some(Cmd::LoadPack), None, Some(Cmd::Save), Some(Cmd::SaveAs), Some(Cmd::SaveTemplate), Some(Cmd::CloseTab), None, Some(Cmd::Export), Some(Cmd::ExportSelected), Some(Cmd::ExportGame), Some(Cmd::ExportVariants), None, Some(Cmd::Batch), Some(Cmd::Record), None, Some(Cmd::Settings)]),
     ("編集", &[Some(Cmd::Undo), Some(Cmd::Redo), None, Some(Cmd::Cut), Some(Cmd::Copy), Some(Cmd::Paste), Some(Cmd::Duplicate), Some(Cmd::Delete), None, Some(Cmd::Transform), Some(Cmd::Tool(Tool::Warp)), Some(Cmd::Unwarp), Some(Cmd::FlipH), Some(Cmd::FlipV), None, Some(Cmd::Restore), Some(Cmd::RestoreBit)]),
     ("レイヤー", &[Some(Cmd::Forward), Some(Cmd::Backward), Some(Cmd::Front), Some(Cmd::Back), None, Some(Cmd::Group), Some(Cmd::Ungroup), Some(Cmd::Clip), Some(Cmd::Lock), Some(Cmd::Visible), None, Some(Cmd::Variant), Some(Cmd::NextVariant), Some(Cmd::PrevVariant), None, Some(Cmd::Join(Join::Add)), Some(Cmd::Join(Join::Cut)), Some(Cmd::Join(Join::Overlap)), Some(Cmd::Join(Join::Exclude)), None, Some(Cmd::Sai), Some(Cmd::Reload), Some(Cmd::Split), None, Some(Cmd::AddScreen), Some(Cmd::DuplicateScreen), Some(Cmd::DeleteScreen)]),
     ("部品", &[Some(Cmd::MakePart), Some(Cmd::MakeButton), Some(Cmd::Slot), None, Some(Cmd::EnterPart), Some(Cmd::LeavePart), None, Some(Cmd::LinkCopy), Some(Cmd::LinkSame), Some(Cmd::Unlink), None, Some(Cmd::Slice), Some(Cmd::DropStates), None, Some(Cmd::MarkExport), Some(Cmd::ExportGame)]),
@@ -473,6 +479,7 @@ impl App {
                     | Cmd::Practice
                     | Cmd::Motion
                     | Cmd::MotionSample
+                    | Cmd::Batch
             );
         };
         let one = t.one();
@@ -643,6 +650,8 @@ impl App {
             Cmd::Keys => return self.dialog = Some(Dialog::Keys(Default::default())),
             Cmd::Inspect => return self.dialog = Some(Dialog::Inspect(Default::default())),
             Cmd::Practice => return self.open_practice(),
+            Cmd::Batch => return self.open_batch(crate::batch::From::Nothing),
+            Cmd::Record => return self.start_record(),
             Cmd::Motion => return self.toggle_stage(),
             Cmd::MotionSample => return self.open_figure(),
             Cmd::Play => return self.play_stage(),

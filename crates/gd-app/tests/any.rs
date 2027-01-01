@@ -117,7 +117,7 @@ fn play(seed: u64, steps: usize) {
     let first = s.doc().clone();
     let mut log: Vec<String> = vec![];
     for _ in 0..steps {
-        let what = match dice.roll(11) {
+        let what = match dice.roll(12) {
             0 | 1 => {
                 let (x, y) = (dice.roll(640) as f64, dice.roll(400) as f64);
                 s.click(x, y);
@@ -162,6 +162,14 @@ fn play(seed: u64, steps: usize) {
                     s.run(Cmd::Tool(Tool::Select));
                 }
                 format!("変形 {a:?} {b:?}")
+            }
+            8 => {
+                // 用意した手順を、選んだ物に使う
+                let all = steps::stock("");
+                let one = &all[dice.roll(all.len())];
+                s.app().play_here(one);
+                s.steps(1);
+                format!("手順「{}」", one.name)
             }
             _ => {
                 let c = cmds[dice.roll(cmds.len())];

@@ -153,6 +153,7 @@ impl App {
     pub fn option_bar(&mut self, ui: &mut Ui) {
         let mut run = None;
         ui.horizontal_centered(|ui| {
+            self.record_mark(ui);
             let what = |ui: &mut Ui, i: &str, name: &str| {
                 let (r, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
                 icon(ui.painter(), i, r.center(), 18.0, pal(ui).ink);

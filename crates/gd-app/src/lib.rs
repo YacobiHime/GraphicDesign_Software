@@ -1,5 +1,6 @@
 //! 画面と操作。
 
+pub mod batch;
 mod book;
 pub mod brushes;
 mod canvas;
@@ -84,6 +85,10 @@ pub enum Ask {
     Inspect,
     /// 見本帳に足す素材
     Pack,
+    /// まとめて加工する絵と、置く場所
+    BatchFiles,
+    BatchFolder,
+    BatchDir,
 }
 
 /// 練習の手順の数
@@ -198,6 +203,10 @@ pub struct App {
     keys_ready: bool,
     /// 動く立ち絵の画面
     pub stage: Option<motion::Stage>,
+    /// 手順の記録
+    pub record: Option<batch::Record>,
+    /// 残した手順
+    pub shelf: batch::Shelf,
     pub practice: Option<(u64, [bool; STEPS])>,
     thumbs: Thumbs,
     previews: HashMap<PathBuf, Preview>,
@@ -287,6 +296,8 @@ impl App {
             rename: None,
             keys_ready: false,
             stage: None,
+            record: None,
+            shelf: Default::default(),
             practice: None,
             thumbs: Thumbs::default(),
             previews: HashMap::new(),
@@ -447,6 +458,7 @@ impl App {
                     self.set.export.dir = Some(p);
                 }
             }
+            Ask::BatchFiles | Ask::BatchFolder | Ask::BatchDir => self.ask_batch(d, &a),
             Ask::GameDir => {
                 let d = d.set_title("素材を書き出す場所");
                 let now = self.game_dir();
@@ -539,6 +551,8 @@ impl App {
             self.over = gd_pen::pointer(self.window).map(|p| egui::pos2(p[0] as f32 / ppp, p[1] as f32 / ppp)).or_else(|| ctx.input(|i| i.pointer.latest_pos()));
             ctx.request_repaint();
         }
+        let mut dropped = dropped;
+        self.drop_to_batch(&mut dropped);
         let dropped = self.take_packs(dropped);
         let how = if self.stage_on() { How::Motion } else { self.how_to_drop() };
         self.read_files(dropped, how);

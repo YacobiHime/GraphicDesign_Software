@@ -34,6 +34,8 @@ pub enum Dialog {
         title: String,
         text: String,
     },
+    /// まとめて加工
+    Batch(Box<crate::batch::Batch>),
     /// 保存していない作品を閉じる
     CloseTab(u64),
     Quit,
@@ -187,6 +189,9 @@ impl App {
             if button(ui, "開く…").clicked() {
                 *run = Some(Cmd::Open);
             }
+            if button(ui, "まとめて加工…").clicked() {
+                *run = Some(Cmd::Batch);
+            }
             if button(ui, "キー操作の一覧").clicked() {
                 *run = Some(Cmd::Keys);
             }
@@ -267,6 +272,7 @@ impl App {
             Dialog::Export(e) => keep = self.export_dialog(ctx, e),
             Dialog::Find { query, at } => keep = self.find_dialog(ctx, query, at),
             Dialog::Keys(k) => keep = self.keys_dialog(ctx, k),
+            Dialog::Batch(b) => keep = self.batch_dialog(ctx, b),
             Dialog::Settings => keep = self.settings_dialog(ctx),
             Dialog::Inspect(i) => keep = self.inspect_dialog(ctx, i),
             Dialog::Message { title, text } => {
