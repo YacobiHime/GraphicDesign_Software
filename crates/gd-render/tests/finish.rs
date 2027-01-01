@@ -287,3 +287,30 @@ fn soft_shadows_keep_their_density_when_settled() {
         assert_eq!((ids.len(), ids.last().is_some_and(|&i| i < got.next_id)), (n, true));
     }
 }
+
+/// 色の変換表は、表のとおりに色を変え、強さで混ざる。表がなければ何もしない。
+#[test]
+fn tables_change_the_colors() {
+    let d = |f: Finish| {
+        let mut d = picture(None);
+        let l = coat(&mut d, f);
+        d.screens[0].layers.push(l);
+        d
+    };
+    let plain = render(&picture(None));
+    let table = Arc::new(Lut::new(17, |c| [1.0 - c[0], c[2], c[1]]));
+    let full = render(&d(Finish { lut: Some(table.clone()), ..Finish::new(FinishKind::Lut) }));
+    let half = render(&d(Finish { lut: Some(table.clone()), power: 0.5, ..Finish::new(FinishKind::Lut) }));
+    for (x, y) in [(20, 20), (220, 120), (80, 140)] {
+        let (a, b, h) = (at(&plain, x, y), at(&full, x, y), at(&half, x, y));
+        for (i, want) in [255 - a[0], a[2], a[1]].into_iter().enumerate() {
+            assert!(b[i].abs_diff(want) <= 1, "{a:?} {b:?}");
+            assert!(h[i].abs_diff(((a[i] as u16 + b[i] as u16) / 2) as u8) <= 1, "{h:?}");
+        }
+        assert_eq!(a[3], b[3]);
+    }
+    assert!(worst(&render(&d(Finish::new(FinishKind::Lut))), &plain) == 0);
+    // 絵にしても同じ
+    let one = d(Finish { lut: Some(table), ..Finish::new(FinishKind::Lut) });
+    assert!(worst(&render(&renderer().settle(&one, 0).unwrap()), &full) <= 4);
+}

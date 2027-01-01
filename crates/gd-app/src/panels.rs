@@ -64,6 +64,8 @@ impl App {
                 Cmd::Look => "暗い配色にする",
                 Cmd::LayersSide if self.set.layers_left => "レイヤーを右に置く（Photoshopに近い配置）",
                 Cmd::LayersSide => "レイヤーを左に置く（sai2に近い配置）",
+                Cmd::ShowGuides if self.set.guides.show => "ガイド線を隠す",
+                Cmd::ShowGuides => "ガイド線を表示",
                 Cmd::Labels if self.set.labels => "道具の名前を隠す",
                 Cmd::Labels => "道具の名前を表示",
                 Cmd::Pro if self.set.pro => "「かんたん」にする",
@@ -955,6 +957,7 @@ impl App {
                 note(ui, "画素の数はそのままで、紙での大きさが変わります。赤い線は紙を切る位置で、書き出す絵には入りません。");
             });
         }
+        self.guide_props(ui, &s, run);
         self.screen_variants(ui, run);
         let t = &mut self.tabs[self.cur];
         section(ui, "背景", None, |ui| {

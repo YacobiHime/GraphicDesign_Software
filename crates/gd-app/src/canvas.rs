@@ -62,6 +62,8 @@ enum Kind {
         angle: f64,
         rot: f64,
     },
+    /// ガイド線
+    Guide(crate::guides::Held),
     Band {
         keep: Vec<Id>,
         else_select: Option<Id>,
@@ -561,6 +563,9 @@ impl App {
             Tool::Fill => self.fill_at(d),
             Tool::Drop => self.pick_color(d),
             Tool::Screen => {
+                if let Some(g) = self.guide_at(pos, d, false) {
+                    return self.begin(pos, d, Kind::Guide(g));
+                }
                 let t = &mut self.tabs[self.cur];
                 let hit = t.doc.screens.iter().rev().find(|s| s.rect().contains(d)).map(|s| s.id);
                 if let Some(id) = label_at(t, pos).or(hit) {
@@ -598,6 +603,9 @@ impl App {
         }
         if let Some((id, side)) = self.slice_at(pos) {
             return self.begin(pos, d, Kind::Slice { id, side });
+        }
+        if let Some(g) = self.guide_at(pos, d, true) {
+            return self.begin(pos, d, Kind::Guide(g));
         }
         let t = &mut self.tabs[self.cur];
         if let Some(s) = label_at(t, pos) {
@@ -664,6 +672,9 @@ impl App {
         let mut others = vec![];
         if let Some(s) = t.doc.screen(screen) {
             others.push(s.rect());
+            if self.set.guides.show {
+                others.extend(crate::guides::rects(s));
+            }
             let mut leaves = vec![];
             fn collect(list: &[Layer], skip: &[Id], out: &mut Vec<Id>) {
                 for l in list.iter().filter(|l| l.visible && !skip.contains(&l.id)) {
@@ -704,7 +715,10 @@ impl App {
             self.drag = Some(g);
             return;
         }
+        let limit = 7.0 * t.view.ppp / t.view.zoom;
+        let held = self.set.guides.show && !ctrl;
         match &mut g.kind {
+            Kind::Guide(h) => crate::guides::drag(t, h, d),
             Kind::Spot { id, way, grab } => crate::finishes::move_spot(&mut t.doc, *id, *way, d + *grab, m.shift),
             Kind::Brush(_) | Kind::Warp(_) | Kind::BrushSize { .. } | Kind::Region { .. } | Kind::Pen { .. } | Kind::Node { .. } => {}
             Kind::Pan { x, y } => {
@@ -773,8 +787,13 @@ impl App {
                 *this = v.clamp(0.0, (len - other - 1.0).max(0.0));
             }
             Kind::Resize { ids, at, grab } => {
-                let (ids, at, to) = (ids.clone(), *at, d + *grab);
+                let (ids, at, mut to) = (ids.clone(), *at, d + *grab);
                 t.doc = g.before.clone();
+                self.guides.clear();
+                // 傾いた物は、つまみを線に付けても、端が線に沿わない
+                if held && ids.iter().all(|&i| t.doc.layer(i).is_some_and(|l| l.xf.rot % 90.0 == 0.0)) {
+                    to = crate::guides::pull(&t.doc, to, (at.0 != 0.5, at.1 != 0.5), limit, &mut self.guides);
+                }
                 resize(t, &ids, at, to, m.shift);
             }
             Kind::Turn { ids, center, angle: a0, rot } => {
@@ -798,11 +817,17 @@ impl App {
             }
             Kind::Band { area, .. } => *area = Some(rect_from(g.start, d, false)),
             Kind::Shape { id } => {
-                let r = rect_from(g.start, d, m.shift);
+                self.guides.clear();
+                let (mut from, mut d) = (g.start, d);
+                if held {
+                    from = crate::guides::pull(&g.before, from, (true, true), limit, &mut vec![]);
+                    d = crate::guides::pull(&g.before, d, (true, true), limit, &mut self.guides);
+                }
+                let r = rect_from(from, d, m.shift);
                 let new = new_shape;
                 let round = SHAPES.get(self.shape).is_some_and(|s| s.3);
                 // 見本の図形は、Shiftで元の縦横の割合にする
-                let r = if m.shift && self.shape >= SHAPES.len() { rect_like(g.start, d, new.w, new.h) } else { r };
+                let r = if m.shift && self.shape >= SHAPES.len() { rect_like(from, d, new.w, new.h) } else { r };
                 let (w, h) = (r.width().round().max(1.0), r.height().round().max(1.0));
                 let i = *id.get_or_insert_with(|| {
                     if let Some(s) = t.doc.screens.iter().rev().find(|s| s.rect().contains(g.start)) {
@@ -832,7 +857,18 @@ impl App {
                 let i = *id.get_or_insert_with(|| {
                     let i = t.doc.new_id();
                     let name = format!("画面 {}", t.doc.screens.len() + 1);
-                    t.doc.screens.push(Screen { id: i, name, pos: [0, 0], width: 1, height: 1, background: Some(Color::WHITE), print: None, motion: None, layers: vec![] });
+                    t.doc.screens.push(Screen {
+                        id: i,
+                        name,
+                        pos: [0, 0],
+                        width: 1,
+                        height: 1,
+                        background: Some(Color::WHITE),
+                        print: None,
+                        motion: None,
+                        guides: Default::default(),
+                        layers: vec![],
+                    });
                     i
                 });
                 if let Some(s) = t.doc.screen_mut(i) {
@@ -866,6 +902,7 @@ impl App {
             Kind::Node { base: Some(_), .. } => "点を追加",
             Kind::Node { .. } => "線の形を変更",
             Kind::Move { .. } => "移動",
+            Kind::Guide(_) => "ガイド線を動かす",
             Kind::Resize { .. } => "大きさを変更",
             Kind::Turn { .. } => "回転",
             Kind::Shape { .. } => "図形を追加",
@@ -901,6 +938,7 @@ impl App {
                 }
                 t.select(all);
             }
+            Kind::Guide(h) => crate::guides::tidy(&mut t.doc, h.screen),
             Kind::Brush(s) => self.settle_stroke(*s, &g.before),
             Kind::Warp(w) => self.settle_warp(&g.before, &w, g.moved),
             Kind::Region { .. } => self.drop_region(g.moved, g.start),
@@ -969,7 +1007,7 @@ impl App {
     }
 
     /// 押した所のつまみ。Some(None)は回転。
-    fn handle_at(&mut self, pos: Pos2) -> Option<Option<(f64, f64)>> {
+    pub(crate) fn handle_at(&mut self, pos: Pos2) -> Option<Option<(f64, f64)>> {
         let hs = self.handles();
         hs.into_iter().find(|(_, p)| p.distance(pos) < 9.0).map(|(h, _)| h)
     }
@@ -1004,12 +1042,16 @@ impl App {
         match self.drag.as_ref().map(|g| &g.kind) {
             Some(Kind::Pan { .. } | Kind::Spin { .. } | Kind::Turn { .. }) => return CursorIcon::Grabbing,
             Some(Kind::Move { .. } | Kind::MoveScreen { .. }) => return CursorIcon::Move,
+            Some(Kind::Guide(h)) => return h.cursor(),
             Some(Kind::Caret) => return CursorIcon::Text,
             Some(_) => return CursorIcon::Crosshair,
             None => {}
         }
         if space || self.tool == Tool::Hand {
             return CursorIcon::Grab;
+        }
+        if let Some(h) = self.guide_at(pos, d, false).filter(|_| self.tool == Tool::Screen) {
+            return h.cursor();
         }
         if self.caret_at(d).is_some() {
             return CursorIcon::Text;
@@ -1036,6 +1078,9 @@ impl App {
                 }
                 if let Some((_, side)) = self.slice_at(pos) {
                     return if side % 2 == 0 { CursorIcon::ResizeColumn } else { CursorIcon::ResizeRow };
+                }
+                if let Some(h) = self.guide_at(pos, d, true) {
+                    return h.cursor();
                 }
                 if self.hover.is_some() { CursorIcon::Move } else { CursorIcon::Default }
             }
@@ -1354,6 +1399,7 @@ impl App {
             self.slice_overlay(q);
         }
         self.spot_overlay(q);
+        self.draw_guides(q, if let Some(Drag { kind: Kind::Guide(h), .. }) = &self.drag { Some(h) } else { None });
         let v = self.tabs[self.cur].view;
         for [a, b] in &self.guides {
             q.line_segment([v.to_screen(*a), v.to_screen(*b)], Pen::new(1.3, Color32::from_rgb(255, 79, 163)));

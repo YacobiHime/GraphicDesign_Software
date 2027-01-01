@@ -11,6 +11,7 @@ use gd_render::Renderer;
 
 use crate::{
     App, Ask, Dialog,
+    guides::Lay,
     library::Page,
     state::{Tab, Target, Tool},
 };
@@ -181,6 +182,9 @@ pub enum Cmd {
     NextVariant,
     PrevVariant,
     ExportVariants,
+    /// ガイド線を引く
+    Guide(Lay),
+    ShowGuides,
     /// 同じ加工を、ほかの絵にもする
     Batch,
     /// ここからの操作を手順にする・終える
@@ -312,7 +316,7 @@ pub const COMMANDS: &[Info] = &[
     i(Cmd::Save, "保存", "Ctrl+S", "上書き"),
     i(Cmd::SaveAs, "名前を付けて保存…", "Ctrl+Shift+S", "別名"),
     i(Cmd::BookBack, "見本帳から消した物を戻す", "", "元に戻す 復元 素材 見本"),
-    i(Cmd::LoadPack, "素材のファイルを読み込む…", "", "abr ase aco gpl grd pat csh svg ブラシ スウォッチ グラデーション パターン シェイプ 追加 インストール"),
+    i(Cmd::LoadPack, "素材のファイルを読み込む…", "", "abr ase aco gpl grd pat csh svg cube LUT 3D カラールックアップ 色の変換表 ブラシ スウォッチ グラデーション パターン シェイプ 追加 インストール"),
     i(Cmd::SaveTemplate, "ひな形として保存…", "", "テンプレート 雛形 使い回す 型"),
     i(Cmd::CloseTab, "作品を閉じる", "Ctrl+W", "タブ"),
     i(Cmd::NextTab, "次の作品を表示", "Ctrl+Tab", "タブ 切り替え"),
@@ -370,6 +374,14 @@ pub const COMMANDS: &[Info] = &[
     i(Cmd::SwapColors, "2つの色を入れ替える", "X", "描画色 背景色"),
     i(Cmd::LayersSide, "レイヤーの場所を左右入れ替える", "", "配置 パネル sai2"),
     i(Cmd::Look, "明るい配色・暗い配色", "", "テーマ ダーク ライト"),
+    i(Cmd::ShowGuides, "ガイド線を表示・隠す", "", "ガイド グリッド 補助線 定規 スナップ"),
+    i(Cmd::Guide(Lay::Center), "ガイド線：中央", "", "ガイド 真ん中 補助線 センター"),
+    i(Cmd::Guide(Lay::Thirds), "ガイド線：3等分", "", "ガイド 三分割 構図 グリッド 補助線"),
+    i(Cmd::Guide(Lay::Margin), "ガイド線：端から同じ幅", "", "ガイド 余白 マージン セーフエリア 補助線"),
+    i(Cmd::Guide(Lay::Columns), "ガイド線：列に分ける", "", "ガイド 段組み カラム グリッド 新規ガイドレイアウト 補助線"),
+    i(Cmd::Guide(Lay::Down), "ガイド線：縦に1本", "", "ガイド 新規ガイド 補助線 定規"),
+    i(Cmd::Guide(Lay::Across), "ガイド線：横に1本", "", "ガイド 新規ガイド 補助線 定規"),
+    i(Cmd::Guide(Lay::Clear), "ガイド線を全部消す", "", "ガイド 消去 補助線"),
     i(Cmd::Labels, "道具の名前を表示・隠す", "", "ラベル"),
     i(Cmd::Pro, "かんたん・くわしい", "", "詳細 数値"),
     i(Cmd::Find, "機能を探す", "Ctrl+K", "検索"),
@@ -409,7 +421,7 @@ pub const MENUS: &[(&str, &[Option<Cmd>])] = &[
     ("仕上げ", &[Some(Cmd::Book(Page::Finish)), None, Some(Cmd::Finish(FinishKind::Tint)), Some(Cmd::Finish(FinishKind::Map)), Some(Cmd::Finish(FinishKind::Wash)), None, Some(Cmd::Finish(FinishKind::Bloom)), Some(Cmd::Finish(FinishKind::Soft)), Some(Cmd::Finish(FinishKind::Rays)), Some(Cmd::Finish(FinishKind::Flare)), None, Some(Cmd::Finish(FinishKind::Edge)), Some(Cmd::Finish(FinishKind::Shift)), Some(Cmd::Finish(FinishKind::Grain)), None, Some(Cmd::LineTone)]),
     ("動き", &[Some(Cmd::Motion), Some(Cmd::Play), None, Some(Cmd::MotionSample)]),
     ("文字", &[Some(Cmd::Tool(Tool::Text)), Some(Cmd::EditText), None, Some(Cmd::Vertical), Some(Cmd::Ruby), None, Some(Cmd::Bend), Some(Cmd::Letters), Some(Cmd::Bounce), Some(Cmd::Level), None, Some(Cmd::ToShape(false)), Some(Cmd::ToShape(true))]),
-    ("表示", &[Some(Cmd::ZoomIn), Some(Cmd::ZoomOut), Some(Cmd::Fit), Some(Cmd::FitScreen), Some(Cmd::Actual), None, Some(Cmd::FlipView), Some(Cmd::ResetRotation), Some(Cmd::HidePanels), Some(Cmd::Books), None, Some(Cmd::LayersSide), Some(Cmd::Look), Some(Cmd::Labels), Some(Cmd::Pro)]),
+    ("表示", &[Some(Cmd::ZoomIn), Some(Cmd::ZoomOut), Some(Cmd::Fit), Some(Cmd::FitScreen), Some(Cmd::Actual), None, Some(Cmd::FlipView), Some(Cmd::ResetRotation), None, Some(Cmd::ShowGuides), Some(Cmd::Guide(Lay::Center)), Some(Cmd::Guide(Lay::Thirds)), Some(Cmd::Guide(Lay::Margin)), Some(Cmd::Guide(Lay::Columns)), Some(Cmd::Guide(Lay::Down)), Some(Cmd::Guide(Lay::Across)), Some(Cmd::Guide(Lay::Clear)), None, Some(Cmd::HidePanels), Some(Cmd::Books), None, Some(Cmd::LayersSide), Some(Cmd::Look), Some(Cmd::Labels), Some(Cmd::Pro)]),
     ("ヘルプ", &[Some(Cmd::Find), Some(Cmd::Keys), Some(Cmd::Practice), None, Some(Cmd::Inspect)]),
 ];
 
@@ -656,6 +668,8 @@ impl App {
             Cmd::MotionSample => return self.open_figure(),
             Cmd::Play => return self.play_stage(),
             Cmd::Look => return self.set.dark = !self.set.dark,
+            Cmd::ShowGuides => return self.set.guides.show = !self.set.guides.show,
+            Cmd::Guide(l) => return self.lay_guides(l),
             Cmd::Labels => return self.set.labels = !self.set.labels,
             Cmd::Pro => return self.set.pro = !self.set.pro,
             Cmd::LayersSide => return self.set.layers_left = !self.set.layers_left,

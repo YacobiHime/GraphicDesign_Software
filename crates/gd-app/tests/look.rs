@@ -754,6 +754,7 @@ fn pictures_of_batches() {
     s.run(Cmd::Record);
     if let Some(Dialog::Batch(b)) = &mut s.app().dialog {
         b.files = files.clone();
+        b.dir = Some("D:/絵/加工した絵".into());
     }
     s.wait("見本", |a| matches!(&a.dialog, Some(Dialog::Batch(b)) if b.has_sample()));
     s.shot(&d, "1-steps");
@@ -766,4 +767,33 @@ fn pictures_of_batches() {
     s.press("4枚を加工して書き出す");
     s.steps(200);
     s.shot(&d, "3-done");
+}
+
+/// ガイド線と、色の変換表。
+#[test]
+#[ignore = "人が見るための絵を作る"]
+fn pictures_of_guides() {
+    use gd_app::guides::Lay;
+    let Some((mut s, d)) = begin() else { return };
+    let mut doc = Document::new("一枚絵", 1280, 720, Some(Color::WHITE));
+    doc.screens[0].layers = art::art(&mut doc, 1.0);
+    s.open("一枚絵", doc);
+    s.run(Cmd::Fit);
+    s.run(Cmd::Guide(Lay::Thirds));
+    s.run(Cmd::Guide(Lay::Margin));
+    s.shot(&d, "4-guides");
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path().join("青い夜.cube");
+    let mut text = String::from("LUT_3D_SIZE 9\n");
+    for i in 0..729 {
+        let [r, g, b] = [i % 9, i / 9 % 9, i / 81].map(|v| v as f32 / 8.0);
+        text += &format!("{} {} {}\n", r * 0.45, g * 0.6, 0.15 + b * 0.8);
+    }
+    std::fs::write(&at, text).unwrap();
+    s.app().read_packs(vec![at]);
+    s.wait("読み込み", |a| !a.library.entries.is_empty());
+    let gd_app::library::Item::Finish(c) = s.app().library.entries[0].item.clone() else { panic!() };
+    s.app().put_finish("青い夜", &c);
+    s.steps(20);
+    s.shot(&d, "5-lut");
 }

@@ -1,8 +1,10 @@
 //! 絵の仕上げ。下にある絵の全体に掛けて、色味や光を変える。元の絵は変えない。
 
-use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
-use crate::{Adjust, BlendMode, Color, Fill, Stops};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use crate::{Adjust, BlendMode, Color, Fill, Lut, Stops};
 
 /// 仕上げの種類。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -29,9 +31,12 @@ pub enum FinishKind {
     Flare,
     /// 線の色を、下の塗りになじませる。線画をクリッピングの下地にして使う
     Trace,
+    /// 色の変換表（3D LUT）で、色を置き換える
+    Lut,
 }
 
 impl FinishKind {
+    /// それだけで使える物。変換表は、ファイルを読み込んで使うので入れない
     pub const ALL: [FinishKind; 11] = {
         use FinishKind::*;
         [Tint, Map, Wash, Bloom, Soft, Shift, Grain, Edge, Rays, Flare, Trace]
@@ -50,6 +55,7 @@ impl FinishKind {
             Rays => "差し込む光",
             Flare => "レンズの光",
             Trace => "線の色をなじませる",
+            Lut => "色の変換表",
         }
     }
     /// 足した時の合成モード。光は明るく重ねる。
@@ -103,6 +109,15 @@ pub struct Finish {
     pub from: f64,
     /// `Rays`: 筋のむら。`Shift`: 1なら周りほど強く、0なら全体を同じだけ。`Trace`: あざやかさ
     pub vary: f64,
+    /// `Lut`の表
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "table", deserialize_with = "own_table")]
+    pub lut: Option<Arc<Lut>>,
+}
+fn table<S: Serializer>(l: &Option<Arc<Lut>>, s: S) -> Result<S::Ok, S::Error> {
+    l.as_deref().serialize(s)
+}
+fn own_table<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Arc<Lut>>, D::Error> {
+    Option::<Lut>::deserialize(d).map(|l| l.map(Arc::new))
 }
 
 impl Default for Finish {
@@ -115,7 +130,7 @@ impl Finish {
     /// 種類ごとの、始めの形。画素の長さは、短い辺が1000pxの画面に合わせてある。
     pub fn new(kind: FinishKind) -> Self {
         use FinishKind::*;
-        let base = Finish { kind, fill: Fill::Solid(Color::WHITE), adjust: Adjust::default(), power: 0.6, size: 24.0, at: [0.5, 0.5], angle: 0.0, from: 0.0, vary: 0.0 };
+        let base = Finish { kind, fill: Fill::Solid(Color::WHITE), adjust: Adjust::default(), power: 0.6, size: 24.0, at: [0.5, 0.5], angle: 0.0, from: 0.0, vary: 0.0, lut: None };
         match kind {
             Tint => Finish { fill: Fill::grad(Color::hex(0x8f9fd0), Color::WHITE), power: 1.0, ..base },
             Map => Finish { fill: Fill::ramp(&[0x1c1e4a, 0xb0567a, 0xffe6b8].map(Color::hex)), power: 0.5, ..base },
@@ -132,6 +147,7 @@ impl Finish {
             Rays => Finish { fill: Fill::Solid(Color::hex(0xfff0cc)), at: [0.0, -0.35], angle: -32.0, from: 0.3, vary: 0.6, size: 1.2, ..base },
             Flare => Finish { fill: Fill::Solid(Color::hex(0xffe2b0)), at: [0.8, 0.15], size: 0.5, ..base },
             Trace => Finish { size: 8.0, from: 0.55, vary: 0.35, power: 0.85, ..base },
+            Lut => Finish { power: 1.0, ..base },
         }
     }
     /// 物を`k`倍にした時に、一緒に変わる長さ。

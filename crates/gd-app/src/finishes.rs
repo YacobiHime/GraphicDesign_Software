@@ -292,7 +292,7 @@ impl App {
                         rows.push(("色相", a.hue, -180.0, 180.0, "°", |f, v| f.adjust.hue = v));
                     }
                 }
-                Map | Wash => {}
+                Map | Wash | Lut => {}
                 Bloom => {
                     rows.push(long("光の広がり", 60.0));
                     rows.push(("光らせる明るさ", f.from * 100.0, 0.0, 100.0, "%以上", |f, v| f.from = v / 100.0));
@@ -349,6 +349,7 @@ impl App {
                 Edge | Flare | Rays => note(ui, "キャンバスの丸い印を引くと、場所を動かせます。"),
                 Trace => note(ui, "下の塗りの色を取って、線を染めます。塗りを直すと、線の色も変わります。"),
                 Map => note(ui, "左が暗い所、右が明るい所の色です。"),
+                Lut => note(ui, "読み込んだ表のとおりに、色を置き換えています。"),
                 _ => {}
             }
         });

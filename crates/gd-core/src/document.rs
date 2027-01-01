@@ -79,8 +79,27 @@ pub struct Screen {
     /// 動く立ち絵にするなら、その設定
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub motion: Option<Motion>,
+    /// 位置を揃えるための線
+    #[serde(default, skip_serializing_if = "Guides::is_empty")]
+    pub guides: Guides,
     /// 先頭が一番下
     pub layers: Vec<Layer>,
+}
+
+/// ガイド線。画面の左上からの位置で持つ。書き出す絵には入らない。
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Guides {
+    /// 縦の線
+    pub x: Vec<f64>,
+    /// 横の線
+    pub y: Vec<f64>,
+}
+impl Guides {
+    pub const NONE: Guides = Guides { x: vec![], y: vec![] };
+    pub fn is_empty(&self) -> bool {
+        self.x.is_empty() && self.y.is_empty()
+    }
 }
 
 /// 印刷のための情報。画面の大きさは、いつも画素で持つ。
@@ -772,7 +791,7 @@ fn place_in(list: &[Layer], id: Id, screen: Id, parent: Option<Id>) -> Option<Pl
 
 impl Document {
     pub fn new(name: &str, width: u32, height: u32, background: Option<Color>) -> Self {
-        let screen = Screen { id: 1, name: name.into(), pos: [0, 0], width, height, background, print: None, motion: None, layers: vec![] };
+        let screen = Screen { id: 1, name: name.into(), pos: [0, 0], width, height, background, print: None, motion: None, guides: Default::default(), layers: vec![] };
         Document { next_id: 2, screens: vec![screen], assets: BTreeMap::new() }
     }
 

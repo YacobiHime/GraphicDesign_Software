@@ -3,9 +3,10 @@
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
-use gd_core::{Color, Fill, Tile, brush::Nib};
+use gd_core::{Coat, Color, Fill, Finish, FinishKind, Tile, brush::Nib};
 use gd_io::{
     Error,
     pack::{PICTURES, Pack, Stuff, Want, is_pack, open_pack},
@@ -29,6 +30,7 @@ fn page_of(s: &Stuff) -> Page {
         Stuff::Tile { .. } => Page::Tile,
         Stuff::Figure(_) => Page::Figure,
         Stuff::Brush(_) => Page::Brush,
+        Stuff::Lut(_) => Page::Finish,
     }
 }
 
@@ -121,6 +123,10 @@ impl App {
                     Stuff::Color(c) => Item::Color(c),
                     Stuff::Ramp(f) => Item::Fill(f),
                     Stuff::Figure(s) => Item::Figure(*s),
+                    Stuff::Lut(l) => {
+                        let finish = Finish { lut: Some(Arc::new(l)), ..Finish::new(FinishKind::Lut) };
+                        Item::Finish(vec![Coat { name: f.name.clone(), finish, blend: Default::default(), opacity: 1.0 }])
+                    }
                     Stuff::Tile { width, height, pixels } => {
                         let id = self.library.add_picture(&f.name, width, height, pixels);
                         Item::Fill(Fill::Pattern { tile: Tile::Image(id), a: Color::WHITE, b: Color([0; 4]), size: width as f64, angle: 0.0 })

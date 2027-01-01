@@ -693,3 +693,33 @@ fn a_tile_that_cannot_be_read_comes_back() {
     let (l, said) = Library::load(dir.path(), &Default::default());
     assert_eq!((l.entries.len(), l.pictures.contains_key(&id), said), (4, true, None));
 }
+
+/// .cubeを読み込み、見本帳から掛けて、保存して開き直す。
+#[test]
+fn color_tables_become_finishes() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path().join("あおみ.cube");
+    let rows: String = (0..8).map(|i| format!("{} {} {}\n", i & 1, i >> 1 & 1, 1)).collect();
+    std::fs::write(&at, format!("TITLE \"Untitled\"\nLUT_3D_SIZE 2\n{rows}")).unwrap();
+    let bad = dir.path().join("だめ.cube");
+    std::fs::write(&bad, "LUT_3D_SIZE 2\n0 0 0\n").unwrap();
+    let keep = dir.path().join("set");
+    let mut s = start(Some(&keep));
+    s.open("絵", page(vec![shape(5, 0.0, 0.0, 640.0, 400.0, 0x804020)]));
+    s.app().read_packs(vec![at, bad]);
+    s.wait("読み込み", |a| a.library.entries.len() == 1);
+    assert!(matches!(&s.app().dialog, Some(gd_app::Dialog::Message { text, .. }) if text.contains("だめ.cube") && text.contains("色の数")));
+    s.app().dialog = None;
+    let e = s.app().library.entries[0].clone();
+    assert_eq!((e.name.as_str(), e.item.page()), ("あおみ", Some(Page::Finish)));
+    let gd_app::library::Item::Finish(coats) = &e.item else { panic!() };
+    s.app().put_finish(&e.name, coats);
+    let draw = |d: &Document| gd_render::Renderer::new(test_fonts()).scenes(d).remove(0).flatten()[..4].to_vec();
+    assert_eq!(draw(s.doc()), [0x80, 0x40, 255, 255]);
+    let file = dir.path().join("a.gda");
+    gd_io::Saver::default().save(s.doc(), &file, None).unwrap();
+    assert!(gd_io::load(&file).unwrap().document.screens == s.doc().screens);
+    s.app().jobs.flush();
+    drop(s);
+    assert!(start(Some(&keep)).app().library.entries[0].item == e.item);
+}

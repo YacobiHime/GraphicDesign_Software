@@ -9,6 +9,7 @@ pub mod cutout;
 pub mod dialogs;
 mod fills;
 mod finishes;
+pub mod guides;
 mod icons;
 pub mod jobs;
 pub mod keys;

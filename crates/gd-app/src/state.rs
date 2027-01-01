@@ -782,6 +782,7 @@ pub struct Settings {
     pub use_rub: bool,
     /// ブラシごとに、選んだ時の設定と、変えた後の設定
     pub kept: std::collections::BTreeMap<String, (BrushSet, BrushSet)>,
+    pub guides: GuideSet,
     /// まとめて加工の書き出し方
     pub batch: crate::batch::BatchSet,
     /// 変形の道具
@@ -825,6 +826,7 @@ impl Default for Settings {
             rub: None,
             use_rub: false,
             kept: Default::default(),
+            guides: Default::default(),
             batch: Default::default(),
             warp: Default::default(),
             region_shape: 0,
@@ -879,4 +881,20 @@ pub struct Thumbs {
     pub stretched: Option<(u64, Layer, Option<eframe::egui::TextureHandle>)>,
     /// 今の絵で試した、仕上げの見本
     pub tries: crate::finishes::Tries,
+}
+
+/// ガイド線の引き方と、見せるかどうか。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GuideSet {
+    pub show: bool,
+    pub margin: f64,
+    pub columns: u32,
+    /// 列と列の間
+    pub gap: f64,
+}
+impl Default for GuideSet {
+    fn default() -> Self {
+        GuideSet { show: true, margin: 40.0, columns: 3, gap: 20.0 }
+    }
 }

@@ -14,7 +14,7 @@ use ag_psd::{
     reader::{PsdReader, read_pattern},
 };
 use gd_core::{
-    Color, Fill, Shape, Stops,
+    Color, Fill, Lut, Shape, Stops,
     brush::{Nib, Stamp},
     kurbo::{Affine, BezPath, Cap, Join, PathEl, Point, Shape as _, Stroke, StrokeOpts, stroke},
 };
@@ -41,6 +41,8 @@ pub enum Stuff {
     },
     Figure(Box<Shape>),
     Brush(Box<Pen>),
+    /// 色の変換表
+    Lut(Lut),
 }
 /// 読み込んだブラシ。割合はどれも0〜1。
 #[derive(Clone, Debug)]
@@ -74,7 +76,7 @@ pub enum Want {
 }
 
 /// 素材だけのファイル
-pub const PACKS: &[&str] = &["abr", "ase", "aco", "gpl", "grd", "pat", "csh", "svg"];
+pub const PACKS: &[&str] = &["abr", "ase", "aco", "gpl", "grd", "pat", "csh", "svg", "cube"];
 /// 素材としても使える、ふつうの絵
 pub const PICTURES: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp"];
 
@@ -111,6 +113,7 @@ pub fn open_pack(path: &Path, want: Want) -> Result<Pack> {
             "pat" => patterns(&bytes),
             "csh" => figures(&bytes),
             "svg" => drawing(&bytes, &stem),
+            "cube" => table(&bytes, &stem),
             _ => Err("この種類の素材は読めません".into()),
         };
         // 壊れたファイルでは、読む部品が途中で止まることがある
@@ -141,6 +144,12 @@ fn tidy(s: &str) -> String {
 }
 
 type Read<T> = std::result::Result<T, String>;
+
+fn table(b: &[u8], stem: &str) -> Read<Pack> {
+    let (_, l) = Lut::read_cube(&String::from_utf8_lossy(b))?;
+    // 中の名前は「Untitled」や作ったソフトの名前のことが多いので、ファイルの名前にする
+    Ok(Pack { list: vec![Found { name: stem.into(), group: String::new(), stuff: Stuff::Lut(l) }], ..Default::default() })
+}
 fn odd(e: impl std::fmt::Display) -> String {
     format!("中身の形が、知っている物と違います（{e}）")
 }

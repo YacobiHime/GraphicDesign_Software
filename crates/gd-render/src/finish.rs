@@ -133,6 +133,14 @@ impl Ready {
                 let t = step(luma(&bare(p)));
                 [t[0], t[1], t[2], t[3] * power]
             }),
+            FinishKind::Lut => {
+                if let Some(l) = &self.f.lut {
+                    each(&mut |_, p| {
+                        let [r, g, b] = l.apply(bare(p));
+                        [r, g, b, power]
+                    })
+                }
+            }
             FinishKind::Wash => {
                 let to = Affine::translate((a.x as f64 * k as f64, (a.y as f64 + row as f64) * k as f64)) * Affine::scale(k as f64);
                 let fill = if let Fill::Pattern { b, .. } = self.f.fill { Fill::Solid(b) } else { self.f.fill };
