@@ -5,6 +5,7 @@ mod picture;
 mod project;
 mod psd;
 mod watch;
+pub mod workspace;
 
 pub use picture::{Format, Picture, is_picture, open_picture, png, read_stable, write_picture, write_png, write_whole};
 pub use project::{EXTENSION, Loaded, Saver, load, preview, sources};

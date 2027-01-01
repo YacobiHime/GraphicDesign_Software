@@ -298,6 +298,10 @@ pub struct Tab {
     pub game_dir: Option<PathBuf>,
     /// この作品の、差分の書き出し先
     pub variant_dir: Option<PathBuf>,
+    /// 作業の中の作品で、変えた書き出し先
+    pub out_dir: Option<PathBuf>,
+    /// 作業のフォルダ。作業の中の作品でなければNone
+    pub work: Option<PathBuf>,
     /// レイヤーの一覧で、選んだ行が見えるように動かす
     pub reveal: bool,
 }
@@ -330,6 +334,8 @@ impl Tab {
             restored: None,
             game_dir: None,
             variant_dir: None,
+            out_dir: None,
+            work: None,
             reveal: false,
         }
     }
@@ -761,6 +767,17 @@ pub struct Settings {
     pub pro: bool,
     pub sai: Option<PathBuf>,
     pub recent: Vec<PathBuf>,
+    /// 作業のフォルダ。最後に触った物が先頭
+    pub works: Vec<PathBuf>,
+    /// 新しい作業を置く場所。Noneならピクチャの中
+    pub work_dir: Option<PathBuf>,
+    /// 全部の道具を出す作業
+    pub all_tools: std::collections::BTreeSet<gd_core::work::Kind>,
+    pub coach: crate::hub::Place,
+    /// 案内を、手順だけの細い形にするか。いつも手前に出すか
+    pub coach_slim: bool,
+    pub coach_top: bool,
+    pub coach_line_up: bool,
     pub font: Option<String>,
     pub export: ExportSettings,
     /// ゲームの素材の書き出し方
@@ -813,6 +830,13 @@ impl Default for Settings {
             pro: false,
             sai: None,
             recent: vec![],
+            works: vec![],
+            work_dir: None,
+            all_tools: Default::default(),
+            coach: Default::default(),
+            coach_slim: false,
+            coach_top: false,
+            coach_line_up: true,
             font: None,
             export: ExportSettings::default(),
             game: Default::default(),
@@ -871,6 +895,13 @@ impl Settings {
         self.recent.retain(|r| r != p);
         self.recent.insert(0, p.to_owned());
         self.recent.truncate(12);
+    }
+    pub fn remember_work(&mut self, p: &Path) {
+        self.works.retain(|r| r != p);
+        self.works.insert(0, p.to_owned());
+    }
+    pub fn work_base(&self) -> PathBuf {
+        self.work_dir.clone().unwrap_or_else(|| crate::dialogs::pictures_dir().unwrap_or_default().join("グラフィックソフト"))
     }
 }
 

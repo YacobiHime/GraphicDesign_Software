@@ -11,12 +11,14 @@ use crate::{
     commands::{self, COMMANDS, Cmd},
     jobs::{How, Output, file_name},
     start::NewDoc,
-    theme::{bold, checker, font, icon, pal},
+    theme::{bold, checker, font, pal},
     widgets::*,
 };
 
 pub enum Dialog {
     New(NewDoc),
+    /// 作業を始める前の設定
+    Begin(crate::hub::Begin),
     /// ひな形として保存する作品と、その名前
     Template {
         uid: u64,
@@ -152,43 +154,18 @@ impl App {
             });
             ui.add_space(14.0);
         }
-        ui.label(RichText::new("何から始めますか").font(bold(20.0)));
-        ui.add_space(8.0);
-        let starts = [
-            ("image", "sai2の絵に文字や加工を入れる", "PSDやPNGの絵を開いて、すぐに文字を置けます", 0),
-            ("star", "ひな形から作る", "動画の表紙、お知らせ、漫画など。文字と絵を入れ替えるだけです", 2),
-            ("board", "ゲームの画面やUIを作る", "大きさを選んで、タイトル画面やボタンを作ります", 1),
-            ("person", "動く立ち絵を作る", "分けて描いた絵に、まばたきや髪の揺れを付けます", 4),
-            ("check", "練習用の作品で試す", "触って覚えられる見本です。壊しても大丈夫です", 3),
-        ];
+        self.home_works(ui, run);
         let w = (ui.available_width() - 48.0) / 5.0;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 12.0;
-            for (i, name, text, n) in starts {
-                let res = card(ui, vec2(w, 138.0), false, name, |ui, r| {
-                    icon(ui.painter(), i, r.min + vec2(28.0, 30.0), 30.0, q.acc);
-                    let body = Rect::from_min_max(r.min + vec2(14.0, 54.0), r.max - vec2(12.0, 8.0));
-                    let h = text_in(ui, body, name, bold(14.0), q.ink);
-                    text_in(ui, body.with_min_y(body.top() + h + 5.0), text, font(12.0), q.sub);
-                });
-                if res.clicked() {
-                    match n {
-                        0 => self.ask = Some(Ask::Open),
-                        1 => self.open_new("ゲーム"),
-                        2 => self.open_new("SNS・Web"),
-                        4 => *run = Some(Cmd::Motion),
-                        _ => *run = Some(Cmd::Practice),
-                    }
-                }
-            }
-        });
         ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            if primary(ui, "新規作成…").clicked() {
+        ui.horizontal_wrapped(|ui| {
+            if button(ui, "新規作成…").clicked() {
                 *run = Some(Cmd::New);
             }
             if button(ui, "開く…").clicked() {
                 *run = Some(Cmd::Open);
+            }
+            if button(ui, "練習用の作品で試す").clicked() {
+                *run = Some(Cmd::Practice);
             }
             if button(ui, "まとめて加工…").clicked() {
                 *run = Some(Cmd::Batch);
@@ -199,14 +176,16 @@ impl App {
             if button(ui, "動作確認…").clicked() {
                 *run = Some(Cmd::Inspect);
             }
-            if !self.tabs.is_empty() && button(ui, "編集中の作品に戻る").clicked() {
+            if !self.tabs.is_empty() && primary(ui, "編集中の作品に戻る").clicked() {
                 self.home = false;
             }
         });
+        self.home_resume(ui);
         ui.add_space(22.0);
         ui.label(RichText::new("最近の作品").font(bold(15.0)));
         ui.add_space(6.0);
-        let list: Vec<PathBuf> = self.set.recent.clone();
+        // 作業の中の作品は、上の「続きから」に出ている
+        let list: Vec<PathBuf> = self.set.recent.iter().filter(|p| !self.set.works.iter().any(|w| p.starts_with(w))).cloned().collect();
         if list.is_empty() {
             note(ui, "まだありません。PSDやPNGの絵を、このウィンドウへドラッグしても始められます。");
         }
@@ -269,6 +248,7 @@ impl App {
         let mut keep = true;
         match &mut d {
             Dialog::New(n) => keep = self.new_dialog(ctx, n),
+            Dialog::Begin(b) => keep = self.begin_dialog(ctx, b),
             Dialog::Template { uid, name } => keep = self.template_dialog(ctx, *uid, name),
             Dialog::Export(e) => keep = self.export_dialog(ctx, e),
             Dialog::Find { query, at } => keep = self.find_dialog(ctx, query, at),
@@ -332,9 +312,12 @@ impl App {
     pub fn outputs(&self, skip: &[Id]) -> Vec<(Id, PathBuf, (u32, u32))> {
         let Some(t) = self.tab() else { return vec![] };
         let x = &self.set.export;
-        let dir = x
-            .dir
+        // 作業のフォルダがあれば、その中の「書き出し」。変えた時は、その作品だけに効く
+        let dir = t
+            .out_dir
             .clone()
+            .or_else(|| self.work_outputs())
+            .or_else(|| x.dir.clone())
             .or_else(|| t.path.as_ref().and_then(|p| p.parent()).map(PathBuf::from))
             .or_else(|| gd_io::sources(&t.doc).first().and_then(|p| p.parent()).map(PathBuf::from))
             .or_else(pictures_dir)
@@ -527,7 +510,11 @@ impl App {
                             },
                         );
                         let dim = if self.enabled(i.cmd) { 1.0 } else { 0.6 };
-                        ui.painter().text(r.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, i.name, font(13.0), if on { c.accink } else { c.ink }.gamma_multiply(dim));
+                        let at =
+                            ui.painter().text(r.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, i.name, font(13.0), if on { c.accink } else { c.ink }.gamma_multiply(dim));
+                        if !self.cmd_shown(i.cmd) && at.right() + 210.0 < r.right() {
+                            ui.painter().text(at.right_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, "この手順にはない機能", font(11.0), if on { c.accink } else { c.sub });
+                        }
                         ui.painter().text(r.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, self.set.keys.show(i.cmd), font(12.0), if on { c.accink } else { c.sub });
                         res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, i.name));
                         if on && ui.input(|i| i.key_pressed(Key::ArrowDown) || i.key_pressed(Key::ArrowUp)) {
@@ -591,6 +578,25 @@ impl App {
                     });
                     ui.end_row();
                     let s = &mut self.set;
+                    ui.label("案内");
+                    ui.vertical(|ui| {
+                        use crate::hub::Place;
+                        let list = [(Place::Window, "別の窓"), (Place::Side, "作業の窓の中"), (Place::Off, "出さない")];
+                        if let Some(n) = seg(ui, &list.map(|l| (l.1, "")), list.iter().position(|l| l.0 == s.coach).unwrap_or(0), None) {
+                            s.coach = list[n].0;
+                        }
+                        ui.checkbox(&mut s.coach_line_up, "案内の窓を出す時に、重ならないように並べる");
+                    });
+                    ui.end_row();
+                    ui.label("作業の置き場所");
+                    ui.vertical(|ui| {
+                        ui.set_max_width(380.0);
+                        elided(ui, s.work_base().display().to_string());
+                        if button(ui, "場所を変える…").clicked() {
+                            self.ask = Some(Ask::WorkBase);
+                        }
+                    });
+                    ui.end_row();
                     ui.label("自動の控え");
                     ui.vertical(|ui| {
                         let list = [1, 3, 5, 10];

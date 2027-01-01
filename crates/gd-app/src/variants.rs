@@ -191,7 +191,7 @@ impl App {
             return d.clone();
         }
         let near = t.path.clone().or_else(|| gd_io::sources(&t.doc).into_iter().next()).and_then(|p| p.parent().map(Path::to_owned));
-        near.or_else(crate::dialogs::pictures_dir).unwrap_or_default().join(gd_export::safe_name(&format!("{}_差分", t.name), "差分"))
+        self.work_outputs().or(near).or_else(crate::dialogs::pictures_dir).unwrap_or_default().join(gd_export::safe_name(&format!("{}_差分", t.name), "差分"))
     }
     /// 画面が何枚もある時は、画面の名前も付ける。
     fn variant_base(&self) -> String {

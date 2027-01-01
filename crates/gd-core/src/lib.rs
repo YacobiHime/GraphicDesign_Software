@@ -22,6 +22,7 @@ mod tile;
 mod transform;
 mod variant;
 mod warp;
+pub mod work;
 
 pub use blend::BlendMode;
 pub use cells::*;

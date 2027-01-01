@@ -162,14 +162,48 @@ fn the_side_can_be_divided_by_hand() {
 fn the_sample_figure_is_offered_at_once() {
     for size in SIZES {
         let mut s = small(size);
+        let dir = tempfile::tempdir().unwrap();
+        s.app().set.work_dir = Some(dir.path().into());
         s.run(Cmd::Home);
         s.steps(3);
-        let card = s.h.get_all_by_label_contains("動く立ち絵を作る").next().unwrap();
-        card.click();
+        s.press("動く立ち絵を作る");
+        s.press("これから描く");
+        s.shown("この設定で始める");
+        s.press("この設定で始める");
         s.steps(5);
         s.shown("見本の人で試す");
         s.press("見本の人で試す");
         s.steps(3);
         assert!(s.app().stage.is_some() && !s.tab().doc.screens[0].layers.is_empty());
+    }
+}
+
+#[test]
+fn a_work_can_be_started_and_followed() {
+    use gd_app::hub::{Begin, Place};
+    use gd_core::work::Kind;
+    for size in SIZES {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = small(size);
+        s.app().set.work_dir = Some(dir.path().into());
+        s.app().set.coach = Place::Side;
+        for k in Kind::ALL.into_iter().filter(|k| k.planned().is_none()) {
+            s.app().home = true;
+            s.app().dialog = Some(gd_app::Dialog::Begin(Begin::new(k)));
+            s.steps(4);
+            let b = s.h.get_by_label("この設定で始める");
+            b.scroll_to_me();
+            s.steps(20);
+            s.shown("この設定で始める");
+            s.app().dialog = None;
+            s.steps(2);
+        }
+        s.app().begin_work(&Begin::new(Kind::Logo));
+        s.wait("保存", |a| a.jobs.saving == 0);
+        for n in ["戻る", "飛ばす", "次へ：形", "書き出し", "ほかの道具も出す"] {
+            s.shown(n);
+        }
+        // 案内の中で、ボタンが重ならない
+        assert!(s.place("飛ばす").right() < s.place("次へ：形").left());
     }
 }

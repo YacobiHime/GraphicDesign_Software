@@ -372,7 +372,8 @@ fn layered(at: &std::path::Path, hair: [u8; 3]) {
 #[ignore = "人が見るための絵を作る"]
 fn walk_for_a_game() {
     let Some((mut s, data)) = begin(NOTE, "ゲーム") else { return };
-    s.part("ゲームの画面やUI");
+    s.press("自由に作る");
+    s.press("ゲーム");
     s.shot("新規作成");
     s.tap("白紙 ゲーム画面（HD）");
     s.press("この大きさで作る");
@@ -413,7 +414,7 @@ fn walk_for_a_game() {
 #[ignore = "人が見るための絵を作る"]
 fn walk_to_move() {
     let Some((mut s, data)) = begin(NOTE, "動く") else { return };
-    s.part("動く立ち絵を作る");
+    s.run(gd_app::commands::Cmd::Motion);
     s.shot("準備");
     s.tap("見本の人で試す");
     s.wait("準備", |a| a.stage.as_ref().is_some_and(|s| s.settled()));
@@ -430,4 +431,54 @@ fn walk_to_move() {
     s.shot("編集に戻った");
     s.say();
     let _ = data;
+}
+
+/// 作業を選び、案内に沿って進め、続きから再開する
+#[test]
+#[ignore = "人が見るための絵を作る"]
+fn walk_with_the_guide() {
+    use gd_app::{
+        Dialog,
+        hub::{Act, Place},
+    };
+    let Some((mut s, data)) = begin(vec2(1360.0, 800.0), "案内") else { return };
+    s.app().set.work_dir = Some(data.path().join("作業"));
+    s.app().set.coach = Place::Side;
+    s.shot("ホーム");
+    s.press("ロゴを作る");
+    if let Some(Dialog::Begin(b)) = &mut s.app().dialog {
+        b.words = "猫の将棋".into();
+    }
+    s.shot("ロゴの設定");
+    s.press("この設定で始める");
+    s.wait("保存", |a| a.jobs.saving == 0);
+    s.shot("文字");
+    s.press("次へ：形");
+    s.press("飛ばす");
+    s.app().heed_all(vec![Act::Show("スタイル")]);
+    s.shot("場所を見る");
+    s.app().heed_all(vec![Act::Next, Act::Next]);
+    s.steps(200);
+    s.shot("できあがり");
+    s.app().set.coach = Place::Window;
+    s.app().heed_all(vec![Act::Go(2)]);
+    s.shot("別の窓");
+    s.app().heed_all(vec![Act::Slim]);
+    s.steps(20);
+    s.shot("細い窓");
+    s.app().heed_all(vec![Act::List]);
+    s.wait("見本", |_| true);
+    s.shot("続きから");
+    s.press("完成品に仕上げる");
+    s.shot("完成品の設定");
+    s.press("この設定で始める");
+    s.wait("保存", |a| a.jobs.saving == 0);
+    s.app().set.coach = Place::Side;
+    s.app().set.coach_slim = false;
+    s.shot("完成品");
+    let mut b = gd_app::hub::Begin::new(gd_core::work::Kind::Puppet);
+    b.pick = 1;
+    s.app().begin_work(&b);
+    s.wait("保存", |a| a.jobs.saving == 0);
+    s.shot("立ち絵");
 }

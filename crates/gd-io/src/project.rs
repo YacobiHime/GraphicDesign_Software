@@ -12,7 +12,7 @@ use gd_core::{Asset, Cells, Content, Cutout, Document, Warped};
 use serde::{Deserialize, Serialize};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
-use crate::{Error, Picture, Result, file_error, picture, psd};
+use crate::{Error, Picture, Result, file_error, picture, psd, workspace};
 
 /// 仮の拡張子。名前が決まったら変える
 pub const EXTENSION: &str = "gda";
@@ -220,10 +220,13 @@ pub fn load(path: &Path) -> Result<Loaded> {
     let mut missing = vec![];
     let mut moved = HashMap::new();
     for p in psd::sources(&doc) {
-        if p.exists() {
+        let link = h.links.get(&p);
+        let own = link.and_then(|r| workspace::beside(dir, r)).filter(|q| q.exists());
+        // 作業のフォルダごと写した時は、元のフォルダではなく、一緒に写した絵を使う
+        if p.exists() && own.as_ref().is_none_or(|q| *q == p) {
             continue;
         }
-        match h.links.get(&p).map(|r| dir.join(r)).filter(|q| q.exists()) {
+        match own.or_else(|| link.map(|r| dir.join(r)).filter(|q| q.exists())) {
             Some(q) => drop(moved.insert(p, q)),
             None => missing.push(p),
         }

@@ -332,21 +332,46 @@ pub fn chip(ui: &mut Ui, fill: &Fill, on: bool, name: &str) -> Response {
     tip(named(res, ui, on, &label), Tip { name: &label, help: "押すと、カラーサークルで変えられます", ..Default::default() })
 }
 
+/// 「場所を見る」で光らせる所を、覚えておく。
+pub fn mark(ctx: &egui::Context, name: &str, r: Rect) {
+    if r.is_positive() {
+        let now = ctx.cumulative_pass_nr();
+        ctx.data_mut(|d| d.insert_temp(Id::unique(("spot", name)), (r, now)));
+    }
+}
+/// 今の画面に出ている、`name`の場所。
+pub fn marked(ctx: &egui::Context, name: &str) -> Option<Rect> {
+    let (r, at) = ctx.data(|d| d.get_temp::<(Rect, u64)>(Id::unique(("spot", name))))?;
+    (at + 1 >= ctx.cumulative_pass_nr()).then_some(r)
+}
+/// 「場所を見る」で頼まれた、まだ見える所へ送っていない見出し。
+pub fn seek_id() -> Id {
+    Id::unique("seek")
+}
+
 /// 見出しの付いた区切り。右端に置くボタンの名前を渡すと、押された時にtrueを返す。
 pub fn section(ui: &mut Ui, title: &str, action: Option<&str>, add: impl FnOnce(&mut Ui)) -> bool {
     let p = pal(ui);
     let mut hit = false;
     ui.add_space(5.0);
-    ui.horizontal(|ui| {
+    let head = ui.horizontal(|ui| {
         ui.label(RichText::new(title).font(bold(13.0)));
         if let Some(a) = action {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| hit = quiet(ui, a).clicked());
         }
     });
+    let head = head.response.rect;
     add(ui);
     ui.add_space(7.0);
     let r = ui.available_rect_before_wrap();
     ui.painter().hline(r.x_range().expand(12.0), r.top() - 2.0, Stroke::new(1.0, p.soft));
+    let all = Rect::from_min_max(head.min, Pos2::new(r.right().max(head.right()), r.top() - 6.0));
+    mark(ui.ctx(), title, all.intersect(ui.clip_rect()));
+    if ui.data(|d| d.get_temp::<String>(seek_id())).is_some_and(|s| s == title) {
+        ui.scroll_to_rect(all, Some(egui::Align::Center));
+        ui.data_mut(|d| d.remove::<String>(seek_id()));
+        ui.ctx().request_repaint();
+    }
     hit
 }
 

@@ -33,7 +33,7 @@ impl App {
             return d;
         }
         let near = t.path.clone().or_else(|| gd_io::sources(&t.doc).into_iter().next()).and_then(|p| p.parent().map(Path::to_owned));
-        near.or_else(crate::dialogs::pictures_dir).unwrap_or_default().join(gd_export::safe_name(&format!("{}_素材", t.name), "素材"))
+        self.work_outputs().or(near).or_else(crate::dialogs::pictures_dir).unwrap_or_default().join(gd_export::safe_name(&format!("{}_素材", t.name), "素材"))
     }
     pub fn set_game_dir(&mut self, dir: PathBuf) {
         let Some(t) = self.tabs.get_mut(self.cur) else { return };

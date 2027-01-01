@@ -290,6 +290,9 @@ impl App {
             | Cmd::New
             | Cmd::Open
             | Cmd::Home
+            | Cmd::Coach
+            | Cmd::NextStep
+            | Cmd::Renew
             | Cmd::Settings
             | Cmd::Find
             | Cmd::Keys
@@ -591,31 +594,37 @@ impl App {
     fn stage_side(&mut self, ui: &mut Ui, s: &mut Stage) -> bool {
         let p = pal(ui);
         let mut leave = false;
+        let led = self.coach_on() && self.job().is_some_and(|j| j.1.kind == gd_core::work::Kind::Puppet);
         egui::Frame::new().inner_margin(egui::Margin { left: 14, right: 8, top: 8, bottom: 2 }).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("動く立ち絵").font(bold(16.0)));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| leave = button(ui, "編集に戻る").clicked());
             });
-            ui.add_space(6.0);
-            self.step_row(ui, s);
+            // 手順と「次へ」は、案内の方に出る
+            if !led {
+                ui.add_space(6.0);
+                self.step_row(ui, s);
+            }
         });
-        egui::Panel::bottom("stage-next").exact_size(52.0).frame(egui::Frame::new().fill(p.head).inner_margin(egui::Margin::symmetric(14, 11))).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                if s.step > 0 && button(ui, "前へ").clicked() {
-                    s.go(s.step - 1);
-                }
-                let ready = s.step > 0 || self.tabs[self.cur].doc.screen(s.screen).is_some_and(|s| !s.layers.is_empty());
-                if s.step == OUT {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.out_button(ui, s));
-                } else {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add_enabled_ui(ready, |ui| primary(ui, &format!("次へ：{}", STEPS[s.step + 1]))).inner.clicked() {
-                            s.go(s.step + 1);
-                        }
-                    });
-                }
+        if !led || s.step == OUT {
+            egui::Panel::bottom("stage-next").exact_size(52.0).frame(egui::Frame::new().fill(p.head).inner_margin(egui::Margin::symmetric(14, 11))).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if !led && s.step > 0 && button(ui, "前へ").clicked() {
+                        s.go(s.step - 1);
+                    }
+                    let ready = s.step > 0 || self.tabs[self.cur].doc.screen(s.screen).is_some_and(|s| !s.layers.is_empty());
+                    if s.step == OUT {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.out_button(ui, s));
+                    } else {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.add_enabled_ui(ready, |ui| primary(ui, &format!("次へ：{}", STEPS[s.step + 1]))).inner.clicked() {
+                                s.go(s.step + 1);
+                            }
+                        });
+                    }
+                });
             });
-        });
+        }
         ScrollArea::vertical().id_salt(("stage", s.step)).auto_shrink([false, false]).show(ui, |ui| {
             egui::Frame::new().inner_margin(egui::Margin { left: 14, right: 14, top: 6, bottom: 14 }).show(ui, |ui| match s.step {
                 0 => self.ready_step(ui, s),
@@ -1197,7 +1206,7 @@ impl App {
         }
         let Some(t) = self.tab() else { return PathBuf::new() };
         let near = t.path.clone().or_else(|| gd_io::sources(&t.doc).into_iter().next()).and_then(|p| p.parent().map(Path::to_owned));
-        near.or_else(crate::dialogs::pictures_dir).unwrap_or_default().join(gd_export::safe_name(&format!("{}_動き", t.name), "動き"))
+        self.work_outputs().or(near).or_else(crate::dialogs::pictures_dir).unwrap_or_default().join(gd_export::safe_name(&format!("{}_動き", t.name), "動き"))
     }
     fn chosen_takes(&self, s: &Stage) -> Vec<Take> {
         let own = motion_of(&self.tabs[self.cur].doc, s.screen).takes;

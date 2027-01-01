@@ -429,6 +429,7 @@ pub fn book_button(ui: &mut Ui, on: bool) -> Response {
     let (bg, ink) = if on { (p.accbg, p.accink) } else { (p.soft, p.ink) };
     let b = ui.add(egui::Button::new(RichText::new("見本帳").size(12.0).color(ink)).fill(bg).min_size(vec2(0.0, 22.0)));
     b.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, "見本帳"));
+    crate::widgets::mark(ui.ctx(), "見本帳", b.rect);
     tip(
         b,
         Tip {

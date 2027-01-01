@@ -10,9 +10,11 @@ pub mod dialogs;
 mod fills;
 mod finishes;
 pub mod guides;
+pub mod hub;
 mod icons;
 pub mod jobs;
 pub mod keys;
+pub mod lessons;
 mod letters;
 pub mod library;
 pub mod licenses;
@@ -91,6 +93,10 @@ pub enum Ask {
     BatchFiles,
     BatchFolder,
     BatchDir,
+    /// 作業を始める絵
+    BeginFiles,
+    /// 作業のフォルダを置く場所
+    WorkBase,
 }
 
 /// 練習の手順の数
@@ -213,6 +219,8 @@ pub struct App {
     pub record: Option<batch::Record>,
     /// 残した手順
     pub shelf: batch::Shelf,
+    /// 案内と、開いている作業
+    pub coach: hub::Coach,
     pub practice: Option<(u64, [bool; STEPS])>,
     thumbs: Thumbs,
     previews: HashMap<PathBuf, Preview>,
@@ -306,6 +314,7 @@ impl App {
             stage: None,
             record: None,
             shelf: Default::default(),
+            coach: Default::default(),
             practice: None,
             thumbs: Thumbs::default(),
             previews: HashMap::new(),
@@ -463,7 +472,24 @@ impl App {
                     d = d.set_directory(dir);
                 }
                 if let Some(p) = d.pick_folder() {
-                    self.set.export.dir = Some(p);
+                    let job = self.job().is_some();
+                    match self.tabs.get_mut(self.cur).filter(|_| job) {
+                        Some(t) => t.out_dir = Some(p),
+                        None => self.set.export.dir = Some(p),
+                    }
+                }
+            }
+            Ask::BeginFiles => {
+                let puppet = matches!(&self.dialog, Some(Dialog::Begin(b)) if b.kind == gd_core::work::Kind::Puppet);
+                let d = d.set_title("絵を選ぶ").add_filter("絵", if puppet { &pictures[..2] } else { &pictures });
+                let f = if puppet { d.pick_file().map(|f| vec![f]) } else { d.pick_files() };
+                if let (Some(Dialog::Begin(b)), Some(f)) = (&mut self.dialog, f) {
+                    b.files = f;
+                }
+            }
+            Ask::WorkBase => {
+                if let Some(p) = d.set_title("作業のフォルダを置く場所").pick_folder() {
+                    self.set.work_dir = Some(p);
                 }
             }
             Ask::BatchFiles | Ask::BatchFolder | Ask::BatchDir => self.ask_batch(d, &a),
@@ -489,7 +515,9 @@ impl App {
                 self.read_files(f.into_iter().collect(), How::Motion);
             }
             Ask::Draft => {
-                let f = d.set_title("下書きのPSDを置く場所").add_filter("PSD", &["psd"]).set_file_name("立ち絵.psd").save_file();
+                let d = d.set_title("下書きのPSDを置く場所").add_filter("PSD", &["psd"]).set_file_name("立ち絵.psd");
+                let d = self.job().map(|j| j.0.join(gd_io::workspace::MATERIALS)).into_iter().fold(d, |d, n| d.set_directory(n));
+                let f = d.save_file();
                 f.into_iter().for_each(|p| self.save_draft(p));
             }
             Ask::MotionDir => {
@@ -502,7 +530,10 @@ impl App {
             }
             Ask::ExportSelected => {
                 let name = self.tab().and_then(|t| Some(t.doc.layer_name(t.doc.layer(*t.sel.first()?)?))).unwrap_or_default();
-                let f = d
+                let f = self
+                    .work_outputs()
+                    .into_iter()
+                    .fold(d, |d, n| d.set_directory(n))
                     .set_title("選んだものだけ書き出す")
                     .add_filter("PNG", &["png"])
                     .add_filter("JPEG", &["jpg"])
@@ -561,11 +592,16 @@ impl App {
         }
         let mut dropped = dropped;
         self.drop_to_batch(&mut dropped);
+        self.drop_to_begin(&mut dropped);
         let dropped = self.take_packs(dropped);
         let how = if self.stage_on() { How::Motion } else { self.how_to_drop() };
         self.read_files(dropped, how);
 
         egui::Panel::top("menu").exact_size(38.0).frame(frame(p.bar, edge)).show(ui, |ui| self.menu_bar(ui));
+        if !self.home && !self.tabs.is_empty() {
+            self.leave_home();
+        }
+        self.coach_view(ui);
         if self.home || self.tabs.is_empty() {
             self.home = true;
             egui::CentralPanel::default().frame(frame(p.panel, egui::Margin::ZERO)).show(ui, |ui| self.home_page(ui));
@@ -628,6 +664,7 @@ impl App {
             },
         );
         self.drop_hint(&ctx);
+        self.glow(&ctx);
         self.trim_thumbs();
         // バーを引いている間の変更は、離した時に1回分として締める
         if ctx.input(|i| i.pointer.any_released())
@@ -654,6 +691,7 @@ impl eframe::App for App {
         self.time = ctx.input(|i| i.time);
         self.receive();
         self.read_mail(ctx);
+        self.heed(ctx);
         self.closing_time(ctx);
     }
 

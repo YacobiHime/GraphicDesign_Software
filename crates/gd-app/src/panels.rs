@@ -102,11 +102,15 @@ impl App {
                 run = Some(Cmd::Home);
             }
             for (name, list) in commands::MENUS {
-                ui.menu_button(*name, |ui| {
+                if !self.menu_shown(name) {
+                    continue;
+                }
+                let m = ui.menu_button(*name, |ui| {
                     if let Some(c) = self.menu_items(ui, list) {
                         run = Some(c);
                     }
                 });
+                mark(ui.ctx(), &format!("メニュー {name}"), m.response.rect);
             }
             ui.add_space(6.0);
             for (c, i) in [(Cmd::Undo, "undo"), (Cmd::Redo, "redo")] {
@@ -119,7 +123,7 @@ impl App {
             let p = pal(ui);
             // 狭い窓では、右の保存と書き出しに重ならないように縮める
             let busy = self.jobs.busy + self.jobs.saving > 0;
-            let room = ui.available_width() - if self.tabs.is_empty() { 0.0 } else { 122.0 + if busy { 20.0 } else { 0.0 } };
+            let room = ui.available_width() - if self.tabs.is_empty() { 0.0 } else { 156.0 + if busy { 20.0 } else { 0.0 } };
             let w = if room >= 182.0 {
                 182.0
             } else if room >= 104.0 {
@@ -149,12 +153,22 @@ impl App {
             }
             if !self.tabs.is_empty() {
                 ui.with_layout(Layout::right_to_left(EAlign::Center), |ui| {
-                    if primary(ui, "書き出し").clicked() {
+                    let out = primary(ui, "書き出し");
+                    mark(ui.ctx(), "書き出しボタン", out.rect);
+                    if out.clicked() {
                         run = Some(Cmd::Export);
                     }
                     ui.add_space(4.0);
                     if icon_button(ui, "save", false, Tip { name: "保存", key: self.set.keys.show(Cmd::Save), ..Default::default() }).clicked() {
                         run = Some(Cmd::Save);
+                    }
+                    if !self.home {
+                        let t = Tip {
+                            name: "案内", help: "手順と、今の道具の使い方を出す。隠れていれば前に出す", key: self.set.keys.show(Cmd::Coach), ..Default::default()
+                        };
+                        if icon_button(ui, "guide", self.coach_on(), t).clicked() {
+                            run = Some(Cmd::Coach);
+                        }
                     }
                     if self.jobs.busy + self.jobs.saving > 0 {
                         ui.add(egui::Spinner::new().size(16.0));
@@ -493,11 +507,14 @@ impl App {
 
     pub fn tool_bar(&mut self, ui: &mut Ui) {
         ui.spacing_mut().item_spacing.y = 2.0;
-        let n = TOOLS.iter().flatten().count() as f32;
-        let gaps = (TOOLS.len() as f32 - n) * 11.0;
+        // 手順に要る道具だけを出す。選んでいる道具は、隠さない
+        let list: Vec<_> = TOOLS.iter().filter(|t| t.as_ref().is_none_or(|i| i.tool == self.tool || self.tool_shown(i.tool))).collect();
+        let n = list.iter().filter(|t| t.is_some()).count() as f32;
+        let more = self.kit_of_now().is_some();
+        let gaps = (list.len() as f32 - n) * 11.0 + if more { 30.0 } else { 0.0 };
         let most = if self.set.labels { 45.0 } else { 36.0 };
         let h = ((ui.available_height() - gaps) / n - 2.0).clamp(most - 11.0, most);
-        for t in TOOLS {
+        for t in list {
             let Some(i) = t else {
                 let r = ui.available_rect_before_wrap();
                 ui.painter().hline(r.x_range().shrink(6.0), r.top() + 4.0, Pen::new(1.0, pal(ui).soft));
@@ -508,9 +525,21 @@ impl App {
             if i.tool == Tool::Hand {
                 key = if key.is_empty() { "スペース".into() } else { format!("{key}／スペース") };
             }
-            if tool_button(ui, i.icon, self.tool == i.tool, self.set.labels, h, Tip { name: i.name, help: i.help, key: &key, also: i.also }).clicked() {
+            let b = tool_button(ui, i.icon, self.tool == i.tool, self.set.labels, h, Tip { name: i.name, help: i.help, key: &key, also: i.also });
+            mark(ui.ctx(), if i.tool == Tool::Text { "文字の道具" } else { i.name }, b.rect);
+            if b.clicked() {
                 self.set_tool(i.tool);
             }
+        }
+        if more {
+            let all = self.all_tools();
+            let (name, help) =
+                if all { ("道具を絞る", "この手順で使う道具だけにする") } else { ("ほかの道具も出す", "全部の道具とメニューを出す") };
+            ui.vertical_centered(|ui| {
+                if sized_icon(ui, if all { "minus" } else { "plus" }, false, Tip { name, help, ..Default::default() }, 26.0, 16.0).clicked() {
+                    self.show_all_tools(!all);
+                }
+            });
         }
     }
 
@@ -701,6 +730,7 @@ impl App {
         if res.clicked() {
             self.fold[n] = !self.fold[n];
         }
+        mark(ui.ctx(), title, if self.fold[n] { head } else { area });
         ui.scope_builder(UiBuilder::new().max_rect(head.shrink2(vec2(4.0, 2.0))).layout(Layout::right_to_left(EAlign::Center)), |ui| extra(self, ui));
         (!self.fold[n]).then(|| Rect::from_min_max(head.left_bottom(), area.max))
     }

@@ -31,6 +31,11 @@ pub enum Cmd {
     New,
     Open,
     Home,
+    /// 案内を出す・前に出す
+    Coach,
+    NextStep,
+    /// 描き直された元の絵を、作業の写しに取り込む
+    Renew,
     Place,
     Save,
     SaveAs,
@@ -314,7 +319,10 @@ pub const COMMANDS: &[Info] = &[
     i(Cmd::Tool(Tool::Hand), "表示移動", "", "手のひら スクロール"),
     i(Cmd::New, "新規作成…", "Ctrl+N", "新しい作品 キャンバス"),
     i(Cmd::Open, "開く…", "Ctrl+O", "ファイル 作品 PSD"),
-    i(Cmd::Home, "ホーム", "", "最近 はじめ"),
+    i(Cmd::Home, "ホーム", "", "最近 はじめ 作業の一覧"),
+    i(Cmd::Coach, "案内を出す・前に出す", "F2", "手順 ガイド 使い方 ヘルプ 説明"),
+    i(Cmd::NextStep, "次の手順へ", "F3", "案内 進む 次へ"),
+    i(Cmd::Renew, "描き直した元の絵を取り込む", "", "素材 更新 差し替え 反映"),
     i(Cmd::Save, "保存", "Ctrl+S", "上書き"),
     i(Cmd::SaveAs, "名前を付けて保存…", "Ctrl+Shift+S", "別名"),
     i(Cmd::BookBack, "見本帳から消した物を戻す", "", "元に戻す 復元 素材 見本"),
@@ -417,7 +425,7 @@ pub fn info(c: Cmd) -> Option<&'static Info> {
 pub const MENUS: &[(&str, &[Option<Cmd>])] = &[
     ("ファイル", &[Some(Cmd::New), Some(Cmd::Open), Some(Cmd::Home), None, Some(Cmd::Place), Some(Cmd::LoadPack), None, Some(Cmd::Save), Some(Cmd::SaveAs), Some(Cmd::SaveTemplate), Some(Cmd::CloseTab), None, Some(Cmd::Export), Some(Cmd::ExportSelected), Some(Cmd::ExportGame), Some(Cmd::ExportVariants), None, Some(Cmd::Batch), Some(Cmd::Record), None, Some(Cmd::Settings)]),
     ("編集", &[Some(Cmd::Undo), Some(Cmd::Redo), None, Some(Cmd::Cut), Some(Cmd::Copy), Some(Cmd::Paste), Some(Cmd::Duplicate), Some(Cmd::Delete), None, Some(Cmd::Transform), Some(Cmd::Tool(Tool::Warp)), Some(Cmd::Unwarp), Some(Cmd::FlipH), Some(Cmd::FlipV), None, Some(Cmd::Restore), Some(Cmd::RestoreBit)]),
-    ("レイヤー", &[Some(Cmd::Forward), Some(Cmd::Backward), Some(Cmd::Front), Some(Cmd::Back), None, Some(Cmd::Group), Some(Cmd::Ungroup), Some(Cmd::Clip), Some(Cmd::Lock), Some(Cmd::Visible), None, Some(Cmd::Variant), Some(Cmd::NextVariant), Some(Cmd::PrevVariant), None, Some(Cmd::Join(Join::Add)), Some(Cmd::Join(Join::Cut)), Some(Cmd::Join(Join::Overlap)), Some(Cmd::Join(Join::Exclude)), None, Some(Cmd::Sai), Some(Cmd::Reload), Some(Cmd::Split), None, Some(Cmd::AddScreen), Some(Cmd::DuplicateScreen), Some(Cmd::DeleteScreen)]),
+    ("レイヤー", &[Some(Cmd::Forward), Some(Cmd::Backward), Some(Cmd::Front), Some(Cmd::Back), None, Some(Cmd::Group), Some(Cmd::Ungroup), Some(Cmd::Clip), Some(Cmd::Lock), Some(Cmd::Visible), None, Some(Cmd::Variant), Some(Cmd::NextVariant), Some(Cmd::PrevVariant), None, Some(Cmd::Join(Join::Add)), Some(Cmd::Join(Join::Cut)), Some(Cmd::Join(Join::Overlap)), Some(Cmd::Join(Join::Exclude)), None, Some(Cmd::Sai), Some(Cmd::Reload), Some(Cmd::Renew), Some(Cmd::Split), None, Some(Cmd::AddScreen), Some(Cmd::DuplicateScreen), Some(Cmd::DeleteScreen)]),
     ("部品", &[Some(Cmd::MakePart), Some(Cmd::MakeButton), Some(Cmd::Slot), None, Some(Cmd::EnterPart), Some(Cmd::LeavePart), None, Some(Cmd::LinkCopy), Some(Cmd::LinkSame), Some(Cmd::Unlink), None, Some(Cmd::Slice), Some(Cmd::DropStates), None, Some(Cmd::MarkExport), Some(Cmd::ExportGame)]),
     ("選択", &[Some(Cmd::SelectAll), Some(Cmd::Deselect), None, Some(Cmd::Tool(Tool::Region)), Some(Cmd::RegionKeep), Some(Cmd::RegionCut), Some(Cmd::RegionSplit)]),
     ("効果", &[Some(Cmd::AddStroke), Some(Cmd::Shadow), Some(Cmd::Glow), Some(Cmd::Inner), Some(Cmd::Bevel), Some(Cmd::Rim), Some(Cmd::Gradient), Some(Cmd::Blur), Some(Cmd::Line), None, Some(Cmd::ClearBack), Some(Cmd::LineOnly), Some(Cmd::CutSpot), Some(Cmd::Uncut), None, Some(Cmd::ResetAdjust), Some(Cmd::ResetCurves)]),
@@ -425,7 +433,7 @@ pub const MENUS: &[(&str, &[Option<Cmd>])] = &[
     ("動き", &[Some(Cmd::Motion), Some(Cmd::Play), None, Some(Cmd::MotionSample)]),
     ("文字", &[Some(Cmd::Tool(Tool::Text)), Some(Cmd::EditText), None, Some(Cmd::Vertical), Some(Cmd::Ruby), None, Some(Cmd::Bend), Some(Cmd::Letters), Some(Cmd::Bounce), Some(Cmd::Level), None, Some(Cmd::ToShape(false)), Some(Cmd::ToShape(true))]),
     ("表示", &[Some(Cmd::ZoomIn), Some(Cmd::ZoomOut), Some(Cmd::Fit), Some(Cmd::FitScreen), Some(Cmd::Actual), None, Some(Cmd::FlipView), Some(Cmd::ResetRotation), None, Some(Cmd::ShowGuides), Some(Cmd::Guide(Lay::Center)), Some(Cmd::Guide(Lay::Thirds)), Some(Cmd::Guide(Lay::Margin)), Some(Cmd::Guide(Lay::Columns)), Some(Cmd::Guide(Lay::Down)), Some(Cmd::Guide(Lay::Across)), Some(Cmd::Guide(Lay::Clear)), None, Some(Cmd::HidePanels), Some(Cmd::Books), None, Some(Cmd::LayersSide), Some(Cmd::Look), Some(Cmd::Labels), Some(Cmd::Pro)]),
-    ("ヘルプ", &[Some(Cmd::Find), Some(Cmd::Keys), Some(Cmd::Practice), None, Some(Cmd::Inspect), Some(Cmd::Licenses)]),
+    ("ヘルプ", &[Some(Cmd::Coach), Some(Cmd::NextStep), None, Some(Cmd::Find), Some(Cmd::Keys), Some(Cmd::Practice), None, Some(Cmd::Inspect), Some(Cmd::Licenses)]),
 ];
 
 /// 連動する部品の写しができた時の知らせ
@@ -498,6 +506,9 @@ impl App {
                     | Cmd::Batch
             );
         };
+        if matches!(c, Cmd::NextStep | Cmd::Renew) {
+            return self.job().is_some();
+        }
         let one = t.one();
         let is_text = one.is_some_and(|l| matches!(l.content, Content::Text(_)));
         let source = one.and_then(|l| self.source_of(l));
@@ -661,6 +672,9 @@ impl App {
             Cmd::New => return self.open_new(""),
             Cmd::Open => return self.ask = Some(Ask::Open),
             Cmd::Home => return self.home = true,
+            Cmd::Coach => return self.call_coach(ctx),
+            Cmd::NextStep => return self.step_next(gd_core::work::Mark::Done),
+            Cmd::Renew => return self.renew_materials(),
             Cmd::Settings => return self.dialog = Some(Dialog::Settings),
             Cmd::Find => return self.dialog = Some(Dialog::Find { query: String::new(), at: 0 }),
             Cmd::Keys => return self.dialog = Some(Dialog::Keys(Default::default())),

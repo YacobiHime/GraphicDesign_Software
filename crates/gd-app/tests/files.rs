@@ -311,5 +311,5 @@ fn works_close_by_key_until_none_is_left() {
     s.key(CTRL, Press::W);
     assert!(s.app().tabs.is_empty() && s.app().home);
     s.key(CTRL, Press::W);
-    s.h.get_by_label("何から始めますか");
+    s.h.get_by_label("何をしますか");
 }

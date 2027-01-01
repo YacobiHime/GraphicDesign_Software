@@ -19,7 +19,7 @@ use gd_core::{
     *,
 };
 use gd_export::Format;
-use gd_io::{EXTENSION, Error, Loaded, Picture, PsdFile, Refresh, Saver, Watcher};
+use gd_io::{EXTENSION, Error, Loaded, Picture, PsdFile, Refresh, Saver, Watcher, workspace};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -39,7 +39,12 @@ pub enum Msg {
     Read {
         files: Vec<(PathBuf, Done<Opened>)>,
         how: How,
+        /// 絵を写した作業のフォルダと、写した物
+        dir: Option<PathBuf>,
+        brought: Vec<work::Material>,
     },
+    /// 作業の記録を残し終えた
+    WorkKept(Done<()>),
     Saved {
         uid: u64,
         path: PathBuf,
@@ -113,6 +118,8 @@ pub enum How {
     Template(String),
     /// 前回の控えから戻す
     Restore(String),
+    /// 新しい作業を始め、そのフォルダに写して開く
+    Begin(Box<crate::hub::Fresh>),
 }
 
 /// 突然終わった時に備えた控え。
@@ -199,6 +206,14 @@ impl Jobs {
     pub fn write(&mut self, f: impl FnOnce() -> Msg + Send + 'static) {
         self.saving += 1;
         let _ = self.writer.send(Box::new(self.task(f)));
+    }
+
+    /// 差し替えた絵を、読み直す。
+    pub fn look_again(&mut self, files: Vec<PathBuf>) {
+        files.into_iter().for_each(|p| {
+            self.changed.insert(p, (Instant::now(), false));
+        });
+        self.ctx.request_repaint();
     }
 
     /// 頼んだ保存が、すべて書き終わるまで待つ。
@@ -313,10 +328,10 @@ impl App {
 
     fn handle(&mut self, m: Msg) {
         match &m {
-            Msg::Changed(_) | Msg::Saved { .. } | Msg::BackedUp | Msg::Kept(_) | Msg::Template { .. } | Msg::Stage(_) | Msg::Tried(..) | Msg::StepsKept(_) => {}
+            Msg::Changed(_) | Msg::Saved { .. } | Msg::BackedUp | Msg::Kept(_) | Msg::Template { .. } | Msg::Stage(_) | Msg::Tried(..) | Msg::StepsKept(_) | Msg::WorkKept(_) => {}
             _ => self.jobs.busy = self.jobs.busy.saturating_sub(1),
         }
-        if matches!(m, Msg::Saved { .. } | Msg::BackedUp | Msg::Kept(_) | Msg::Template { .. } | Msg::StepsKept(_)) {
+        if matches!(m, Msg::Saved { .. } | Msg::BackedUp | Msg::Kept(_) | Msg::Template { .. } | Msg::StepsKept(_) | Msg::WorkKept(_)) {
             self.jobs.saving = self.jobs.saving.saturating_sub(1);
         }
         match m {
@@ -342,7 +357,7 @@ impl App {
                 (self.quitting, self.closing) = (false, None);
                 self.say("処理が途中で止まりました。もう一度試してください".into());
             }
-            Msg::Read { files, how } => self.arrived(files, how),
+            Msg::Read { files, how, dir, brought } => self.arrived(files, how, dir, brought),
             Msg::Saved { uid, path, result } => match result {
                 Ok(()) => {
                     self.say(format!("保存しました：{}", file_name(&path)));
@@ -386,7 +401,8 @@ impl App {
             },
             Msg::Batched(r) => self.batched(r),
             Msg::Tried(k, r) => self.tried(k, r),
-            Msg::StepsKept(Ok(())) => {}
+            Msg::StepsKept(Ok(())) | Msg::WorkKept(Ok(())) => {}
+            Msg::WorkKept(Err(e)) => self.say(format!("作業の進み具合を残せませんでした。{}", e.0)),
             Msg::StepsKept(Err(e)) => self.dialog = Some(Dialog::Message { title: "手順を残せませんでした".into(), text: e.0 }),
             Msg::Stage(b) => self.stage_back(*b),
             Msg::Drafted { path, result } => self.drafted(path, result),
@@ -401,10 +417,13 @@ impl App {
         if paths.is_empty() {
             return;
         }
+        let mut dir = self.job().map(|j| j.0.clone()).filter(|_| matches!(how, How::Place | How::Into { .. } | How::Motion));
         self.jobs.spawn(move || {
+            let mut how = how;
+            let mut brought = vec![];
             let files = paths
                 .into_iter()
-                .map(|p| {
+                .map(|mut p| {
                     let r = if is_work(&p) {
                         gd_io::load(&p).map(Opened::Work)
                     } else if gd_io::is_picture(&p) {
@@ -414,15 +433,37 @@ impl App {
                     } else {
                         Err(Error(format!("「{}」は開けない種類のファイルです。PSD・PNG・JPEG・WebP・BMPの絵か、作品ファイルを選んでください", file_name(&p))))
                     };
+                    let r = r.and_then(|o| {
+                        if matches!(o, Opened::Work(_)) {
+                            return Ok(o);
+                        }
+                        // 読めた絵があってから、作業のフォルダを作る
+                        if let (How::Begin(f), None) = (&mut how, &dir) {
+                            dir = Some(workspace::create(&f.base, &f.name, &mut f.work)?);
+                        }
+                        if let Some(d) = dir.as_ref().filter(|d| !p.starts_with(d)) {
+                            let m = workspace::bring(d, &p)?;
+                            p = workspace::material_file(d, &m);
+                            brought.push(m);
+                        }
+                        Ok(o)
+                    });
                     (p, r)
                 })
                 .collect();
-            Msg::Read { files, how }
+            Msg::Read { files, how, dir, brought }
         });
     }
 
-    fn arrived(&mut self, files: Vec<(PathBuf, Done<Opened>)>, how: How) {
+    fn arrived(&mut self, files: Vec<(PathBuf, Done<Opened>)>, how: How, dir: Option<PathBuf>, brought: Vec<work::Material>) {
         self.finish_typing();
+        let mut fresh = vec![];
+        if let (How::Begin(f), Some(d)) = (&how, &dir) {
+            self.coach.works.insert(d.clone(), f.work.clone());
+        }
+        if let Some(d) = &dir {
+            self.add_materials(d, brought);
+        }
         let mut errors = vec![];
         let (mut psd, mut new, mut placed) = (None, false, false);
         let first = if let How::Into { slots, .. } = &how { slots.first().copied() } else { None };
@@ -454,6 +495,8 @@ impl App {
                     } else {
                         t.path = Some(path.clone());
                         self.set.remember(&path);
+                        self.link_work(i);
+                        self.enter_work();
                     }
                     if !l.missing.is_empty() {
                         let names: Vec<String> = l.missing.iter().map(|p| file_name(p)).collect();
@@ -467,10 +510,13 @@ impl App {
                 }
                 Ok(Opened::Picture(p)) => {
                     let name = stem(&path);
-                    if matches!(how, How::Open | How::Motion) || self.tabs.is_empty() || (self.home && !new) {
+                    if matches!(how, How::Open | How::Motion | How::Begin(_)) || self.tabs.is_empty() || (self.home && !new) {
                         let i = self.open_doc(&name, Document::new(&name, p.width.clamp(1, 16384), p.height.clamp(1, 16384), None));
                         new = true;
-                        self.set.remember(&path);
+                        fresh.push(self.tabs[i].uid);
+                        if dir.is_none() {
+                            self.set.remember(&path);
+                        }
                         self.put_picture(&file_name(&path), Some(path.clone()), p, true);
                         // 開いて見ただけなら、閉じる時に保存を聞かない
                         self.tabs[i].history = History::new();
@@ -494,7 +540,18 @@ impl App {
                 }
             }
         }
-        if how == How::Motion && (new || errors.is_empty()) {
+        if let Some(d) = &dir {
+            for uid in &fresh {
+                if let Some(i) = self.tabs.iter().position(|t| t.uid == *uid) {
+                    self.adopt(d, i);
+                }
+            }
+            if let Some(i) = self.tabs.iter().position(|t| Some(&t.uid) == fresh.first()) {
+                self.show_tab(i);
+            }
+        }
+        let puppet = self.job().is_some_and(|j| j.1.kind == work::Kind::Puppet);
+        if (how == How::Motion || puppet && matches!(how, How::Begin(_))) && (new || errors.is_empty()) {
             self.open_stage();
             if let Some(id) = psd.take() {
                 self.tabs[self.cur].select(vec![id]);
@@ -746,6 +803,8 @@ impl App {
         let path = if is_work(&path) { path } else { PathBuf::from(format!("{}.{EXTENSION}", path.display())) };
         t.name = stem(&path);
         t.path = Some(path.clone());
+        self.link_work(i);
+        let t = &mut self.tabs[i];
         t.history.mark_saved();
         t.refresh();
         let (uid, doc, scene) = (t.uid, t.doc.clone(), t.scenes.first().map(|s| s.1.clone()));
@@ -805,6 +864,12 @@ impl App {
             self.cur = self.cur.saturating_sub(1);
         }
         self.home |= self.tabs.is_empty();
+        self.forget_works();
+    }
+    /// 作業の記録を、次に開いた時に読み直す。
+    fn forget_works(&mut self) {
+        let used: Vec<_> = self.tabs.iter().filter_map(|t| t.work.clone()).collect();
+        self.coach.works.retain(|d, _| used.contains(d));
     }
     pub fn forget_lost(&mut self) {
         self.lost.drain(..).for_each(|l| forget(&l.file));
