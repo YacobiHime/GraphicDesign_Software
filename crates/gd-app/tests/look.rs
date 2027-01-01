@@ -78,6 +78,9 @@ fn pictures_of_the_main_screens() {
     s.app().dialog = None;
     s.run(Cmd::Inspect);
     s.shot(&d, "11-inspect");
+    s.app().dialog = None;
+    s.run(Cmd::Licenses);
+    s.shot(&d, "12-licenses");
 }
 
 /// 手で試すための、レイヤーのあるPSD。

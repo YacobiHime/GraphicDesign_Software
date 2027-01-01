@@ -15,6 +15,7 @@ pub mod jobs;
 pub mod keys;
 mod letters;
 pub mod library;
+pub mod licenses;
 mod materials;
 pub mod motion;
 pub mod packs;

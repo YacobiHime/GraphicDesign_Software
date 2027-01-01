@@ -109,7 +109,7 @@ fn dialogs_keep_their_buttons_in_sight() {
         s.shown("閉じる");
         s.shown("24枚を書き出す");
         s.app().dialog = None;
-        for c in [Cmd::Settings, Cmd::Keys, Cmd::Find, Cmd::Inspect] {
+        for c in [Cmd::Settings, Cmd::Keys, Cmd::Find, Cmd::Inspect, Cmd::Licenses] {
             s.run(c);
             s.steps(3);
             s.shown("閉じる");

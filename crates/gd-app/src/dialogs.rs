@@ -30,6 +30,7 @@ pub enum Dialog {
     Keys(crate::keys::KeysState),
     Settings,
     Inspect(Inspect),
+    Licenses(Box<crate::licenses::Licenses>),
     Message {
         title: String,
         text: String,
@@ -275,6 +276,7 @@ impl App {
             Dialog::Batch(b) => keep = self.batch_dialog(ctx, b),
             Dialog::Settings => keep = self.settings_dialog(ctx),
             Dialog::Inspect(i) => keep = self.inspect_dialog(ctx, i),
+            Dialog::Licenses(l) => keep = self.licenses_dialog(ctx, l),
             Dialog::Message { title, text } => {
                 let mut ok = false;
                 let close = dialog(ctx, title, vec2(460.0, 400.0), |ui| {

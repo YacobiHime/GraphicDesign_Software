@@ -152,6 +152,8 @@ cargo run --release -p gd-app
 cargo test --workspace
 ```
 
+部品（`Cargo.lock`）を変えたら、`python3 installer/licenses.py`で使用許諾の一覧を作り直します。忘れると検査が知らせます。
+
 インストーラーは[NSIS](https://nsis.sourceforge.io/)で作ります。使い方は`installer/setup.nsi`の先頭にあります。
 
 `prototype/index.html`は、実装の前に作ったUIの試作です。今のソフトとは細かい所が違います。
@@ -164,6 +166,10 @@ cargo test --workspace
 | [2. UI設計](docs/02-ui-design.md) | 画面の構成、遷移、道具、キー操作、初心者向けの工夫 |
 | [3. 技術設計](docs/03-architecture.md) | 使う技術、プログラムの構成、ファイル形式、難しい所と対策 |
 | [4. 進め方](docs/04-roadmap.md) | 作る順番と、最初に確かめること |
+
+## 使っている部品
+
+ソフトに入っている部品の名前と使用許諾の文は、「ヘルプ」→「使っている部品と使用許諾」で見られます。
 
 ## 決まっていること
 

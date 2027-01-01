@@ -294,6 +294,7 @@ impl App {
             | Cmd::Find
             | Cmd::Keys
             | Cmd::Inspect
+            | Cmd::Licenses
             | Cmd::Practice
             | Cmd::Look
             | Cmd::Labels

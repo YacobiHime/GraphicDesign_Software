@@ -109,6 +109,8 @@ pub enum Cmd {
     Keys,
     Settings,
     Inspect,
+    /// 使っている部品の使用許諾
+    Licenses,
     Practice,
     MakePart,
     /// 図形を、絵を入れる枠にする・やめる
@@ -388,6 +390,7 @@ pub const COMMANDS: &[Info] = &[
     i(Cmd::Keys, "キー操作の一覧と変更…", "F1", "ショートカット ヘルプ キーボード カスタマイズ 割り当て"),
     i(Cmd::Settings, "設定…", "", "環境設定 sai2の場所 自動の控え"),
     i(Cmd::Inspect, "動作確認…", "", "筆圧 PSD 不具合 テスト"),
+    i(Cmd::Licenses, "使っている部品と使用許諾…", "", "ライセンス 著作権 オープンソース 配布 バージョン情報 license"),
     i(Cmd::Practice, "練習用の作品を開く", "", "チュートリアル 使い方 見本"),
 ];
 
@@ -422,7 +425,7 @@ pub const MENUS: &[(&str, &[Option<Cmd>])] = &[
     ("動き", &[Some(Cmd::Motion), Some(Cmd::Play), None, Some(Cmd::MotionSample)]),
     ("文字", &[Some(Cmd::Tool(Tool::Text)), Some(Cmd::EditText), None, Some(Cmd::Vertical), Some(Cmd::Ruby), None, Some(Cmd::Bend), Some(Cmd::Letters), Some(Cmd::Bounce), Some(Cmd::Level), None, Some(Cmd::ToShape(false)), Some(Cmd::ToShape(true))]),
     ("表示", &[Some(Cmd::ZoomIn), Some(Cmd::ZoomOut), Some(Cmd::Fit), Some(Cmd::FitScreen), Some(Cmd::Actual), None, Some(Cmd::FlipView), Some(Cmd::ResetRotation), None, Some(Cmd::ShowGuides), Some(Cmd::Guide(Lay::Center)), Some(Cmd::Guide(Lay::Thirds)), Some(Cmd::Guide(Lay::Margin)), Some(Cmd::Guide(Lay::Columns)), Some(Cmd::Guide(Lay::Down)), Some(Cmd::Guide(Lay::Across)), Some(Cmd::Guide(Lay::Clear)), None, Some(Cmd::HidePanels), Some(Cmd::Books), None, Some(Cmd::LayersSide), Some(Cmd::Look), Some(Cmd::Labels), Some(Cmd::Pro)]),
-    ("ヘルプ", &[Some(Cmd::Find), Some(Cmd::Keys), Some(Cmd::Practice), None, Some(Cmd::Inspect)]),
+    ("ヘルプ", &[Some(Cmd::Find), Some(Cmd::Keys), Some(Cmd::Practice), None, Some(Cmd::Inspect), Some(Cmd::Licenses)]),
 ];
 
 /// 連動する部品の写しができた時の知らせ
@@ -488,6 +491,7 @@ impl App {
                     | Cmd::Find
                     | Cmd::Keys
                     | Cmd::Inspect
+                    | Cmd::Licenses
                     | Cmd::Practice
                     | Cmd::Motion
                     | Cmd::MotionSample
@@ -661,6 +665,7 @@ impl App {
             Cmd::Find => return self.dialog = Some(Dialog::Find { query: String::new(), at: 0 }),
             Cmd::Keys => return self.dialog = Some(Dialog::Keys(Default::default())),
             Cmd::Inspect => return self.dialog = Some(Dialog::Inspect(Default::default())),
+            Cmd::Licenses => return self.dialog = Some(Dialog::Licenses(Default::default())),
             Cmd::Practice => return self.open_practice(),
             Cmd::Batch => return self.open_batch(crate::batch::From::Nothing),
             Cmd::Record => return self.start_record(),
