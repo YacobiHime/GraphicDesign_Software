@@ -296,3 +296,82 @@ fn speed_on_a_big_picture() {
         }
     }
 }
+
+/// 隠している表情の差分も一緒に動き、9スライスで伸ばした絵も変形でき、開き直しても同じ。
+#[test]
+fn hidden_faces_and_stretched_frames_follow() {
+    let mut d = with_art(1);
+    let mut hidden = d.screens[0].layers[0].clone();
+    (hidden.id, hidden.visible) = (2, false);
+    let base = d.screens[0].layers.remove(0);
+    d.screens[0].layers.push(Layer::new(3, Content::Folder(Folder::new(vec![base, hidden]))));
+    let slice = Slice { left: 20.0, top: 20.0, right: 20.0, bottom: 20.0, ..Default::default() };
+    let mut frame = Layer::new(4, Content::Image { asset: 50, nine: Some(Nine { width: 340, height: 100, slice }) });
+    frame.xf = Xf::at(420.0, 400.0);
+    d.screens[0].layers.push(frame);
+    let mut s = start(None);
+    s.open("a", d);
+    s.tab().select(vec![3]);
+    s.run(Cmd::Tool(Tool::Warp));
+    s.drag([400.0, 100.0], [440.0, 60.0]);
+    let (a, b) = (asset(&mut s, 1), asset(&mut s, 2));
+    assert!(a.warp.is_some() && a.pixels == b.pixels && a.origin == b.origin);
+    s.tab().select(vec![4]);
+    s.steps(2);
+    s.drag([760.0, 400.0], [700.0, 440.0]);
+    let c = asset(&mut s, 4);
+    assert_eq!((c.flat().width, c.flat().height), (340, 100));
+    assert!(matches!(s.doc().layer(4).unwrap().content, Content::Image { nine: None, .. }));
+    assert!(s.app().toast.as_ref().unwrap().text.contains("角を保って"));
+    let dir = tempfile::tempdir().unwrap();
+    gd_io::Saver::default().save(s.doc(), &dir.path().join("a.gda"), None).unwrap();
+    let got = gd_io::load(&dir.path().join("a.gda")).unwrap().document;
+    for (id, a) in &s.doc().assets {
+        let b = &got.assets[id];
+        assert_eq!((&a.pixels, &a.flat().pixels, a.warp.is_some()), (&b.pixels, &b.flat().pixels, b.warp.is_some()));
+    }
+    // 開き直した後に四隅を戻す操作をしても、元の画素から作られる
+    s.open("b", got);
+    s.tab().select(vec![1]);
+    s.run(Cmd::Unwarp);
+    assert!(asset(&mut s, 1).pixels == asset(&mut s, 2).flat().pixels);
+}
+
+/// 表示を回したり反転したりしていても、つまみは見えている所で動く。
+#[test]
+fn it_works_in_a_turned_view_and_on_a_turned_picture() {
+    let mut d = with_art(1);
+    d.layer_mut(1).unwrap().xf.rot = 20.0;
+    let mut s = start(None);
+    s.open("a", d);
+    s.tab().select(vec![1]);
+    let c = s.at(250.0, 200.0);
+    s.tab().view.change(c, |v| (v.rot, v.flip) = (30.0, true));
+    s.steps(2);
+    s.run(Cmd::Tool(Tool::Warp));
+    let o = s.doc().screens[0].origin();
+    let q = s.tab().quad(&[1]).unwrap().map(|p| p - o);
+    let to = q[2] + kurbo::Vec2::new(30.0, 20.0);
+    s.drag([q[2].x, q[2].y], [to.x, to.y]);
+    let p = to + (q[0] - to) * 0.04;
+    assert_eq!(color(&mut s, p.x, p.y), BLUE);
+    let p = q[0] + (to - q[0]) * 0.02;
+    assert_eq!(color(&mut s, p.x, p.y), RED);
+}
+
+/// 画面を動かしたのを、変形の道具のまま戻しても、つまみの場所がずれない。
+#[test]
+fn it_follows_the_screen() {
+    let mut s = start(None);
+    s.open("a", with_art(1));
+    let id = s.doc().screens[0].id;
+    s.tab().edit("画面を移動", None, |d| d.screen_mut(id).unwrap().pos = [300, 200]);
+    s.tab().select(vec![1]);
+    s.run(Cmd::Tool(Tool::Warp));
+    s.drag([400.0, 100.0], [410.0, 90.0]);
+    s.key(CTRL, Key::Z);
+    s.key(CTRL, Key::Z);
+    assert_eq!(s.doc().screens[0].pos, [0, 0]);
+    s.drag([400.0, 300.0], [440.0, 340.0]);
+    assert_eq!((color(&mut s, 425.0, 325.0), color(&mut s, 103.0, 103.0)), (BLUE, RED));
+}

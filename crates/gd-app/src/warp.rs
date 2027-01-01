@@ -484,7 +484,8 @@ impl App {
         let knots = self.set.warp.knots.clamp(3, 5);
         let t = &mut self.tabs[self.cur];
         let ids = t.doc.top_level(&t.sel);
-        if let Some(w) = self.warping.as_mut().filter(|w| w.uid == t.uid && w.ids == ids && w.way == way) {
+        let screen = ids.first().and_then(|&i| t.doc.place(i)).and_then(|p| t.doc.screen(p.screen)).map_or(Rect::ZERO, Screen::rect);
+        if let Some(w) = self.warping.as_mut().filter(|w| w.uid == t.uid && w.ids == ids && w.way == way && w.screen == screen) {
             let now = look_at(&t.doc, &ids);
             let back = if w.look == now { None } else { w.past.iter().rposition(|p| p.look == now) };
             if w.look == now || back.is_some() {
@@ -511,7 +512,6 @@ impl App {
         self.warping = None;
         let Ok((ids, home)) = t.warp_ids() else { return };
         let look = look_at(&t.doc, &ids);
-        let screen = t.doc.place(ids[0]).and_then(|p| t.doc.screen(p.screen)).map_or(Rect::ZERO, Screen::rect);
         let pose = match way {
             Way::Corners => Pose::Corners(home),
             Way::Net => Pose::Net(Net::new(knots, home)),
