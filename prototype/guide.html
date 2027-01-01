@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>案内の窓と作業の窓（UI試作）</title>
+<style>
+:root{--canvas:#262626;--bar:#333;--panel:#3b3b3b;--head:#323232;--field:#272727;--line:#232323;--soft:#4b4b4b;--hover:#555;--ink:#ececec;--sub:#a9a9a9;--acc:#3f8ff0;--pri:#1f6fe0;--ok:#4fb06a}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;min-height:100vh;background:#5d6b78;color:var(--ink);font:13px/1.6 "Yu Gothic UI","Hiragino Sans","Noto Sans CJK JP","Noto Sans JP",sans-serif}
+button{font:inherit;color:inherit;border:0;background:var(--soft);border-radius:4px;padding:4px 12px;cursor:pointer}
+button:hover{background:var(--hover)}button:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+button.pri{background:var(--pri);color:#fff;font-weight:700}button.pri:hover{background:#3a84ee}
+p{margin:0}h1{font-size:18px;margin:0 0 10px}h2{font-size:14px;margin:0 0 6px}
+#desk{display:flex;gap:14px;padding:14px;align-items:flex-start;flex-wrap:wrap}
+.win{background:var(--panel);border-radius:7px;overflow:hidden;box-shadow:0 8px 28px #0006;display:flex;flex-direction:column;height:calc(100vh - 62px);min-height:560px}
+.cap{background:#202020;padding:5px 12px;font-size:12px;display:flex;justify-content:space-between;align-items:center}
+.cap button{background:none;padding:0 6px}
+#guide{flex:1 1 560px;max-width:780px}#work{flex:2 1 760px}
+#guide .body{padding:18px 20px;overflow:auto;flex:1}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(158px,1fr));gap:10px}
+.card{background:var(--field);border:1px solid var(--soft);border-radius:7px;padding:12px;text-align:left;display:flex;flex-direction:column;gap:3px}
+.card:hover{border-color:var(--acc);background:#2d2d2d}.card b{font-size:14px}.card span{color:var(--sub);font-size:12px;line-height:1.5}
+.card svg{width:26px;height:26px;stroke:var(--acc);fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;margin-bottom:3px}
+.jobs{display:flex;flex-direction:column;gap:6px}
+.job{display:grid;grid-template-columns:58px 1fr auto;gap:12px;align-items:center;text-align:left;background:var(--field);border:1px solid var(--soft);padding:7px 12px 7px 7px;border-radius:7px}
+.job:hover{border-color:var(--acc);background:#2d2d2d}.job .pic{width:58px;height:46px;border-radius:4px;overflow:hidden;background:#1c1c1c}.job .pic svg{width:100%;height:100%;display:block}
+.job small{color:var(--sub)}.job .r{text-align:right}
+.dots{display:inline-flex;gap:4px;vertical-align:middle}.dots i{width:16px;height:6px;border-radius:3px;background:#5a5a5a}.dots i.d{background:var(--ok)}.dots i.n{background:var(--acc)}.dots i.s{background:#c98a2b}
+.set{display:grid;grid-template-columns:92px 1fr;gap:8px 12px;align-items:center;background:var(--field);border-radius:7px;padding:14px}
+.seg{display:flex;flex-wrap:wrap;gap:4px}.seg button[aria-pressed=true]{background:var(--pri);color:#fff}
+.rec{font-size:11px;color:#9fc6ff}
+ol.flow{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:5px}ol.flow li{display:flex;gap:9px}ol.flow b{flex:none;width:21px;height:21px;border-radius:50%;background:var(--soft);display:grid;place-items:center;font-size:12px}
+ol.flow span{color:var(--sub)}
+#steps{display:flex;align-items:center;gap:2px;background:var(--bar);padding:7px 10px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.st{background:none;display:flex;align-items:center;gap:6px;padding:3px 8px;color:var(--sub)}.st i{width:22px;height:22px;border-radius:50%;background:var(--soft);display:grid;place-items:center;font-style:normal;font-size:12px;font-weight:700;color:var(--ink)}
+.st.d i{background:var(--ok);color:#fff}.st.n{color:var(--ink);font-weight:700}.st.n i{background:var(--acc);color:#fff}.st.s i{background:#c98a2b;color:#fff}.ln{width:16px;height:2px;background:var(--soft)}
+#mid{display:flex;flex:1;min-height:0}
+#tools{width:74px;background:var(--bar);padding:6px 5px;display:flex;flex-direction:column;gap:2px;overflow:auto;flex:none}
+#tools button{background:none;padding:7px 2px;font-size:12px}#tools button:first-child{background:#2f63a8}#tools button.x{color:#c9b28a}
+#tools .more{margin-top:auto;font-size:11px;color:var(--sub);border-top:1px solid var(--line);border-radius:0;line-height:1.35}
+#cv{flex:1;background:var(--canvas);display:grid;place-items:center;min-width:0;padding:16px;position:relative}#cv svg{max-width:100%;max-height:100%;width:100%;height:100%}
+#side{width:250px;flex:none;overflow:auto;border-left:1px solid var(--line)}
+#now{padding:12px 14px;background:#2e3a4a}#now li{margin:2px 0}#now ul{margin:6px 0 10px;padding-left:1.3em;color:#d5dde8}#now .b{display:flex;justify-content:space-between;gap:8px}
+.sec{border-top:1px solid var(--line);padding:9px 14px;color:var(--sub)}.sec b{color:var(--ink);display:block}
+#none{flex:2 1 760px;min-height:300px;display:grid;place-items:center;color:#e6ecf2;text-align:center;border:2px dashed #ffffff55;border-radius:7px;height:calc(100vh - 62px)}
+.note{font-size:12px;color:#eef2f6;padding:10px 16px 0}
+</style>
+</head>
+<body>
+<p class="note">画面の試作です。左が「案内の窓」、右が「作業の窓」です。カードや「続きから」、手順の番号を押すと動きます。絵は描けません。</p>
+<div id="desk">
+  <section class="win" id="guide" aria-label="案内の窓"><div class="cap"><span>案内 - グラフィックソフト（仮）</span></div><div class="body" id="gb"></div></section>
+  <section class="win" id="work" aria-label="作業の窓" hidden><div class="cap"><span id="wt"></span><button id="wx" aria-label="作業の窓を閉じる">✕</button></div><div id="steps"></div><div id="mid"><div id="tools"></div><div id="cv"></div><div id="side"></div></div></section>
+  <div id="none"><p>作業を選ぶと、ここに「作業の窓」が開きます。<br>必要な時だけ開く、別の窓です。</p></div>
+</div>
+<script>
+const SETS={ // 仕事場ごとの道具と欄
+ word:{t:['選択','文字','図形','ペン','塗り','スポイト','表示移動'],p:['文字の形','塗りとグラデーション','縁取り・影・立体','レイヤー']},
+ ui:{t:['選択','文字','図形','ペン','塗り','スポイト','画面','表示移動'],p:['色','縁取り・影','4つの状態','伸ばせる範囲','連動','レイヤー']},
+ photo:{t:['選択','範囲選択','変形','文字','ブラシ','消しゴム','スポイト','表示移動'],p:['背景を消す','明るさ・色味','仕上げ（光・夕方など）','レイヤー']},
+ paint:{t:['選択','塗り分け','囲って塗る','ブラシ','ぼかし','消しゴム','範囲選択','スポイト','表示移動'],p:['色','塗り分けの設定','ブラシ','パーツの色','レイヤー']},
+ move:{t:['選ぶ','中心','表示移動'],p:['パーツの役割','動き','表情','揺れの強さ']},
+ pick:{t:[],p:[]},out:{t:[],p:['形式','大きさ','保存先']}};
+const ALL=['選択','範囲選択','変形','文字','図形','ペン','ブラシ','消しゴム','塗り','スポイト','画面','表示移動'];
+const I={fig:'<circle cx="13" cy="8" r="5"/><path d="M4 24c0-6 4-9 9-9s9 3 9 9"/>',cg:'<rect x="2" y="5" width="22" height="16" rx="2"/><path d="M11 9.5v7l6-3.5z"/>',pal:'<path d="M5 21l3-1L21 7l-3-3L5 17z"/><path d="M15 7l3 3"/>',logo:'<path d="M4 7V4h18v3M13 4v18M9 22h8"/>',ui:'<rect x="2" y="4" width="22" height="7" rx="3"/><rect x="2" y="15" width="22" height="7" rx="3"/>',photo:'<rect x="2" y="4" width="22" height="18" rx="2"/><path d="M2 18l6-6 5 5 4-4 7 7"/>',free:'<path d="M13 4v18M4 13h18"/>'};
+const K={
+ logo:{n:'ロゴを作る',h:'ロゴ',d:'タイトルや名前を、飾った文字にします',i:I.logo,set:[['使い道',['ゲームのタイトル','動画・配信','アイコン','印刷'],0],['大きさ',['1600×800','1280×720','自分で決める'],0],['背景',['透明','色を付ける'],0]],
+  s:[['使い道','pick','大きさと背景を決める',['おすすめのまま進めて大丈夫です']],['文字','word','言葉を打って、書体を選ぶ',['読みやすさは、小さくした見本で確かめる','主役の1文字だけ大きくすると締まる']],['形','word','曲げる・傾ける・1文字ずつ動かす',['弓なり、右上がりなどから選ぶ','物足りない時は「字の形を直す」']],['色と飾り','word','色、縁取り、影、立体を付ける',['見本帳の「スタイル」を1回押すと、ひと通り付く','使う画面の色の上で見え方を確かめる']],['書き出し','out','使い道に合う形で保存する',['ゲーム・Web：透明のPNGを1倍と2倍で']]]},
+ ui:{n:'UI素材を作る',h:'UI素材',d:'ボタン、枠、ゲージなどを、そろった見た目で作ります',i:I.ui,set:[['使う所',['スマホ（縦）','スマホ（横）','PCブラウザ'],0],['画面',['1080×1920','750×1334'],0],['書き出す倍率',['1倍と2倍','1〜3倍'],0]],
+  s:[['画面','pick','ゲームの画面の大きさを決める',['おすすめのまま進めて大丈夫です']],['部品を選ぶ','ui','要る部品にチェックを付けて並べる',['ボタン・枠・ゲージ・アイコンの台','将棋なら、対局開始・待った・投了・持ち駒の台など']],['見た目','ui','1つを仕上げると、ほかも同じ見た目になる',['色は3色までにするとまとまる']],['状態と伸縮','ui','押した時などの見た目と、伸ばせる範囲を決める',['通常・重ねた時・押した時・使えない時','押しやすい大きさ（88px以上）かを自動で調べる']],['書き出し','out','PNGと位置の一覧（JSON）をまとめて保存する',['名前は英数字で自動で付く']]]},
+ fig:{n:'動く立ち絵を作る',h:'動く立ち絵',d:'分けて描いた絵に、まばたきや表情を付けてゲームで動かします',i:I.fig,set:[['使い道',['Webのゲーム','動画・配信','画像として'],0],['動かす範囲',['顔と体','顔だけ'],0],['描く大きさ',['2000×2400','3000×3600'],0]],
+  s:[['設定','pick','使い道と、動かす範囲を決める',['描く大きさは、ゲームで出す大きさの2倍が目安']],['素材','pick','sai2の絵を選ぶ。まだなら下書きをもらって描く',['描く時の設定、レイヤーの分け方、描く順番を表示','sai2で保存すると、自動で次へ進める']],['色の調整','photo','明るさや色味、影をそろえる',['ゲームの背景の上で見え方を確かめる']],['パーツと点検','move','どのレイヤーが何の絵かを確かめる',['足りない所は、絵の上に印が出る']],['動きと表情','move','場面ごとに、動きと表情を選ぶ',['待機・考える・指す・王手・勝ち・負け','声に合わせた口の動きもここで試す']],['書き出し','out','ゲームに置けるひとまとまりで保存する',['試し見のページ付き','容量の目安を出す']]]},
+ cg:{n:'動くイベントCGを作る',h:'動くイベントCG',d:'1枚の絵に、揺れ、光、カメラの動きを付けます',i:I.cg,set:[['使い道',['Webのゲーム','動画'],0],['画面の形',['16:9','9:16','4:3'],0],['描く大きさ',['2560×1440','1920×1080'],0]],
+  s:[['設定','pick','画面の形と大きさを決める',['カメラを動かすなら、まわりを1割広く描く']],['素材','pick','奥・人物・手前に分けたPSDを選ぶ',['2つに分けるだけでも、奥行きが出る']],['色と光','photo','時間帯や光をそろえる',['夕方、夜などの見本から選ぶ']],['動かす所','move','髪や布など、揺らす所をなぞる',['なぞった所の根元は止まり、先が揺れる','人物の目と口は、立ち絵と同じ仕組み']],['カメラと演出','move','寄る・引く・流すと、花びらや光の粒',['6〜10秒でくり返すと自然']],['書き出し','out','ゲームに置けるひとまとまりで保存する',['試し見のページ付き']]]},
+ paint:{n:'原画に色を塗る',h:'色塗り',d:'線画から、塗り分け、影、描き込みまで進めます',i:I.pal,set:[['塗り方',['アニメ塗り','ブラシ塗り','水彩風'],0],['線画',['sai2のPSD','スキャンした紙'],0]],
+  s:[['線画','pick','線画を選ぶ',['長い辺3000px以上がおすすめ']],['線の準備','photo','紙の白を消して、線だけにする',['ごみ取りと、線の隙間の印つけ']],['塗り分け','paint','パーツごとに下地の色を置く',['線の隙間は自動で閉じる','塗り残しに印を付ける']],['影と描き込み','paint','下地からはみ出さずに影や光を塗る',['下地の範囲は自動で守る','混ぜる・にじむブラシも使える']],['仕上げ','photo','線の色をなじませ、光を足す',['見本から選んで強さを変える']],['書き出し','out','PNGか、レイヤー付きPSDで保存する',['続けて「動く立ち絵」へ渡せる']]]},
+ photo:{n:'イラストを加工する',h:'イラスト加工',d:'背景を消す、色味や光を変える、文字を入れる',i:I.photo,set:[['使い道',['SNS','サムネイル','印刷','元のまま'],3]],
+  s:[['絵を選ぶ','pick','絵と使い道を選ぶ',['元の絵は変わりません']],['背景と切り抜き','photo','背景を消す、要る所だけ残す',['要らなければ飛ばせる']],['色と光','photo','色味、光、粒子を掛ける',['今の絵に掛けた見本から選ぶ']],['文字と飾り','photo','文字や縁を足す',['凝ったロゴは「ロゴを作る」から持ってこられる']],['書き出し','out','保存する。ほかの絵にも同じ加工ができる',['何枚もある時は「まとめて加工」へ']]]}};
+const JOBS=[['月下の一局 ロゴ','logo',3,[],'今日 14:20'],['対局画面のボタン','ui',2,[],'昨日'],['棋士ミナ 立ち絵','fig',4,[2],'12月28日'],['夜の対局室','cg',1,[],'12月25日']];
+const $=i=>document.getElementById(i),svg=s=>`<svg viewBox="0 0 26 26" aria-hidden="true">${s}</svg>`;
+let cur=null,more=false;
+function girl(c,o={}){return `<g ${o.g||''}><path d="M210 190c-6-92 42-140 110-140s116 48 110 140l10 130H200z" fill="${c?'#5b3f86':'none'}"/><path d="M210 420c6-76 50-102 110-102s104 26 110 102z" fill="${c?'#e9eefb':'none'}"/><path d="M292 268h56v62c-18 20-38 20-56 0z" fill="${c?'#f2c6ae':'none'}"/><path d="M244 168c0 84 36 126 76 126s76-42 76-126c-34-44-118-44-152 0z" fill="${c?'#ffe0cf':'none'}"/><path d="M236 186c4-76 40-108 84-108s82 32 84 108c-26-16-42-40-50-58-14 26-66 50-118 58z" fill="${c?'#6d4fa0':'none'}"/><ellipse cx="288" cy="208" rx="11" ry="16" fill="${c?'#3a79c9':'none'}"/><ellipse cx="354" cy="208" rx="11" ry="16" fill="${c?'#3a79c9':'none'}"/><path d="M308 256q13 9 26 0M320 330v70" fill="none"/></g>`}
+function art(k,n){const c=cur||{};let b='';
+ if(k=='logo'){const f=n>=3;b=`<rect width="640" height="420" fill="${n>=3?'#1b2057':'#3a3a3a'}"/><defs><linearGradient id="g" x2="0" y2="1"><stop stop-color="#fff6cf"/><stop offset="1" stop-color="#d99a2b"/></linearGradient><path id="a" d="M70 ${n>=2?270:235}Q320 ${n>=2?150:235} 570 ${n>=2?270:235}"/></defs>${n>=3?'<circle cx="470" cy="120" r="62" fill="#fff3c4" opacity=".9"/>':''}<text font-size="84" font-weight="800" text-anchor="middle" font-family="'Yu Mincho','Noto Serif CJK JP',serif" fill="${f?'url(#g)':'#eee'}" ${f?'stroke="#4a2507" stroke-width="9" paint-order="stroke" stroke-linejoin="round"':''}>${n>=1?'<textPath href="#a" startOffset="50%">月下の一局</textPath>':''}</text>`}
+ if(k=='ui'){const B=(x,y,t,c,w=220)=>`<rect x="${x}" y="${y+5}" width="${w}" height="58" rx="14" fill="#0005"/><rect x="${x}" y="${y}" width="${w}" height="58" rx="14" fill="${c}" stroke="#ffffff55" stroke-width="2"/><text x="${x+w/2}" y="${y+38}" text-anchor="middle" font-size="24" font-weight="700" fill="#fff">${t}</text>`;const z=n>=2?['#a5542c','#3f6b4f','#7a3444']:['#666','#666','#666'];b='<rect width="640" height="420" fill="#2d2a26"/>'+(n>=1?B(60,70,'対局開始',z[0])+B(60,160,'待った',z[1])+B(60,250,'投了',z[2])+'<rect x="330" y="70" width="250" height="238" rx="12" fill="#e5c48b" stroke="#8a6433" stroke-width="6"/><text x="455" y="196" text-anchor="middle" fill="#6b4a1f" font-size="20">持ち駒の台</text>':'')+(n>=3?'<text x="60" y="362" fill="#9fc6ff" font-size="16">通常　重ねた時　押した時　使えない時</text>':'')}
+ if(k=='fig'||k=='paint'||k=='photo'){const col=k!='paint'||n>=2;const bg=k=='photo'&&n<1?'#9cc7ea':'url(#ck)';b=`<defs><pattern id="ck" width="20" height="20" patternUnits="userSpaceOnUse"><rect width="20" height="20" fill="#9a9a9a"/><path d="M0 0h10v10H0zM10 10h10v10H10z" fill="#b6b6b6"/></pattern></defs><rect width="640" height="420" fill="${k=='paint'&&n<1?'#f4f1ea':bg}"/>`+((k=='fig')&&n<1?'<text x="320" y="215" text-anchor="middle" fill="#333" font-size="20">ここに絵が出ます</text>':girl(col,{g:'stroke="#3b2340" stroke-width="2.5"'}))+(k=='photo'&&n>=2?'<rect width="640" height="420" fill="#ff8a3c" opacity=".22"/>':'')+(k=='photo'&&n>=3?'<text x="320" y="392" text-anchor="middle" font-size="40" font-weight="800" fill="#fff" stroke="#5a2b10" stroke-width="8" paint-order="stroke">新キャラ登場</text>':'')+(k=='fig'&&n>=3?'<g fill="none" stroke="#3f8ff0" stroke-width="2" stroke-dasharray="6 5"><rect x="232" y="74" width="176" height="96" rx="8"/><rect x="270" y="184" width="104" height="48" rx="8"/></g><text x="414" y="92" fill="#cfe3ff" font-size="15">前髪</text><text x="414" y="214" fill="#cfe3ff" font-size="15">目</text>':'')}
+ if(k=='cg')b=`<rect width="640" height="420" fill="#141b3d"/><circle cx="500" cy="92" r="46" fill="#fff3c4"/><path d="M0 300h640v120H0z" fill="#4b3424"/><g transform="translate(-90 26)">${girl(true,{g:'stroke="#201530" stroke-width="2"'})}</g><path d="M330 330l230-22 70 64-270 34z" fill="#e5c48b" stroke="#6b4a1f" stroke-width="3"/>${n>=4?'<g fill="#ffd3e0"><circle cx="90" cy="80" r="5"/><circle cx="420" cy="190" r="6"/><circle cx="560" cy="240" r="5"/><circle cx="340" cy="60" r="4"/></g><rect x="52" y="34" width="536" height="352" fill="none" stroke="#3f8ff0" stroke-width="2" stroke-dasharray="8 6"/>':''}`;
+ return `<svg viewBox="0 0 640 420" role="img" aria-label="見本の絵">${b}</svg>`}
+const dots=(k,n,sk)=>`<span class="dots">${K[k].s.map((_,i)=>`<i class="${i==n?'n':sk.includes(i)?'s':i<n?'d':''}"></i>`).join('')}</span>`;
+function home(){$('gb').innerHTML=`<h1>何をしますか</h1><div class="cards">${Object.entries(K).map(([k,v])=>`<button class="card" data-new="${k}">${svg(v.i)}<b>${v.n}</b><span>${v.d}</span></button>`).join('')}<button class="card" data-free="1">${svg(I.free)}<b>自由に作る</b><span>案内なしで、全部の道具を使います</span></button></div><h1 style="margin-top:22px">続きから</h1><div class="jobs">${JOBS.map((j,i)=>{const s=K[j[1]].s;return `<button class="job" data-job="${i}"><span class="pic">${art(j[1],j[2])}</span><span><b>${j[0]}</b><br><small>${K[j[1]].h}・${j[4]}</small></span><span class="r">${dots(j[1],j[2],j[3])}<br><small>${j[2]+1}/${s.length} ${s[j[2]][0]}</small></span></button>`}).join('')}</div>`}
+function plan(k){const v=K[k];$('gb').innerHTML=`<button data-home="1">← 戻る</button><h1 style="margin-top:12px">${v.n}</h1><h2>最初の設定 <span class="rec">青い物がおすすめです</span></h2><div class="set">${v.set.map(([n,o,d],r)=>`<span>${n}</span><span class="seg" data-r="${r}">${o.map((x,i)=>`<button data-opt="1" aria-pressed="${i==d}">${x}</button>`).join('')}</span>`).join('')}<span>保存先</span><span style="color:var(--sub)">ピクチャ＞${v.h} 1　<button>変える…</button></span></div><p style="margin:12px 0 18px"><button class="pri" data-go="${k}">この設定で始める</button></p><h2>進み方</h2><ol class="flow">${v.s.map((s,i)=>`<li><b>${i+1}</b><div>${s[0]}<br><span>${s[2]}</span></div></li>`).join('')}</ol>`}
+function open(k,n,name,job){cur={k,n,name,sk:job?job[3]:[],far:n,job};more=false;work();$('work').scrollIntoView({behavior:'smooth',block:'nearest'})}
+function work(){const {k,n,name,sk}=cur,v=K[k],s=v.s[n],w=SETS[s[1]];if(cur.job)cur.job[2]=n;home();$('steps').hidden=!cur.job;$('work').hidden=false;$('none').hidden=true;$('wt').textContent=`${name} - ${v.n}`;
+ $('steps').innerHTML=v.s.map((x,i)=>`${i?'<span class="ln"></span>':''}<button class="st ${i==n?'n':sk.includes(i)?'s':i<cur.far||i<n?'d':''}" data-st="${i}" ${i==n?'aria-current="step"':''}><i>${i<Math.max(n,cur.far)&&i!=n&&!sk.includes(i)?'✓':i+1}</i>${x[0]}</button>`).join('');
+ const ex=more?ALL.filter(t=>!w.t.includes(t)):[];
+ $('tools').style.display=w.t.length?'':'none';$('tools').innerHTML=w.t.map(t=>`<button>${t}</button>`).join('')+ex.map(t=>`<button class="x">${t}</button>`).join('')+`<button class="more" data-more="1">${more?'この手順の<br>道具だけに':'ほかの<br>道具も出す'}</button>`;
+ $('cv').innerHTML=art(k,n);const last=n==v.s.length-1;
+ $('side').innerHTML=`<div id="now"><h2>${n+1}. ${s[0]}</h2><p>${s[2]}</p><ul>${s[3].map(x=>`<li>${x}</li>`).join('')}</ul><div class="b">${last?'<span></span><button class="pri">書き出す</button>':`<button data-skip="1">飛ばす</button><button class="pri" data-next="1">次へ：${v.s[n+1][0]}</button>`}</div></div>${w.p.map(x=>`<div class="sec"><b>${x}</b></div>`).join('')}`}
+document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;
+ if(d.new)plan(d.new);if(d.home)home();if(d.opt)b.parentNode.querySelectorAll('button').forEach(x=>x.setAttribute('aria-pressed',x==b));
+ if(d.go){const nm=K[d.go].h+' 1';JOBS.unshift([nm,d.go,1,[],'たった今']);open(d.go,1,nm,JOBS[0])}
+ if(d.job){const j=JOBS[d.job];open(j[1],j[2],j[0],j)}
+ if(d.free){open('photo',0,'名前のない作品');$('wt').textContent='名前のない作品 - 自由に作る';$('tools').style.display='';$('tools').innerHTML=ALL.map(t=>`<button>${t}</button>`).join('');$('side').innerHTML=['色','プロパティ','レイヤー'].map(x=>`<div class="sec"><b>${x}</b></div>`).join('')}
+ if(d.st){cur.n=+d.st;cur.far=Math.max(cur.far,cur.n);work()}
+ if(d.next||d.skip){if(d.skip&&!cur.sk.includes(cur.n))cur.sk.push(cur.n);if(d.next)cur.sk=cur.sk.filter(x=>x!=cur.n);cur.n++;cur.far=Math.max(cur.far,cur.n);work()}
+ if(d.more){more=!more;work()}if(b.id=='wx'){$('work').hidden=true;$('none').hidden=false}});
+home();
+</script>
+</body>
+</html>
