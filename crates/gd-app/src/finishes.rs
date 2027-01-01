@@ -1,4 +1,4 @@
-//! 絵の仕上げ。見本帳から掛ける、強さや色を直す、光の場所を動かす、線の色をなじませる。
+//! 絵の効果。見本帳から掛ける、強さや色を直す、光の場所を動かす、線の色をなじませる。
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -19,10 +19,10 @@ use crate::{
     widgets::*,
 };
 
-/// 今の絵で試した、仕上げの見本。
+/// 今の絵で試した、効果の見本。
 #[derive(Default)]
 pub struct Tries {
-    /// 元にした作品と画面と、隠した仕上げ
+    /// 元にした作品と画面と、隠した効果
     of: Option<(u64, Id, Document, Vec<Id>)>,
     base: Option<Base>,
     map: HashMap<u64, (TextureHandle, u32)>,
@@ -43,13 +43,13 @@ struct Base {
 const SPOT: f32 = 9.0;
 
 impl App {
-    /// 選んでいる仕上げ。1枚か、仕上げだけをまとめたフォルダ。
+    /// 選んでいる効果。1枚か、効果だけをまとめたフォルダ。
     fn finish_unit(&self) -> Option<&Layer> {
         let l = self.tab()?.one()?;
         (l.finish().is_some() || is_set(l)).then_some(l)
     }
 
-    /// 仕上げを掛ける。`swap`で、仕上げを選んでいれば、それと入れ替える。
+    /// 効果を掛ける。`swap`で、効果を選んでいれば、それと入れ替える。
     fn lay_finish(&mut self, name: &str, coats: &[Coat], swap: bool) {
         let old = self.finish_unit().filter(|_| swap).cloned();
         let t = &mut self.tabs[self.cur];
@@ -59,7 +59,7 @@ impl App {
         };
         let Some(k) = t.doc.screen(at.screen).map(|s| s.width.min(s.height) as f64 / 1000.0) else { return };
         let mut new = 0;
-        t.edit(&format!("仕上げ「{name}」"), None, |d| {
+        t.edit(&format!("効果「{name}」"), None, |d| {
             let mut list: Vec<Layer> = coats
                 .iter()
                 .map(|c| {
@@ -99,10 +99,10 @@ impl App {
         self.lay_finish(name, coats, !self.pile);
     }
     pub fn add_finish(&mut self, kind: FinishKind) {
-        self.lay_finish(kind.name(), &[Coat { name: kind.name().into(), finish: Finish::new(kind), blend: kind.blend(), opacity: 1.0 }], false);
+        self.lay_finish(kind.name(), &[coat_of(kind)], false);
     }
 
-    /// 見本帳に残す形にした、選んでいる仕上げ。
+    /// 見本帳に残す形にした、選んでいる効果。
     pub fn kept_finish(&self) -> Option<Vec<Coat>> {
         let l = self.finish_unit()?;
         let t = self.tab()?;
@@ -118,7 +118,7 @@ impl App {
         (!list.is_empty()).then_some(list)
     }
 
-    /// 線の色を、下の塗りになじませる。線のすぐ上に、線だけに掛かる仕上げを足す。
+    /// 線の色を、下の塗りになじませる。線のすぐ上に、線だけに掛かる効果を足す。
     pub fn line_tone(&mut self) {
         if self.has_plain_back() {
             return self.say_with("紙の色が残っている絵です。先に、線だけを残してください".into(), "線だけを残す", Cmd::LineOnly);
@@ -179,19 +179,19 @@ impl App {
     }
     /// 続けて押した時に、入れ替えるか、重ねるか。
     pub fn finish_mode(&mut self, ui: &mut Ui) {
-        if self.finish_unit().is_some() && seg(ui, &[("入れ替える", "今の仕上げと入れ替える"), ("重ねる", "今の仕上げの上に重ねる")], self.pile as usize, None).is_some()
+        if self.finish_unit().is_some() && seg(ui, &[("入れ替える", "今の効果と入れ替える"), ("重ねる", "今の効果の上に重ねる")], self.pile as usize, None).is_some()
         {
             self.pile = !self.pile;
         }
     }
 
     /// 見本を試す絵を用意する。引いている間は作り直さない。
-    pub fn start_tries(&mut self, ui: &Ui) {
+    pub fn start_tries(&mut self, ui: &Ui, pile: bool) {
         self.thumbs.tries.left = 3;
         if ui.input(|i| i.pointer.any_down()) && self.thumbs.tries.base.is_some() {
             return;
         }
-        let hide: Vec<Id> = self.finish_unit().filter(|_| !self.pile).map(|l| l.id).into_iter().collect();
+        let hide: Vec<Id> = self.finish_unit().filter(|_| !pile).map(|l| l.id).into_iter().collect();
         let t = &mut self.tabs[self.cur];
         t.refresh();
         let tries = &mut self.thumbs.tries;
@@ -240,6 +240,20 @@ impl App {
         ui.painter().image(t.id(), r, Rect::from_min_max(pos2(0.5 - u, 0.5 - v), pos2(0.5 + u, 0.5 + v)), Color32::WHITE);
     }
 
+    /// 今の絵に`k`を掛けた見本。
+    pub fn try_process(&mut self, ui: &mut Ui, k: FinishKind) {
+        // メニューからは、今の見た目の上に重ねる
+        self.start_tries(ui, true);
+        let Some(b) = &self.thumbs.tries.base else { return };
+        let s = (230.0 / b.w as f32).min(230.0 / b.h as f32);
+        let (r, _) = ui.allocate_exact_size(egui::vec2(b.w as f32, b.h as f32) * s, egui::Sense::hover());
+        checker(ui.painter(), r, 8.0);
+        // 見本帳の番号と重ならないようにする
+        self.finish_sample(ui, (1 << 60) + k as u64, &[coat_of(k)], r);
+        ui.set_max_width(r.width().max(200.0));
+        note(ui, crate::lessons::about(k).0);
+    }
+
     // ---- 設定の欄
 
     pub fn finish_thumb(&self, ui: &Ui, r: Rect, f: &Finish, ink: Color32) {
@@ -254,13 +268,13 @@ impl App {
 
     pub fn finish_bar(&mut self, ui: &mut Ui, f: &Finish, run: &mut Option<Cmd>) {
         ui.label(egui::RichText::new(f.kind.name()).color(pal(ui).sub));
-        if f.kind.has_color() && chip(ui, &f.fill, self.tabs[self.cur].target == Target::Fill, "仕上げ").clicked() {
+        if f.kind.has_color() && chip(ui, &f.fill, self.tabs[self.cur].target == Target::Fill, "効果").clicked() {
             self.tabs[self.cur].target = Target::Fill;
         }
-        if let Some(v) = Bar::new("仕上げの強さ", 0.0..=100.0, "%").width(170.0).show(ui, f.power * 100.0) {
-            self.set_finish("仕上げの強さ", "power", |f| f.power = (v / 100.0).clamp(0.0, 1.0));
+        if let Some(v) = Bar::new("効果の強さ", 0.0..=100.0, "%").width(170.0).show(ui, f.power * 100.0) {
+            self.set_finish("効果の強さ", "power", |f| f.power = (v / 100.0).clamp(0.0, 1.0));
         }
-        if button(ui, "ほかの仕上げ…").clicked() {
+        if button(ui, "ほかの効果…").clicked() {
             *run = Some(Cmd::Book(Page::Finish));
         }
     }
@@ -278,7 +292,7 @@ impl App {
         type Row = (&'static str, f64, f64, f64, &'static str, Set);
         let pro = self.set.pro;
         let k = f.kind;
-        let book = section(ui, k.name(), Some("ほかの仕上げ"), |ui| {
+        let book = section(ui, k.name(), Some("ほかの効果"), |ui| {
             let power: Row = ("強さ", f.power * 100.0, 0.0, 100.0, "%", |f, v| f.power = v / 100.0);
             let long = |name: &'static str, start: f64| -> Row { (name, f.size, 0.0, (f.size * 2.0).max(start).round(), "px", |f, v| f.size = v) };
             let mut rows: Vec<Row> = vec![power];
@@ -304,6 +318,95 @@ impl App {
                     if f.vary >= 0.5 {
                         rows.pop();
                     }
+                    if f.way == 1 {
+                        rows = vec![power];
+                        let m = f.moves;
+                        let r = (m.iter().flatten().fold(0.0f64, |a, v| a.max(v.abs())) * 2.0).max(30.0).round();
+                        rows.push(("赤の横", m[0][0], -r, r, "px", |f, v| f.moves[0][0] = v));
+                        rows.push(("赤の縦", m[0][1], -r, r, "px", |f, v| f.moves[0][1] = v));
+                        rows.push(("緑の横", m[1][0], -r, r, "px", |f, v| f.moves[1][0] = v));
+                        rows.push(("緑の縦", m[1][1], -r, r, "px", |f, v| f.moves[1][1] = v));
+                        rows.push(("青の横", m[2][0], -r, r, "px", |f, v| f.moves[2][0] = v));
+                        rows.push(("青の縦", m[2][1], -r, r, "px", |f, v| f.moves[2][1] = v));
+                    }
+                }
+                Levels => {
+                    rows.push(("黒にする明るさ", f.from * 100.0, 0.0, 100.0, "%", |f, v| f.from = v / 100.0));
+                    rows.push(("真ん中の明るさ", f.size, 0.2, 4.0, "倍", |f, v| f.size = v));
+                    rows.push(("白にする明るさ", f.vary * 100.0, 0.0, 100.0, "%", |f, v| f.vary = v / 100.0));
+                }
+                Curve | Invert => {}
+                Mono => {
+                    rows.push(("赤い所の明るさ", f.mix[0] * 100.0, -100.0, 200.0, "%", |f, v| f.mix[0] = v / 100.0));
+                    rows.push(("緑の所の明るさ", f.mix[1] * 100.0, -100.0, 200.0, "%", |f, v| f.mix[1] = v / 100.0));
+                    rows.push(("青い所の明るさ", f.mix[2] * 100.0, -100.0, 200.0, "%", |f, v| f.mix[2] = v / 100.0));
+                }
+                Thresh => {
+                    if f.way == 0 {
+                        rows.push(("境目の明るさ", f.from * 100.0, 0.0, 100.0, "%", |f, v| f.from = v / 100.0));
+                    } else {
+                        rows.push(("黒を増やす", f.from * 200.0 - 100.0, -100.0, 100.0, "%", |f, v| f.from = v / 200.0 + 0.5));
+                    }
+                    if f.way == 2 {
+                        rows.push(long("むらの大きさ", 120.0));
+                    }
+                    rows.push(("境目のなめらかさ", f.soft * 100.0, 0.0, 100.0, "%", |f, v| f.soft = v / 100.0));
+                }
+                Post => {
+                    rows.push(("段の数", f.size, 2.0, 16.0, "段", |f, v| f.size = v.round()));
+                    rows.push(("粒で混ぜる", f.vary * 100.0, 0.0, 100.0, "%", |f, v| f.vary = v / 100.0));
+                    rows.push(("境目のなめらかさ", f.soft * 100.0, 0.0, 100.0, "%", |f, v| f.soft = v / 100.0));
+                }
+                Dots => {
+                    rows.push(("点の間", f.size, 2.0, (f.size * 2.0).max(40.0).round(), "px", |f, v| f.size = v));
+                    rows.push(("並びの向き", f.angle, -90.0, 90.0, "°", |f, v| f.angle = v));
+                }
+                Mosaic => rows.push(("ますの大きさ", f.size, 2.0, (f.size * 2.0).max(80.0).round(), "px", |f, v| f.size = v)),
+                Lines => {
+                    rows.push(("線の太さ", f.size, 1.0, (f.size * 2.0).clamp(10.0, 40.0), "px", |f, v| f.size = v));
+                    rows.push(("薄い線を拾う", 100.0 - f.from * 100.0, 0.0, 100.0, "%", |f, v| f.from = 1.0 - v / 100.0));
+                    rows.push(("黒い所を残す", f.vary * 100.0, 0.0, 100.0, "%", |f, v| f.vary = v / 100.0));
+                    rows.push(("線のやわらかさ", f.soft * 100.0, 0.0, 100.0, "%", |f, v| f.soft = v / 100.0));
+                }
+                Weight => rows.push(("変える太さ", f.size, 0.0, (f.size * 2.0).clamp(8.0, 40.0), "px", |f, v| f.size = v)),
+                Clean => {
+                    rows.push(("消すごみの大きさ", f.size, 1.0, (f.size * 2.0).clamp(24.0, 80.0), "pxまで", |f, v| f.size = v));
+                    rows.push(("薄いごみも消す", 100.0 - f.from * 100.0, 0.0, 100.0, "%", |f, v| f.from = 1.0 - v / 100.0));
+                }
+                Blur => rows.push(long("ぼかしの広さ", 60.0)),
+                Streak => {
+                    rows.push(long("流れる長さ", 120.0));
+                    rows.push(("流れる向き", f.angle, -180.0, 180.0, "°", |f, v| f.angle = v));
+                }
+                Burst => {
+                    rows.push(("ぼかしの広さ", f.size * 100.0, 0.0, 100.0, "%", |f, v| f.size = v / 100.0));
+                    rows.push(("中心に残す広さ", f.from * 100.0, 0.0, 100.0, "%", |f, v| f.from = v / 100.0));
+                }
+                Sharp => {
+                    rows.push(("くっきりさせる量", f.vary * 100.0, 0.0, 100.0, "%", |f, v| f.vary = v / 100.0));
+                    rows.push(("効かせる幅", f.size, 0.5, (f.size * 2.0).clamp(12.0, 60.0), "px", |f, v| f.size = v));
+                    rows.push(("ざらつきを強めない", f.from * 100.0, 0.0, 100.0, "%", |f, v| f.from = v / 100.0));
+                }
+                Smooth => {
+                    rows.push(("ならす広さ", f.size, 1.0, (f.size * 2.0).clamp(20.0, 60.0), "px", |f, v| f.size = v));
+                    rows.push(("輪郭を残す", f.from * 100.0, 0.0, 100.0, "%", |f, v| f.from = v / 100.0));
+                }
+                Paper => rows.push(("目の粗さ", f.size, 1.0, (f.size * 2.0).max(16.0), "px", |f, v| f.size = v)),
+                Water => {
+                    rows.push(("掛かる広さ", f.from * 100.0, 0.0, 100.0, "%", |f, v| f.from = v / 100.0));
+                    rows.push(("にじみの大きさ", f.size, 40.0, (f.size * 2.0).max(600.0).round(), "px", |f, v| f.size = v));
+                    rows.push(("縁の濃さ", f.vary * 100.0, 0.0, 100.0, "%", |f, v| f.vary = v / 100.0));
+                    rows.push(("ざらつき", f.soft * 100.0, 0.0, 100.0, "%", |f, v| f.soft = v / 100.0));
+                }
+                Scan => {
+                    rows.push(("線の間", f.size, 1.0, (f.size * 2.0).max(20.0), "px", |f, v| f.size = v));
+                    rows.push(("線の濃さ", f.vary * 100.0, 0.0, 100.0, "%", |f, v| f.vary = v / 100.0));
+                }
+                Glitch => {
+                    rows.push(long("ずれの幅", 120.0));
+                    rows.push(("乱れる広さ", f.from * 100.0, 0.0, 100.0, "%", |f, v| f.from = v / 100.0));
+                    rows.push(("色の変わり方", f.vary * 100.0, 0.0, 100.0, "%", |f, v| f.vary = v / 100.0));
+                    rows.push(("四角い崩れ", f.soft * 100.0, 0.0, 100.0, "%", |f, v| f.soft = v / 100.0));
                 }
                 Grain => rows.push(("粒の大きさ", f.size, 0.5, (f.size * 2.0).max(6.0), "px", |f, v| f.size = v)),
                 Edge => {
@@ -323,6 +426,22 @@ impl App {
                     rows.push(long("色を取る広さ", 30.0));
                 }
             }
+            let ways: Vec<(&str, &str)> = k.ways().iter().map(|w| (*w, "")).collect();
+            if k != Shift
+                && !ways.is_empty()
+                && let Some(n) = seg(ui, &ways, f.way as usize, None)
+            {
+                self.set_finish("やり方", "", |f| f.way = n as u32);
+            }
+            if k == Curve
+                && let Some((name, key, new)) = self.curve_box(ui, &f.curves)
+            {
+                self.set_finish(&name, key.unwrap_or_default(), |f| f.curves.clone_from(&new));
+            }
+            if k == Dots && check(ui, "印刷の4色で刷る", f.vary >= 0.5) {
+                let to = if f.vary >= 0.5 { 0.0 } else { 1.0 };
+                self.set_finish("網点の色", "", |f| f.vary = to);
+            }
             self.finish_colors(ui, l, f, run);
             for (name, now, lo, hi, unit, set) in rows {
                 if let Some(v) = Bar::new(name, lo..=hi, unit).step(if hi <= 12.0 { 0.25 } else { 1.0 }).show(ui, now) {
@@ -332,10 +451,27 @@ impl App {
                     });
                 }
             }
-            if k == Shift && seg(ui, &[("端ほど強く", "画面の端ほど強くずらす"), ("全体を同じだけ", "全体を同じ向きにずらす")], (f.vary < 0.5) as usize, None).is_some()
+            let ways = [("端ほど強く", "画面の端ほど強くずらす"), ("全体を同じだけ", "全体を同じ向きにずらす"), ("色ごとに", "赤・緑・青を別々にずらす")];
+            let now = if f.way == 1 { 2 } else { (f.vary < 0.5) as usize };
+            if k == Shift
+                && let Some(n) = seg(ui, &ways, now, None)
             {
-                let to = if f.vary < 0.5 { 1.0 } else { 0.0 };
-                self.set_finish("ずらし方", "", |f| f.vary = to);
+                self.set_finish("ずらし方", "", |f| {
+                    if n < 2 {
+                        (f.way, f.vary) = (0, if n == 0 { 1.0 } else { 0.0 });
+                    } else {
+                        f.way = 1;
+                        // 初めは、今の見た目に近い所から始める
+                        if f.moves == [[0.0; 2]; 3] {
+                            let (s, c) = f.angle.to_radians().sin_cos();
+                            let v = [f.size * c, f.size * s].map(|v| (v * 10.0).round() / 10.0);
+                            f.moves = [v, [0.0; 2], v.map(|v| -v)];
+                        }
+                    }
+                });
+            }
+            if k.has_seed() && wide(ui, "並びを変える").clicked() {
+                self.set_finish("並びを変える", "", |f| f.seed = f.seed.wrapping_add(1) % 1000);
             }
             if k == Wash {
                 let ways = [BlendMode::Screen, BlendMode::Multiply, BlendMode::Normal];
@@ -346,6 +482,18 @@ impl App {
                 }
             }
             match k {
+                Thresh => note(
+                    ui,
+                    match f.way {
+                        0 => "境目より暗い所を黒、明るい所を白にします。",
+                        1 => "絵全体の明るさから、境目を決めています。",
+                        _ => "周りの明るさと比べるので、紙の影やむらがあっても、線だけが残ります。",
+                    },
+                ),
+                Lines => note(ui, "色の付いた絵や写真から、輪郭を取り出します。白い紙に描いた線画には「絵の線だけを残す」の方が、きれいに残ります。"),
+                Clean => note(ui, "周りからはっきり浮いた、小さな点だけを消します。線はそのまま残ります。"),
+                Water | Glitch => note(ui, "顔など、掛けたくない所は、このまま消しゴムでなぞると外せます。"),
+                Burst => note(ui, "キャンバスの丸い印を引くと、中心を動かせます。"),
                 Edge | Flare | Rays => note(ui, "キャンバスの丸い印を引くと、場所を動かせます。"),
                 Trace => note(ui, "下の塗りの色を取って、線を染めます。塗りを直すと、線の色も変わります。"),
                 Map => note(ui, "左が暗い所、右が明るい所の色です。"),
@@ -356,6 +504,7 @@ impl App {
         if book {
             *run = Some(Cmd::Book(Page::Finish));
         }
+        self.stack_box(ui, Some(l.id));
         section(ui, "掛ける所", None, |ui| {
             if k == Trace {
                 return note(ui, "すぐ下の線だけに掛かっています。");
@@ -377,25 +526,42 @@ impl App {
         });
     }
 
-    /// 仕上げの色。
+    /// 効果の色。
     fn finish_colors(&mut self, ui: &mut Ui, l: &Layer, f: &Finish, run: &mut Option<Cmd>) {
-        if !f.kind.has_color() {
+        let plain = f.kind == FinishKind::Water && f.way == 0 || f.kind == FinishKind::Dots && f.vary >= 0.5;
+        if !f.kind.has_color() || plain {
             return;
         }
         let sub = pal(ui).sub;
         let mut pick = None;
         let now = self.tabs[self.cur].target;
         match (f.kind, &f.fill) {
-            (FinishKind::Map, _) => self.ramp_box(ui, &f.fill),
-            (FinishKind::Tint, Fill::Gradient { a, b, .. }) => {
+            (FinishKind::Map | FinishKind::Water, _) => self.ramp_box(ui, &f.fill),
+            (k, Fill::Gradient { a, b, .. }) if k.has_two() => {
+                let tint = k == FinishKind::Tint;
                 ui.horizontal(|ui| {
-                    for (target, c, name) in [(Target::Fill, a, "影"), (Target::Fill2, b, "光")] {
+                    for (target, c, name) in [(Target::Fill, a, if tint { "影" } else { "黒い所" }), (Target::Fill2, b, if tint { "光" } else { "白い所" })] {
                         if chip(ui, &Fill::Solid(*c), now == target, name).clicked() {
                             pick = Some(target);
                         }
-                        ui.label(egui::RichText::new(if name == "影" { "暗い所" } else { "明るい所" }).color(sub));
+                        ui.label(
+                            egui::RichText::new(match name {
+                                "影" => "暗い所",
+                                "光" => "明るい所",
+                                n => n,
+                            })
+                            .color(sub),
+                        );
                     }
                 });
+                let clear = b.0[3] == 0;
+                if !tint && check(ui, "白い所を透明にする", clear) {
+                    self.set_finish("白い所を透明にする", "", |f| {
+                        if let Fill::Gradient { b, .. } = &mut f.fill {
+                            b.0[3] = if clear { 255 } else { 0 };
+                        }
+                    });
+                }
             }
             (FinishKind::Wash, _) => match f.fade() {
                 Some((c, reach, angle)) => {
@@ -434,7 +600,7 @@ impl App {
                 });
             }
         }
-        if matches!(f.kind, FinishKind::Map | FinishKind::Wash) && quiet(ui, "グラデーションの見本から選ぶ").clicked() {
+        if matches!(f.kind, FinishKind::Map | FinishKind::Wash | FinishKind::Water) && quiet(ui, "グラデーションの見本から選ぶ").clicked() {
             *run = Some(Cmd::Book(Page::Ramp));
         }
         if let Some(t) = pick.filter(|t| t.get(l).is_some()) {
@@ -442,14 +608,14 @@ impl App {
         }
     }
 
-    /// 仕上げだけをまとめたフォルダの欄。
+    /// 効果だけをまとめたフォルダの欄。
     pub fn set_props(&mut self, ui: &mut Ui, l: &Layer, run: &mut Option<Cmd>) {
         if !is_set(l) {
             return;
         }
-        let book = section(ui, "ひと組の仕上げ", Some("ほかの仕上げ"), |ui| {
+        let book = section(ui, "ひと組の効果", Some("ほかの効果"), |ui| {
             if let Some(v) = Bar::new("全体の強さ", 0.0..=100.0, "%").show(ui, l.opacity * 100.0) {
-                self.tabs[self.cur].edit_sel("仕上げの強さ", Some("opacity"), |l| l.opacity = (v / 100.0).clamp(0.0, 1.0));
+                self.tabs[self.cur].edit_sel("効果の強さ", Some("opacity"), |l| l.opacity = (v / 100.0).clamp(0.0, 1.0));
             }
             let mut next = None;
             for c in l.children().iter().rev() {
@@ -523,7 +689,12 @@ impl App {
     }
 }
 
-/// 仕上げだけをまとめたフォルダか。
+/// 初めの設定で掛ける1枚
+fn coat_of(kind: FinishKind) -> Coat {
+    Coat { name: kind.name().into(), finish: Finish::new(kind), blend: kind.blend(), opacity: 1.0 }
+}
+
+/// 効果だけをまとめたフォルダか。
 pub fn is_set(l: &Layer) -> bool {
     l.is_folder() && l.part().is_none() && !l.children().is_empty() && l.children().iter().all(|c| c.finish().is_some())
 }
@@ -542,7 +713,7 @@ pub fn move_spot(d: &mut Document, id: Id, way: bool, p: Point, shift: bool) {
     }
 }
 
-/// 小さな絵に仕上げを掛ける。
+/// 小さな絵に効果を掛ける。
 fn attempt(b: &Base, coats: &[Coat], fonts: Arc<gd_text::Fonts>) -> ColorImage {
     let mut d = Document::new("", b.w, b.h, None);
     let a = d.new_id();
@@ -553,7 +724,7 @@ fn attempt(b: &Base, coats: &[Coat], fonts: Arc<gd_text::Fonts>) -> ColorImage {
         f.scale(b.k);
         let mut l = Layer::new(d.new_id(), Content::Finish(f));
         (l.blend, l.opacity) = (c.blend, c.opacity);
-        // 線の仕上げは、線画だけに掛かる物
+        // 線の効果は、線画だけに掛かる物
         l.clip = c.finish.kind == FinishKind::Trace;
         list.push(l);
     }

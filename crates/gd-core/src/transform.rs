@@ -1,8 +1,8 @@
 //! 物の大きさと向きをまとめて変える。
 
-use kurbo::{Affine, Point};
+use kurbo::{Affine, Point, Vec2};
 
-use crate::{Content, Document, Effects, Layer};
+use crate::{Content, Document, Effects, Layer, Screen};
 
 impl Effects {
     /// 縁や影の大きさを`k`倍にする。
@@ -62,14 +62,40 @@ impl Layer {
     }
 }
 
+impl Screen {
+    /// 中身ごと`k`倍にする。作業台での場所は変えない。
+    pub fn scale(&mut self, k: f64) {
+        let len = |v: u32| ((v as f64 * k).round() as u32).max(1);
+        (self.width, self.height) = (len(self.width), len(self.height));
+        self.print.iter_mut().for_each(|p| p.dpi *= k);
+        self.guides.x.iter_mut().chain(&mut self.guides.y).for_each(|v| *v *= k);
+        self.layers.iter_mut().for_each(|l| l.transform(Point::ZERO, k, 0.0));
+    }
+    /// 範囲 [左, 上, 右, 下] だけを残す。
+    pub fn crop(&mut self, [x0, y0, x1, y1]: [i32; 4]) {
+        let (w, h) = (self.width as f64, self.height as f64);
+        (self.width, self.height) = ((x1 - x0).max(1) as u32, (y1 - y0).max(1) as u32);
+        let (x, y) = (x0 as f64, y0 as f64);
+        self.guides.x.iter_mut().for_each(|v| *v -= x);
+        self.guides.y.iter_mut().for_each(|v| *v -= y);
+        let (nw, nh) = (self.width as f64, self.height as f64);
+        for l in &mut self.layers {
+            l.translate(Vec2::new(-x, -y));
+            l.visit_mut(&mut |l| {
+                if let Content::Finish(f) = &mut l.content {
+                    f.at = [(f.at[0] * w - x) / nw, (f.at[1] * h - y) / nh];
+                }
+            });
+        }
+    }
+}
+
 impl Document {
     /// 作品をまるごと`k`倍にする。
     pub fn scale(&mut self, k: f64) {
         for s in &mut self.screens {
-            let len = |v: u32| ((v as f64 * k).round() as u32).max(1);
-            (s.width, s.height, s.pos) = (len(s.width), len(s.height), s.pos.map(|v| (v as f64 * k).round() as i32));
-            s.print.iter_mut().for_each(|p| p.dpi *= k);
-            s.layers.iter_mut().for_each(|l| l.transform(Point::ZERO, k, 0.0));
+            s.pos = s.pos.map(|v| (v as f64 * k).round() as i32);
+            s.scale(k);
         }
     }
 }

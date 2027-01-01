@@ -160,7 +160,9 @@ impl Target {
             Target::Fill2 if l.finish().is_some_and(|f| f.kind == FinishKind::Tint) => "光の色".into(),
             Target::Fill if l.finish().is_some_and(|f| f.kind == FinishKind::Map) => "暗い所の色".into(),
             Target::Fill2 if l.finish().is_some_and(|f| f.kind == FinishKind::Map) => "明るい所の色".into(),
-            Target::Fill if l.finish().is_some() => "仕上げの色".into(),
+            Target::Fill if l.finish().is_some_and(|f| f.kind.has_two()) => "黒い所の色".into(),
+            Target::Fill2 if l.finish().is_some_and(|f| f.kind.has_two()) => "白い所の色".into(),
+            Target::Fill if l.finish().is_some() => "効果の色".into(),
             Target::Fill if matches!(l.fill_ref(), Some(Fill::Gradient { .. })) => "塗り（上の色）".into(),
             Target::Fill if matches!(l.fill_ref(), Some(Fill::Pattern { .. })) => "塗り（柄の色）".into(),
             Target::Fill => "塗り".into(),
@@ -282,6 +284,8 @@ pub struct Tab {
     pub view: View,
     pub typing: Option<TextEditing>,
     pub region: Option<Region>,
+    /// 処理や効果を掛ける前の絵を見せているか
+    pub bare: bool,
     pub drawing: Option<Drawing>,
     /// ペンの線で選んでいる点
     pub node: Option<usize>,
@@ -324,6 +328,7 @@ impl Tab {
             view: View::default(),
             typing: None,
             region: None,
+            bare: false,
             drawing: None,
             node: None,
             renderer: Renderer::new(fonts),
@@ -342,6 +347,7 @@ impl Tab {
 
     /// 作品を変える。`key`が同じ間は、元に戻す時の1回にまとめる。
     pub fn edit(&mut self, label: &str, key: Option<&str>, f: impl FnOnce(&mut Document)) {
+        self.bare = false;
         // 文字を打っている間の変更は、打ち終わった時に1回として記録する
         if self.typing.is_none() {
             self.history.record(&self.doc, label, key);
@@ -597,10 +603,17 @@ impl Tab {
 
     /// 変わった所だけを描き直す準備をする。
     pub fn refresh(&mut self) {
-        if self.shown.as_ref().is_some_and(|(d, g)| d == &self.doc && *g == self.renderer.ghost) {
+        // 掛ける前の絵は、処理と効果を隠して描く
+        let bare = self.bare.then(|| {
+            let mut d = self.doc.clone();
+            d.screens.iter_mut().flat_map(|s| &mut s.layers).for_each(|l| l.visit_mut(&mut |l| l.visible &= l.finish().is_none()));
+            d
+        });
+        let doc = bare.as_ref().unwrap_or(&self.doc);
+        if self.shown.as_ref().is_some_and(|(d, g)| d == doc && *g == self.renderer.ghost) {
             return;
         }
-        let new: Vec<(Id, Scene)> = self.doc.screens.iter().map(|s| s.id).zip(self.renderer.scenes(&self.doc)).collect();
+        let new: Vec<(Id, Scene)> = doc.screens.iter().map(|s| s.id).zip(self.renderer.scenes(doc)).collect();
         for (id, s) in &new {
             match self.scenes.iter().find(|(i, _)| i == id) {
                 Some((_, old)) => self.tiles.invalidate(*id, s.changed(old)),
@@ -608,7 +621,7 @@ impl Tab {
             }
         }
         self.scenes = new;
-        self.shown = Some((self.doc.clone(), self.renderer.ghost));
+        self.shown = Some((doc.clone(), self.renderer.ghost));
     }
     pub fn scene(&self, screen: Id) -> Option<&Scene> {
         self.scenes.iter().find(|(i, _)| *i == screen).map(|(_, s)| s)
@@ -913,7 +926,7 @@ pub struct Thumbs {
     pub parts: HashMap<(u64, Id), (Scene, eframe::egui::TextureHandle)>,
     /// 9スライスで伸ばした見本
     pub stretched: Option<(u64, Layer, Option<eframe::egui::TextureHandle>)>,
-    /// 今の絵で試した、仕上げの見本
+    /// 今の絵で試した、効果の見本
     pub tries: crate::finishes::Tries,
 }
 

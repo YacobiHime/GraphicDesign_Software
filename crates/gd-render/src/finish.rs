@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use gd_core::{
-    Fill, Finish, FinishKind,
+    Curves, Fill, Finish, FinishKind,
     kurbo::{Affine, Rect},
 };
 use rayon::prelude::*;
@@ -14,6 +14,7 @@ use rayon::prelude::*;
 use crate::{
     leaf::Tone,
     paint::{Painter, between, unit},
+    process,
     scene::Area,
     soften::melt,
 };
@@ -41,6 +42,8 @@ pub(crate) struct Glow {
     w: usize,
     h: usize,
     px: Vec<Px>,
+    /// 絵の全体から調べた、境目の明るさや色
+    pub hint: Vec<[f32; 3]>,
     /// 前の結果との違い。前の物の番地と、変わった範囲
     since: Option<(usize, [i32; 4])>,
 }
@@ -70,7 +73,11 @@ fn wave(v: f32, seed: i32) -> f32 {
 impl Ready {
     pub fn new(f: &Finish, w: u32, h: u32, glow: Option<Arc<Glow>>) -> Self {
         let f = f.tidy();
-        let tone = if f.kind == FinishKind::Tint { Tone::of(&f.adjust, &Default::default()) } else { None };
+        let tone = match f.kind {
+            FinishKind::Tint => Tone::of(&f.adjust, &Curves::default()),
+            FinishKind::Curve => Tone::of(&Default::default(), &f.curves),
+            _ => None,
+        };
         let steps = if matches!(f.kind, FinishKind::Tint | FinishKind::Map) {
             let s: Vec<(f32, Px)> = match &f.fill {
                 Fill::Gradient { .. } => f.fill.stops().into_iter().map(|(t, c)| (t, unit(c))).collect(),
@@ -91,13 +98,51 @@ impl Ready {
         }
         match (&self.glow, &o.glow) {
             (Some(a), Some(b)) if Arc::ptr_eq(a, b) => Ok(()),
+            (Some(a), Some(b)) if !a.hint.is_empty() && a.hint == b.hint => Ok(()),
             (Some(a), Some(b)) => Err(a.since.filter(|s| s.0 == Arc::as_ptr(b) as usize).map(|s| s.1)),
             _ => Ok(()),
         }
     }
     /// 結果を出すのに要る、周りの画素の幅。
     pub fn reach(&self) -> f32 {
-        if self.f.kind == FinishKind::Shift { self.f.size as f32 } else { 0.0 }
+        match self.f.kind {
+            FinishKind::Shift if self.f.way == 1 => self.f.moves.iter().map(|m| m[0].hypot(m[1]) as f32).fold(0.0, f32::max),
+            FinishKind::Shift => self.f.size as f32,
+            k if k.is_plate() => process::reach(&self.f, self.w, self.h),
+            _ => 0.0,
+        }
+    }
+    /// 置き換える絵を作る物か。
+    pub fn is_plate(&self) -> bool {
+        self.f.kind.is_plate()
+    }
+    pub fn is_delicate(&self) -> bool {
+        process::is_delicate(&self.f)
+    }
+    pub fn power(&self) -> f32 {
+        self.f.power as f32
+    }
+    /// 範囲`a`に重なった絵から、置き換える絵を作る。画面の外と、`a.spare`の幅の縁は、元のまま残す。
+    pub fn plate(&self, a: Area, under: &[Px]) -> Vec<Px> {
+        let k = (1u32 << a.level) as f32;
+        let end = |v: f32| (v / k).ceil() as i32;
+        let (x0, y0) = (a.x.max(0), a.y.max(0));
+        let (x1, y1) = ((a.x + a.w as i32).min(end(self.w)), (a.y + a.h as i32).min(end(self.h)));
+        let mut out = under.to_vec();
+        if x0 >= x1 || y0 >= y1 {
+            return out;
+        }
+        let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
+        let (dx, dy) = ((x0 - a.x) as usize, (y0 - a.y) as usize);
+        let part = (0..h).flat_map(|y| under[(y + dy) * a.w + dx..][..w].iter().copied()).collect();
+        let s = a.spare;
+        let inner = [s.saturating_sub(dx).min(w), s.saturating_sub(dy).min(h), (a.w.saturating_sub(s + dx)).min(w), (a.h.saturating_sub(s + dy)).min(h)];
+        let inner = [inner[0], inner[1], inner[2].max(inner[0]), inner[3].max(inner[1])];
+        let made = process::process(&self.f, process::Window { x: x0, y: y0, w, h, k, full: [self.w, self.h], inner }, part, self.glow.as_deref());
+        for (y, row) in made.chunks_exact(w).enumerate() {
+            out[(y + dy) * a.w + dx..][..w].copy_from_slice(row);
+        }
+        out
     }
 
     /// 範囲`a`に重なった絵`under`（アルファを掛けた色）から、`row`行目に重ねる色を作る。
@@ -176,6 +221,31 @@ impl Ready {
                     [c[0], c[1], c[2], (p[3] * 2.0).min(1.0) * power]
                 });
             }
+            FinishKind::Levels => {
+                let (low, high, mid) = (self.f.from as f32, self.f.vary as f32, 1.0 / self.f.size as f32);
+                each(&mut |_, p| {
+                    let c = bare(p).map(|v| ((v - low) / (high - low).max(0.004)).clamp(0.0, 1.0).powf(mid));
+                    [c[0], c[1], c[2], power]
+                });
+            }
+            FinishKind::Curve => each(&mut |_, p| {
+                let c = bare(p);
+                let c = self.tone.as_ref().map_or(c, |t| t.apply(c));
+                [c[0], c[1], c[2], power]
+            }),
+            FinishKind::Mono => {
+                let m = self.f.mix.map(|v| v as f32);
+                each(&mut |_, p| {
+                    let c = bare(p);
+                    let v = (c[0] * m[0] + c[1] * m[1] + c[2] * m[2]).clamp(0.0, 1.0);
+                    [v, v, v, power]
+                });
+            }
+            FinishKind::Invert => each(&mut |_, p| {
+                let c = bare(p);
+                let c = if self.f.way == 0 { c.map(|v| 1.0 - v) } else { process::relight(c, luma(&c), 1.0 - luma(&c)) };
+                [c[0], c[1], c[2], power]
+            }),
             FinishKind::Shift => {
                 let (s, c) = (self.f.angle.to_radians().sin() as f32, self.f.angle.to_radians().cos() as f32);
                 let (size, radial) = (self.f.size as f32, self.f.vary as f32);
@@ -205,6 +275,13 @@ impl Ready {
                     let d = [even[0] + (out[0] - even[0]) * radial, even[1] + (out[1] - even[1]) * radial].map(|v| v / k);
                     let own = bare(p);
                     let (fx, fy) = (i as f32, row as f32);
+                    if self.f.way == 1 {
+                        let c: [f32; 3] = std::array::from_fn(|j| {
+                            let [mx, my] = self.f.moves[j].map(|v| v as f32 / k);
+                            if (mx, my) == (0.0, 0.0) { own[j] } else { read(fx - mx, fy - my, j, own[j]) }
+                        });
+                        return [c[0], c[1], c[2], power];
+                    }
                     [read(fx - d[0], fy - d[1], 0, own[0]), own[1], read(fx + d[0], fy + d[1], 2, own[2]), power]
                 });
             }
@@ -288,6 +365,8 @@ impl Ready {
                     if m <= 0.0 { [0.0; 4] } else { [sum[0] / m, sum[1] / m, sum[2] / m, (m * power).min(1.0)] }
                 });
             }
+            // 置き換える絵を作る物は、`plate`で計算する
+            _ => {}
         }
     }
 }
@@ -315,7 +394,10 @@ pub(crate) struct Source {
 
 impl Source {
     /// ぼかしの強さに合わせた、縮小の段。細かい所は残らないので、縮めてから計算する。
-    pub fn level_for(f: &Finish) -> u32 {
+    pub fn level_for(f: &Finish, w: u32, h: u32) -> u32 {
+        if process::wants_hint(f) {
+            return (w.max(h) / 1024).max(1).ilog2();
+        }
         // 線になじませる色は、近くの塗りを混ぜすぎないよう細かく取る
         let sigma = f.tidy().size / 2.0;
         (sigma / 3.0).max(1e-3).log2().floor().clamp(1.0, 8.0) as u32
@@ -339,18 +421,21 @@ impl Source {
                 *p = [p[0] * c[0] * k, p[1] * c[1] * k, p[2] * c[2] * k, p[3]];
             });
         }
+        if process::wants_hint(&f) {
+            return Glow { level: self.level, w, h, hint: process::hint(&f, &px), px: vec![], since: None };
+        }
         let unit = (1u32 << self.level) as f64;
         let sigma = f.size / 2.0 / unit;
         melt(&mut px, self.w, self.h, sigma);
         let pad = ((sigma * 3.0 + 2.0) * unit).ceil() as i32;
         let since = since.map(|(g, [a, b, c, d])| (Arc::as_ptr(g) as usize, [a - pad, b - pad, c + pad, d + pad]));
-        Glow { level: self.level, w: self.w, h: self.h, px, since }
+        Glow { level: self.level, w: self.w, h: self.h, px, hint: vec![], since }
     }
 }
 
 impl Glow {
     /// 画面の位置の色。外側は、端の色が続いているとみなす。
-    fn at(&self, x: f32, y: f32) -> Px {
+    pub fn at(&self, x: f32, y: f32) -> Px {
         let k = (1u32 << self.level) as f32;
         let fit = |v: f32, n: usize| (v / k - 0.5).clamp(0.0, n as f32 - 1.0);
         let (fx, fy) = (fit(x, self.w), fit(y, self.h));

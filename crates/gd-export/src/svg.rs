@@ -29,7 +29,7 @@ pub struct Svg {
 
 /// 画面1つをSVGにする。
 pub fn svg(doc: &Document, screen: usize, fonts: &Arc<Fonts>) -> Result<Svg> {
-    // 仕上げは、重ねると同じ見た目になる絵に置き換える
+    // 効果は、重ねると同じ見た目になる絵に置き換える
     let settled = Renderer::new(fonts.clone()).settle(doc, screen);
     let finished = settled.is_some();
     let doc = settled.as_ref().unwrap_or(doc);
@@ -42,7 +42,7 @@ pub fn svg(doc: &Document, screen: usize, fonts: &Arc<Fonts>) -> Result<Svg> {
         out.text = out.text.replacen(&from, &to, 1);
     }
     if finished {
-        out.notes.push("仕上げ（色味や光）は、画像にして重ねました。その所は、拡大するとぼやけます".into());
+        out.notes.push("効果（色味や光）は、画像にして重ねました。その所は、拡大するとぼやけます".into());
     }
     Ok(out)
 }

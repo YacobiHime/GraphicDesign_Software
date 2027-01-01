@@ -11,6 +11,7 @@ mod finish;
 mod leaf;
 mod nib;
 mod paint;
+mod process;
 mod puppet;
 mod raster;
 mod region;
@@ -381,7 +382,7 @@ impl Renderer {
             let edge = l.effects.has_edge();
             let veil = self.veil(doc, l);
             if let Content::Finish(f) = &l.content {
-                let glow = if f.kind.needs_blur() && l.visible && stage.seen { self.glow(l, f, &out, stage) } else { None };
+                let glow = if process::wants_under(&f.tidy()) && l.visible && stage.seen { self.glow(l, f, &out, stage) } else { None };
                 let body = scene::Body::Finish(Arc::new(Ready::new(f, stage.w, stage.h, glow)));
                 out.push(scene::Node::new(l, body, veil.map(|v| v.moved(at)), None, self.ghost));
                 continue;
@@ -425,8 +426,11 @@ impl Renderer {
             (_, None) => (all(out.len()), stage.background),
         };
         let under = Scene { width: stage.w, height: stage.h, background, nodes };
-        let finish = Finish { power: 1.0, at: [0.0; 2], angle: 0.0, vary: 0.0, from: if f.kind == FinishKind::Bloom { f.from } else { 0.0 }, ..f.clone() };
-        let level = Source::level_for(&finish);
+        let bloom = f.kind == FinishKind::Bloom;
+        let base = Finish::new(f.kind);
+        let size = if process::wants_hint(f) { base.size } else { f.size };
+        let finish = Finish { size, way: f.way, from: if bloom { f.from } else { 0.0 }, fill: if bloom { f.fill } else { base.fill }, ..base };
+        let level = Source::level_for(&finish, stage.w, stage.h);
         let old = self.glows.get(&l.id).filter(|o| o.source.level == level && (o.under.width, o.under.height) == (stage.w, stage.h));
         let part = old.map(|o| under.changed(&o.under));
         if let (Some(o), Some(None)) = (old, part)
@@ -538,7 +542,9 @@ fn printed(doc: &Document, scene: &Scene, ids: &[Id]) -> Document {
     for &id in ids {
         // 隠してある物は、空の絵にする
         let shown = doc.layer(id).is_some_and(|l| l.visible);
-        let px = scene.coat(id).filter(|_| shown);
+        let swap = scene.swapped(id).filter(|_| shown);
+        let swaps = swap.is_some();
+        let px = swap.or_else(|| scene.coat(id)).filter(|_| shown);
         let name = doc.layer(id).map(|l| doc.layer_name(l)).unwrap_or_default();
         let asset = px.map(|px| {
             let a = out.new_id();
@@ -552,8 +558,42 @@ fn printed(doc: &Document, scene: &Scene, ids: &[Id]) -> Document {
             l.content = asset.map_or_else(|| Content::Paint { px: Arc::default() }, |asset| Content::Image { asset, nine: None });
             (l.name, l.xf, l.effects) = (name, Xf::default(), Effects::default());
         }
+        if swaps {
+            lay_over(&mut out, id);
+        }
     }
     out
+}
+
+/// 下の絵ごと1枚にした`id`だけが見えるようにする。下の物は消さずに隠す。
+fn lay_over(doc: &mut Document, id: Id) {
+    /// 背景まで含めて重なる所なら、trueを返す
+    fn walk(list: &mut [Layer], id: Id) -> Option<bool> {
+        let i = list.iter().position(|l| l.id == id || l.children().iter().any(|c| has(c, id)))?;
+        if list[i].id != id {
+            let next = list.get(i + 1).is_some_and(|c| c.clip);
+            let own = list[i].blend != BlendMode::PassThrough || scene::stands_alone(&list[i]) || list[i].clip || next;
+            let open = walk(list[i].children_mut()?, id)? && !own;
+            if open {
+                list[..i].iter_mut().for_each(|l| l.visible = false);
+            }
+            return Some(open);
+        }
+        let base = if list[i].clip { list[..i].iter().rposition(|l| !l.clip).filter(|&b| list[b].finish().is_none()) } else { None };
+        list[base.unwrap_or(0)..i].iter_mut().for_each(|l| l.visible = false);
+        let (blend, opacity, fill) = base.map_or((BlendMode::Normal, 1.0, 1.0), |b| (list[b].blend, list[b].opacity, list[b].fill));
+        let l = &mut list[i];
+        (l.blend, l.opacity, l.fill, l.clip, l.mask) = (if blend == BlendMode::PassThrough { BlendMode::Normal } else { blend }, opacity, fill, false, None);
+        Some(base.is_none())
+    }
+    fn has(l: &Layer, id: Id) -> bool {
+        l.id == id || l.children().iter().any(|c| has(c, id))
+    }
+    for s in &mut doc.screens {
+        if walk(&mut s.layers, id) == Some(true) {
+            s.background = None;
+        }
+    }
 }
 
 /// 白の上に置いた時に、はっきり違って見える画素の数。
@@ -640,7 +680,7 @@ fn spread(list: &mut Vec<Layer>) {
 /// 下の絵をぼかす仕上げが、中にあるか。
 fn blurs(l: &Layer) -> bool {
     let mut any = false;
-    l.visit(&mut |l| any |= l.finish().is_some_and(|f| f.kind.needs_blur()));
+    l.visit(&mut |l| any |= l.finish().is_some_and(|f| process::wants_under(&f.tidy())));
     any
 }
 

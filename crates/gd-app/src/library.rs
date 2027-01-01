@@ -35,7 +35,7 @@ impl Page {
         (Page::Style, "スタイル", "スタイルの見本", "スタイル"),
         (Page::Figure, "図形", "図形の見本", "図形"),
         (Page::Brush, "ブラシ", "ブラシの見本", "ブラシ"),
-        (Page::Finish, "仕上げ", "仕上げの見本", "仕上げ"),
+        (Page::Finish, "効果", "効果の見本", "効果"),
     ];
 }
 
@@ -51,7 +51,7 @@ pub enum Item {
     Figure(Shape),
     Curves(Curves),
     Brush(BrushSet),
-    /// 絵の仕上げ。長さは、短い辺が1000pxの画面に合わせた時の物
+    /// 絵の効果。長さは、短い辺が1000pxの画面に合わせた時の物
     Finish(Vec<Coat>),
 }
 impl Item {
@@ -320,7 +320,7 @@ impl Library {
             Page::Style => "スタイル",
             Page::Figure => "図形",
             Page::Brush => "ブラシ",
-            Page::Finish => "仕上げ",
+            Page::Finish => "効果",
         };
         (n + 1..).map(|n| format!("{what} {n}")).find(|s| self.entries.iter().all(|e| e.name != *s)).unwrap_or_default()
     }

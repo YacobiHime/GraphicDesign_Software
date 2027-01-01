@@ -90,7 +90,7 @@ pub fn write_screen(doc: &Document, screen: usize, scene: &Scene, path: &Path, s
         Format::Psd => {
             let mut any = false;
             doc.screens[screen].layers.iter().for_each(|l| l.visit(&mut |l| any |= l.finish().is_some()));
-            let note = "仕上げ（色味や光）は、絵のレイヤーにして重ねました。下の絵を描き直したら、もう一度書き出してください";
+            let note = "効果（色味や光）は、絵のレイヤーにして重ねました。下の絵を描き直したら、もう一度書き出してください";
             write_whole(path, &psd(doc, screen, fonts)?).map(|()| any.then(|| note.into()).into_iter().collect())
         }
         Format::Svg => {

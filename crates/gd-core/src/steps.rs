@@ -191,7 +191,7 @@ const TRAITS: [(Trait, &str); 22] = {
         (Bend, "文字の曲げ方"),
         (Words, "文字の中身"),
         (Shape, "図形の形"),
-        (Finish, "仕上げの設定"),
+        (Finish, "効果の設定"),
     ]
 };
 
@@ -599,7 +599,7 @@ impl Steps {
                 let Some(l) = self.stock.layer(*id) else { return "足す物がない".into() };
                 let name = self.stock.layer_name(l);
                 match &l.content {
-                    Content::Finish(_) => format!("仕上げ「{name}」を掛ける"),
+                    Content::Finish(_) => format!("効果「{name}」を掛ける"),
                     Content::Text(_) => format!("文字「{name}」を{}に足す", place(*x, *y).unwrap_or("画面")),
                     Content::Shape(s) if s.kind != ShapeKind::Path && (*x, *y) == (Axis::Fill, Axis::Fill) => format!("「{name}」を画面いっぱいに敷く"),
                     _ => format!("「{name}」を{}に足す", place(*x, *y).unwrap_or("画面")),

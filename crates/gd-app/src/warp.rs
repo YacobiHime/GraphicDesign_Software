@@ -399,7 +399,7 @@ impl Tab {
         if locked {
             return Err("固定されている物が入っています。固定を外すと変形できます");
         }
-        let Some(q) = self.quad(&ids).filter(|_| some) else { return Err("仕上げや空のフォルダは変形できません。絵や図形を選んでください") };
+        let Some(q) = self.quad(&ids).filter(|_| some) else { return Err("効果や空のフォルダは変形できません。絵や図形を選んでください") };
         if (q[1] - q[0]).hypot() < 2.0 || (q[3] - q[0]).hypot() < 2.0 || !Quad::is_fair(q, q) {
             return Err("細すぎて、つまみを出せません");
         }

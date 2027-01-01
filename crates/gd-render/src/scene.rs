@@ -244,6 +244,8 @@ pub(crate) struct Area {
     pub y: i32,
     pub w: usize,
     pub h: usize,
+    /// 縁のうち、後で使わない幅
+    pub spare: usize,
 }
 
 impl Area {
@@ -313,6 +315,9 @@ fn alone(n: &Node, a: Area) -> Buf {
 
 /// 重なった絵に、仕上げを掛ける。
 fn apply(n: &Node, f: &Ready, a: Area, dst: &mut Buf, line: &mut Line) {
+    if f.is_plate() {
+        return lay_plate(n, f, a, dst, line);
+    }
     // 隣の画素も読む物は、掛ける前の絵を残しておく
     let before = (f.reach() > 0.0).then(|| dst.clone());
     for r in 0..a.h {
@@ -322,6 +327,32 @@ fn apply(n: &Node, f: &Ready, a: Area, dst: &mut Buf, line: &mut Line) {
             line.px.iter_mut().zip(&line.hide).for_each(|(p, h)| p[3] *= 1.0 - h * n.hide);
         }
         blend::row(n.mix(true), &mut dst[r * a.w..][..a.w], &line.px);
+    }
+}
+
+/// 下の絵から作った絵を、下の絵と入れ替える。合成モードが「通常」でなければ、下の絵の形の中に重ねる。
+fn lay_plate(n: &Node, f: &Ready, a: Area, dst: &mut Buf, line: &mut Line) {
+    let made = f.plate(a, dst);
+    let power = f.power();
+    for (r, (d, m)) in dst.chunks_exact_mut(a.w).zip(made.chunks_exact(a.w)).enumerate() {
+        match &n.veil {
+            Some(v) => v.read(a, r, &mut line.hide),
+            None => line.hide.fill(0.0),
+        }
+        if n.blend == BlendMode::Normal {
+            let all = power * n.opacity * n.fill;
+            for ((d, m), h) in d.iter_mut().zip(m).zip(&line.hide) {
+                let t = all * (1.0 - h * n.hide);
+                (0..4).for_each(|i| d[i] += (m[i] - d[i]) * t);
+            }
+        } else {
+            for (((o, d), m), h) in line.px.iter_mut().zip(d.iter()).zip(m).zip(&line.hide) {
+                let k = if m[3] > 0.0 { 1.0 / m[3] } else { 0.0 };
+                let a = if d[3] > 0.0 { (m[3] / d[3]).min(1.0) } else { 0.0 };
+                *o = [(m[0] * k).min(1.0), (m[1] * k).min(1.0), (m[2] * k).min(1.0), a * power * (1.0 - h * n.hide)];
+            }
+            blend::row(n.mix(true), d, &line.px);
+        }
     }
 }
 
@@ -365,6 +396,17 @@ pub(crate) fn clip_scope(list: &[Node]) -> Vec<Node> {
     out
 }
 
+/// 下地とクリッピングの組を、1つのフォルダにまとめる。上に仕上げを重ねられるようにする。
+fn fold_clips(list: Vec<Node>) -> Vec<Node> {
+    let n = list.iter().rposition(|n| n.clip).map_or(0, |i| i + 1);
+    let mut list = list;
+    let rest = list.split_off(n);
+    let bounds = list.iter().fold(None, |b, n| union(b, n.bounds));
+    let Some(first) = list.first() else { return rest };
+    let folder = Node { bounds, body: Body::Group(list.clone()), baked: None, tones: vec![], veil: None, blend: BlendMode::Normal, wide: false, ..first.plain() };
+    std::iter::once(folder).chain(rest).collect()
+}
+
 fn paint(nodes: &[Node], a: Area, dst: &mut Buf) {
     let mut line = Line::new(a.w);
     let mut i = 0;
@@ -374,6 +416,8 @@ fn paint(nodes: &[Node], a: Area, dst: &mut Buf) {
         // 仕上げには形がないので、下地にはならない
         let clips: &[Node] = if n.clip || matches!(n.body, Body::Finish(_)) { &[] } else { &nodes[i + 1..i + 1 + nodes[i + 1..].iter().take_while(|c| c.clip).count()] };
         i += 1 + clips.len();
+        // 後に重なる仕上げが読む幅だけを残して、縁の計算を省く
+        let a = Area { spare: a.spare.saturating_sub(((reach(&nodes[i..]) + reach(clips)) / (1u32 << a.level) as f32).ceil() as usize), ..a };
         if !n.visible || !(n.wide || a.touches(n.bounds)) {
             continue;
         }
@@ -423,6 +467,19 @@ fn paint(nodes: &[Node], a: Area, dst: &mut Buf) {
     }
 }
 
+/// 縮めて見る時も、1段細かい絵で計算しておきたい仕上げがあるか。
+fn delicate(list: &[Node]) -> bool {
+    list.iter().any(|n| {
+        n.visible
+            && n.baked.is_none()
+            && match &n.body {
+                Body::Finish(f) => f.is_delicate(),
+                Body::Group(c) => delicate(c),
+                Body::Leaf { .. } => false,
+            }
+    })
+}
+
 /// 1画素の結果に効く、周りの画素の幅。
 fn reach(list: &[Node]) -> f32 {
     list.iter()
@@ -441,6 +498,23 @@ fn to_u8(v: f32) -> u8 {
 
 impl Scene {
     fn area(&self, a: Area) -> Buf {
+        if a.level > 0 && delicate(&self.nodes) {
+            let fine = self.area_at(Area { level: a.level - 1, x: a.x * 2, y: a.y * 2, w: a.w * 2, h: a.h * 2, spare: 0 });
+            let (w, h) = self.size_at(a.level - 1);
+            return (0..a.w * a.h)
+                .map(|i| {
+                    let (x, y) = (i % a.w * 2, i / a.w * 2);
+                    // 大きさが奇数の時の、画面の外へはみ出す1列は混ぜない
+                    let (gx, gy) = (a.x * 2 + x as i32, a.y * 2 + y as i32);
+                    let (nx, ny) = (if gx + 1 == w as i32 { x } else { x + 1 }, if gy + 1 == h as i32 { y } else { y + 1 });
+                    let p = [(x, y), (nx, y), (x, ny), (nx, ny)].map(|(x, y)| fine[y * a.w * 2 + x]);
+                    std::array::from_fn(|j| (p[0][j] + p[1][j] + p[2][j] + p[3][j]) / 4.0)
+                })
+                .collect();
+        }
+        self.area_at(a)
+    }
+    fn area_at(&self, a: Area) -> Buf {
         let bg = self.background.map_or([0.0; 4], |c| {
             let v = c.0.map(|v| v as f32 / 255.0);
             [v[0] * v[3], v[1] * v[3], v[2] * v[3], v[3]]
@@ -452,7 +526,7 @@ impl Scene {
             paint(&self.nodes, a, &mut buf);
             return buf;
         }
-        let big = Area { x: a.x - more as i32, y: a.y - more as i32, w: a.w + more * 2, h: a.h + more * 2, ..a };
+        let big = Area { x: a.x - more as i32, y: a.y - more as i32, w: a.w + more * 2, h: a.h + more * 2, spare: more, ..a };
         let mut buf = vec![bg; big.w * big.h];
         paint(&self.nodes, big, &mut buf);
         (0..a.h).flat_map(|y| buf[(y + more) * big.w + more..][..a.w].iter().copied()).collect()
@@ -471,9 +545,9 @@ impl Scene {
             return out;
         }
         self.ready(level);
-        const BAND: usize = 32;
-        out[y0 as usize * w..y1 as usize * w].par_chunks_mut(w * BAND).enumerate().for_each(|(i, rows)| {
-            let a = Area { level, x: x0, y: y0 + (i * BAND) as i32, w: (x1 - x0) as usize, h: rows.len() / w };
+        let band = self.band(32, level);
+        out[y0 as usize * w..y1 as usize * w].par_chunks_mut(w * band).enumerate().for_each(|(i, rows)| {
+            let a = Area { level, spare: 0, x: x0, y: y0 + (i * band) as i32, w: (x1 - x0) as usize, h: rows.len() / w };
             for (to, from) in rows.chunks_exact_mut(w).zip(self.area(a).chunks_exact(a.w)) {
                 to[x0 as usize..x1 as usize].copy_from_slice(from);
             }
@@ -501,6 +575,9 @@ impl Scene {
     pub(crate) fn coat(&self, id: Id) -> Option<Vec<u8>> {
         let (under, alone, n) = scope(&self.nodes, id)?;
         let Body::Finish(f) = &n.body else { return None };
+        if f.is_plate() {
+            return Some(self.plate_coat(f, n.clip && alone, alone, under));
+        }
         let clipped = n.clip && alone;
         let s = Scene { background: self.background.filter(|_| !alone), nodes: under, ..*self };
         let w = self.width as usize;
@@ -509,7 +586,7 @@ impl Scene {
         let more = f.reach().ceil() as usize;
         let mut out = vec![0u8; w * self.height as usize * 4];
         out.par_chunks_mut(w * 4 * BAND).enumerate().for_each(|(i, rows)| {
-            let a = Area { level: 0, x: -(more as i32), y: (i * BAND) as i32 - more as i32, w: w + more * 2, h: rows.len() / (w * 4) + more * 2 };
+            let a = Area { level: 0, spare: 0, x: -(more as i32), y: (i * BAND) as i32 - more as i32, w: w + more * 2, h: rows.len() / (w * 4) + more * 2 };
             let buf = s.area(a);
             let mut px = vec![[0.0; 4]; a.w];
             for (y, row) in rows.chunks_exact_mut(w * 4).enumerate() {
@@ -523,6 +600,43 @@ impl Scene {
             }
         });
         Some(out)
+    }
+
+    /// 下の絵の透け方を保つ仕上げの、上に重ねる絵。
+    fn plate_coat(&self, f: &Ready, clipped: bool, alone: bool, under: Vec<Node>) -> Vec<u8> {
+        let s = Scene { background: self.background.filter(|_| !alone), nodes: under, ..*self };
+        let (w, h) = (self.width as usize, self.height as usize);
+        let px = s.small(0, None);
+        let made = f.plate(Area { level: 0, x: 0, y: 0, w, h, spare: 0 }, &px);
+        made.par_iter()
+            .zip(&px)
+            .flat_map_iter(|(m, u)| {
+                let k = if m[3] > 0.0 { 1.0 / m[3] } else { 0.0 };
+                let a = if clipped && u[3] > 0.0 { (m[3] / u[3]).min(1.0) } else { m[3] };
+                [(m[0] * k).min(1.0), (m[1] * k).min(1.0), (m[2] * k).min(1.0), a * f.power()].map(to_u8)
+            })
+            .collect()
+    }
+    /// 下の絵の透け方まで変える仕上げなら、下の絵ごと1枚にした絵。透け方が変わっていなければNone。
+    pub(crate) fn swapped(&self, id: Id) -> Option<Vec<u8>> {
+        let (mut under, alone, n) = scope(&self.nodes, id)?;
+        let Body::Finish(f) = &n.body else { return None };
+        if !f.is_plate() || n.blend != BlendMode::Normal || !n.visible {
+            return None;
+        }
+        let mut s = Scene { background: self.background.filter(|_| !alone), nodes: under.clone(), ..*self };
+        let before = s.flatten();
+        under.push(Node { clip: false, ..n });
+        // クリッピングした物も下地も、`scope`が1枚に重なる形に直している
+        s.nodes = if alone && under.iter().any(|n| n.clip) { fold_clips(under) } else { under };
+        let after = s.flatten();
+        let moved = after.par_chunks_exact(4).zip(before.par_chunks_exact(4)).any(|(a, b)| a[3].abs_diff(b[3]) > 3);
+        moved.then_some(after)
+    }
+    /// まとめて計算する行の数。周りを広く読む仕上げがある時は、重なる所が減るように増やす。
+    fn band(&self, least: usize, level: u32) -> usize {
+        // 広くぼかす時に細く分けると、どの帯もほとんど全部を計算し直すことになる
+        least.max((reach(&self.nodes) / (1u32 << level) as f32) as usize * 2)
     }
 
     /// 縮小の段`level`での大きさ
@@ -552,13 +666,13 @@ impl Scene {
     pub fn tile(&self, level: u32, tx: u32, ty: u32) -> (Vec<u8>, usize, usize) {
         let (w, h) = self.size_at(level);
         let (x, y) = (tx * TILE, ty * TILE);
-        let a = Area { level, x: x as i32, y: y as i32, w: (w - x).min(TILE) as usize, h: (h - y).min(TILE) as usize };
+        let a = Area { level, spare: 0, x: x as i32, y: y as i32, w: (w - x).min(TILE) as usize, h: (h - y).min(TILE) as usize };
         (self.area(a).iter().flat_map(|p| p.map(to_u8)).collect(), a.w, a.h)
     }
 
     /// 1点の色（アルファを掛けていないRGBA8）。スポイトに使う。
     pub fn pixel(&self, x: i32, y: i32) -> [u8; 4] {
-        let mut p = self.area(Area { level: 0, x, y, w: 1, h: 1 });
+        let mut p = self.area(Area { level: 0, x, y, w: 1, h: 1, spare: 0 });
         unmultiply(&mut p);
         p[0].map(to_u8)
     }
@@ -606,14 +720,14 @@ impl Scene {
     }
 
     fn flat(&self, level: u32, x: i32, y: i32, w: usize, h: usize) -> Vec<u8> {
-        const BAND: usize = 64;
         let mut out = vec![0u8; w * h * 4];
         if w == 0 {
             return out;
         }
         self.ready(level);
-        out.par_chunks_mut(w * 4 * BAND).enumerate().for_each(|(i, rows)| {
-            let mut buf = self.area(Area { level, x, y: y + (i * BAND) as i32, w, h: rows.len() / (w * 4) });
+        let band = self.band(64, level);
+        out.par_chunks_mut(w * 4 * band).enumerate().for_each(|(i, rows)| {
+            let mut buf = self.area(Area { level, spare: 0, x, y: y + (i * band) as i32, w, h: rows.len() / (w * 4) });
             unmultiply(&mut buf);
             rows.chunks_exact_mut(4).zip(&buf).for_each(|(o, p)| o.copy_from_slice(&p.map(to_u8)));
         });

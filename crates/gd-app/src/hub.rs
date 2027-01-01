@@ -69,11 +69,24 @@ pub enum Act {
     Key(Key, Modifiers),
 }
 
+/// 選んでいる処理の、掛ける前と後の見本。
+#[derive(Clone, PartialEq)]
+struct Made {
+    kind: gd_core::FinishKind,
+    size: [u32; 2],
+    before: egui::TextureHandle,
+    after: egui::TextureHandle,
+    /// 見本を描き直した回数
+    turn: u32,
+}
+
 /// 案内に見せる物の写し。変わった時だけ、案内を描き直す。
 #[derive(Clone, Default, PartialEq)]
 pub struct Sight {
     work: Option<Work>,
     tool: Option<Tool>,
+    /// 選んでいる処理
+    made: Option<Made>,
     /// 書き出しフォルダの中の、ファイルの数
     outs: usize,
     slim: bool,
@@ -112,11 +125,14 @@ pub struct Coach {
     list: Option<Vec<Entry>>,
     focused: bool,
     outs: usize,
+    /// 見本の元にした作品と、選んでいた処理
+    made: Option<(Made, gd_core::Id, std::sync::Arc<Document>)>,
 }
 impl Default for Coach {
     fn default() -> Self {
         Coach {
             hub: Default::default(),
+            made: None,
             works: Default::default(),
             shut: false,
             called: false,
@@ -254,10 +270,10 @@ fn kit_tools(k: Kit) -> &'static [Tool] {
 }
 fn kit_menus(k: Kit) -> &'static [&'static str] {
     match k {
-        Kit::Picture => &["レイヤー", "選択", "効果", "仕上げ"],
+        Kit::Picture => &["レイヤー", "選択", "効果", "画像処理"],
         Kit::Parts => &["レイヤー", "部品", "効果", "文字"],
         Kit::Letter => &["レイヤー", "効果", "文字"],
-        Kit::Compose => &["レイヤー", "部品", "選択", "効果", "仕上げ", "文字"],
+        Kit::Compose => &["レイヤー", "部品", "選択", "効果", "画像処理", "文字"],
         Kit::Motion => &[],
     }
 }
@@ -669,6 +685,46 @@ impl App {
         }
     }
 
+    /// 選んでいる処理の見本。作品が変わった時だけ描き直す。
+    fn made_now(&mut self, ctx: &egui::Context) -> Option<Made> {
+        let t = self.tab().filter(|_| !self.stage_on())?;
+        let (id, kind) = t.one().and_then(|l| Some((l.id, l.finish()?.kind)))?;
+        let old = self.coach.made.take();
+        let t = &self.tabs[self.cur];
+        if let Some((m, i, d)) = old.as_ref().filter(|(m, i, _)| *i == id && m.kind == kind)
+            && (**d == t.doc || t.bare || ctx.input(|i| i.pointer.any_down()))
+        {
+            self.coach.made = Some((m.clone(), *i, d.clone()));
+            return Some(m.clone());
+        }
+        self.tabs[self.cur].refresh();
+        let t = &self.tabs[self.cur];
+        // この処理と、後から掛かる物を外した絵が、掛ける前になる
+        let p = t.doc.place(id)?;
+        let list = p.parent.and_then(|i| t.doc.layer(i)).map_or(&t.doc.screen(p.screen)?.layers[..], |l| l.children());
+        let above: Vec<gd_core::Id> = list[p.index + 1..].iter().map(|l| l.id).collect();
+        let with: Vec<gd_core::Id> = above.iter().copied().chain([id]).collect();
+        let scene = t.scene(p.screen)?;
+        let image = |hide: &[gd_core::Id]| {
+            let (w, h, px, _) = scene.preview(hide, 300);
+            egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &px)
+        };
+        let (a, b) = (image(&with), image(&above));
+        let doc = std::sync::Arc::new(t.doc.clone());
+        let size = a.resolution().map(|v| v as u32);
+        let o = egui::TextureOptions::LINEAR;
+        let m = match old {
+            Some((mut m, ..)) => {
+                m.before.set(a, o);
+                m.after.set(b, o);
+                Made { kind, size, turn: m.turn.wrapping_add(1), ..m }
+            }
+            None => Made { kind, size, before: ctx.load_texture("before", a, o), after: ctx.load_texture("after", b, o), turn: 0 },
+        };
+        self.coach.made = Some((m.clone(), id, doc));
+        Some(m)
+    }
+
     /// 毎回の描画で、案内を出す。横の欄に出す時は`ui`の左に場所を取る。
     pub fn coach_view(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
@@ -701,7 +757,9 @@ impl App {
         if !on {
             return;
         }
+        let made = self.made_now(&ctx);
         let now = Sight {
+            made,
             work: self.job().map(|j| j.1.clone()),
             tool: (!self.stage_on()).then_some(self.tool),
             outs: self.coach.outs,
@@ -871,7 +929,9 @@ fn coach_ui(ui: &mut Ui, h: &mut Hub) {
                 }
             }
             if !s.slim {
-                if let Some(t) = s.tool {
+                if let Some(m) = &s.made {
+                    about_process(ui, m);
+                } else if let Some(t) = s.tool {
                     about_tool(ui, t);
                 }
                 if let Some(l) = s.work.as_ref().and_then(|w| lesson(w.kind, w.step)) {
@@ -1003,6 +1063,32 @@ fn now(ui: &mut Ui, l: &Lesson, w: &Work, outs: usize, acts: &mut Vec<Act>) {
     if w.is_last() && !w.finished() && outs > 0 && button(ui, "書き出しフォルダを開く").clicked() {
         acts.push(Act::Outputs);
     }
+}
+
+/// 選んでいる処理の説明と、掛ける前と後の見本。
+fn about_process(ui: &mut Ui, m: &Made) {
+    let p = pal(ui);
+    ui.add_space(4.0);
+    ui.label(RichText::new("今の処理").small().color(p.sub));
+    ui.label(RichText::new(m.kind.name()).font(bold(14.0)));
+    let w = (ui.available_width() - 8.0) / 2.0;
+    let k = (w / m.size[0] as f32).min(170.0 / m.size[1] as f32);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        for (t, name) in [(&m.before, "掛ける前"), (&m.after, "掛けた後")] {
+            ui.vertical(|ui| {
+                ui.set_width(w);
+                let (r, res) = ui.allocate_exact_size(vec2(m.size[0] as f32, m.size[1] as f32) * k, Sense::hover());
+                res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, format!("{name}の見本")));
+                checker(ui.painter(), r, 7.0);
+                ui.painter().image(t.id(), r, egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), egui::Color32::WHITE);
+                note(ui, name);
+            });
+        }
+    });
+    let (what, when) = crate::lessons::about(m.kind);
+    words(ui, what);
+    note(ui, &format!("使いどころ：{when}"));
 }
 
 fn about_tool(ui: &mut Ui, t: Tool) {

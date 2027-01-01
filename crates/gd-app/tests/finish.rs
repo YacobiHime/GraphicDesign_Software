@@ -1,4 +1,4 @@
-//! 絵の仕上げの操作の検査。
+//! 絵の効果の操作の検査。
 mod common;
 
 use common::*;
@@ -21,21 +21,21 @@ fn names(s: &mut Window) -> Vec<String> {
 fn samples_cover_the_picture_and_swap() {
     let mut s = start(None);
     s.open("a", two());
-    s.press("絵に仕上げを掛ける");
+    s.press("絵に効果を掛ける");
     assert_eq!(s.app().book.as_ref().unwrap().page, Page::Finish);
     s.steps(20);
-    s.press("仕上げ 夕焼け");
+    s.press("効果 夕焼け");
     assert_eq!(names(&mut s).last().unwrap(), "夕焼け");
     assert_eq!(finish(&mut s).kind, FinishKind::Map);
     // 続けて押すと入れ替わる。何枚か重ねる物は、フォルダに入る
-    s.press("仕上げ アニメの夜");
+    s.press("効果 アニメの夜");
     assert_eq!(names(&mut s).len(), 3);
     let set = s.tab().one().unwrap().clone();
     assert!(set.children().len() > 2 && set.blend == BlendMode::PassThrough);
     // 「重ねる」にすると、上に増える
-    s.press("今の仕上げの上に重ねる");
+    s.press("今の効果の上に重ねる");
     s.app().book.as_mut().unwrap().query = "粒子".into();
-    s.press("仕上げ 粒子");
+    s.press("効果 粒子");
     assert_eq!(names(&mut s)[2..], ["アニメの夜", "粒子"]);
     for _ in 0..3 {
         s.key(CTRL, Key::Z);
@@ -54,7 +54,7 @@ fn a_swapped_finish_keeps_where_it_works() {
     // すぐ下の物だけに掛ける
     s.run(Cmd::Clip);
     s.run(Cmd::Book(Page::Finish));
-    s.press("仕上げ アニメの夕方");
+    s.press("効果 アニメの夕方");
     let l = s.tab().one().unwrap().clone();
     assert!(l.clip && l.id != id);
     // まとめた物をクリッピングしても、下地に掛かる
@@ -123,7 +123,7 @@ fn the_light_can_be_dragged() {
     let tip = [f.at[0] * w - a.sin() * r, f.at[1] * h + a.cos() * r];
     s.drag(tip, [f.at[0] * w, tip[1]]);
     assert!(finish(&mut s).angle.abs() < 2.0, "{}", finish(&mut s).angle);
-    // 印でない所を引いても、仕上げは動かない
+    // 印でない所を引いても、効果は動かない
     let now = finish(&mut s);
     s.hold(CTRL);
     s.drag([w * 0.9, h * 0.9], [w * 0.5, h * 0.9]);
@@ -169,8 +169,8 @@ fn own_finishes_are_kept_for_any_size() {
     let k = s.doc().screens[0].width.min(s.doc().screens[0].height) as f64 / 1000.0;
     assert!((size - Finish::new(FinishKind::Soft).size * k).abs() < 1e-6);
     s.run(Cmd::Book(Page::Finish));
-    s.press("選んだ仕上げを保存");
-    s.app().book.as_mut().unwrap().query = "仕上げ 1".into();
-    s.press("仕上げ 仕上げ 1");
+    s.press("選んだ効果を保存");
+    s.app().book.as_mut().unwrap().query = "効果 1".into();
+    s.press("効果 効果 1");
     assert!((finish(&mut s).size - size).abs() < 1e-6);
 }

@@ -117,7 +117,29 @@ impl App {
         }
     }
 
+    /// 画面に絵が1枚だけで、ほかの物を選んでいない時の、その絵。
+    pub fn lone_picture(&self) -> Option<Id> {
+        let t = self.tab().filter(|_| !self.home)?;
+        if t.sel.iter().any(|&i| t.doc.layer(i).is_some_and(|l| l.finish().is_none())) {
+            return None;
+        }
+        let mut list = vec![];
+        t.doc.screen(t.screen)?.layers.iter().for_each(|l| {
+            l.visit(&mut |l| {
+                if matches!(l.content, Content::Image { .. }) {
+                    list.push(l.id);
+                }
+            })
+        });
+        (list.len() == 1).then(|| list[0]).filter(|&i| !t.is_locked(i))
+    }
     pub fn run_cut(&mut self, c: Cmd) {
+        if matches!(c, Cmd::LineOnly | Cmd::ClearBack)
+            && self.cut_target().is_none()
+            && let Some(id) = self.lone_picture()
+        {
+            self.tabs[self.cur].select(vec![id]);
+        }
         let Some(a) = self.cut_asset().cloned() else { return };
         match c {
             Cmd::LineOnly => {

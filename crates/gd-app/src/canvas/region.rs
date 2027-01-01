@@ -199,6 +199,9 @@ impl App {
                         ui.label("切り抜きたいものを、レイヤーの一覧で選んでください");
                         ui.add_space(8.0);
                     }
+                    if icon_text(ui, "board", "画像を切り取る", false).clicked() {
+                        run = Some(Cmd::Crop);
+                    }
                 });
             });
         });

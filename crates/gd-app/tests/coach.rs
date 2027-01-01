@@ -233,8 +233,15 @@ fn every_start_works_and_every_spot_is_known() {
     for kind in [Kind::Process, Kind::Logo, Kind::Finish, Kind::Parts] {
         for todo in gd_app::lessons::lessons(kind).iter().flat_map(|l| l.todo).filter(|t| !t.spot.is_empty()) {
             // 絵・枠・部品・いくつも選んだ時にだけ出る物
-            let source = [include_str!("../src/retouch.rs"), include_str!("../src/slots.rs"), include_str!("../src/parts.rs"), include_str!("../src/shapes.rs")].concat();
-            if ["色合い", "絵の枠", "状態", "9スライス", "形を合わせる"].contains(&todo.spot) {
+            let source = [
+                include_str!("../src/retouch.rs"),
+                include_str!("../src/slots.rs"),
+                include_str!("../src/parts.rs"),
+                include_str!("../src/shapes.rs"),
+                include_str!("../src/sizes.rs"),
+            ]
+            .concat();
+            if ["色合い", "絵の枠", "状態", "9スライス", "形を合わせる", "重ねた処理"].contains(&todo.spot) {
                 assert!(source.contains(&format!("section(ui, \"{}\"", todo.spot)), "{}", todo.spot);
                 continue;
             }

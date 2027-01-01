@@ -81,7 +81,7 @@ impl App {
                             Page::Style => "今の見た目を保存",
                             Page::Figure => "選んだ図形を保存",
                             Page::Brush => "今のブラシを保存",
-                            Page::Finish => "選んだ仕上げを保存",
+                            Page::Finish => "選んだ効果を保存",
                         };
                         if button(ui, what).clicked() {
                             self.keep(b.page);
@@ -136,7 +136,7 @@ impl App {
         let q = fold(&b.query);
         let page = b.page;
         if page == Page::Finish {
-            self.start_tries(ui);
+            self.start_tries(ui, self.pile);
         }
         let ok = |e: &&Entry| e.item.page() == Some(page) && (q.is_empty() || fold(&e.name).contains(&q) || fold(&e.group).contains(&q));
         let mut groups: Vec<(String, Vec<Entry>)> = vec![];
@@ -421,7 +421,7 @@ impl App {
                 _ => Err("図形か、ペンで描いた線を、1つ選んでください"),
             },
             Page::Brush => Ok(Item::Brush(self.brush())),
-            Page::Finish => self.kept_finish().map(Item::Finish).ok_or("仕上げのレイヤーか、仕上げだけをまとめたフォルダを選んでください"),
+            Page::Finish => self.kept_finish().map(Item::Finish).ok_or("効果のレイヤーか、効果だけをまとめたフォルダを選んでください"),
         };
         let mut item = match item {
             Ok(i) => i,

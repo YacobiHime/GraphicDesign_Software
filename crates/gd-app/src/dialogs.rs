@@ -31,6 +31,7 @@ pub enum Dialog {
     },
     Keys(crate::keys::KeysState),
     Settings,
+    Resample(crate::sizes::Resample),
     Inspect(Inspect),
     Licenses(Box<crate::licenses::Licenses>),
     Message {
@@ -254,6 +255,7 @@ impl App {
             Dialog::Find { query, at } => keep = self.find_dialog(ctx, query, at),
             Dialog::Keys(k) => keep = self.keys_dialog(ctx, k),
             Dialog::Batch(b) => keep = self.batch_dialog(ctx, b),
+            Dialog::Resample(r) => keep = self.resample_dialog(ctx, r),
             Dialog::Settings => keep = self.settings_dialog(ctx),
             Dialog::Inspect(i) => keep = self.inspect_dialog(ctx, i),
             Dialog::Licenses(l) => keep = self.licenses_dialog(ctx, l),

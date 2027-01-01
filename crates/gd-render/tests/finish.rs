@@ -56,9 +56,11 @@ fn every_finish_keeps_the_shape_and_the_original() {
         l.blend = kind.blend();
         d.screens[0].layers.push(l);
         let px = render(&d);
-        assert!(px.chunks_exact(4).zip(plain.chunks_exact(4)).all(|(a, b)| a[3] == b[3]), "{kind:?}: 透け具合が変わった");
+        let moves = matches!(kind, FinishKind::Mosaic | FinishKind::Weight | FinishKind::Clean | FinishKind::Blur | FinishKind::Streak | FinishKind::Burst);
+        assert!(moves || px.chunks_exact(4).zip(plain.chunks_exact(4)).all(|(a, b)| a[3] == b[3]), "{kind:?}: 透け具合が変わった");
         // 線の色は、線にクリッピングした時だけ働く
-        assert_eq!(px == plain, kind == FinishKind::Trace, "{kind:?}");
+        // ごみ取りは、小さなごみがなければ何も変えない
+        assert_eq!(px == plain, matches!(kind, FinishKind::Trace | FinishKind::Clean), "{kind:?}");
         for f in [|l: &mut Layer| l.visible = false, |l: &mut Layer| l.opacity = 0.0] {
             let mut d = d.clone();
             f(d.layer_mut(id).unwrap());
@@ -245,7 +247,9 @@ fn settled_pictures_look_the_same() {
             let got = renderer().settle(&d, 0).unwrap();
             assert!(got.screens[0].layers.iter().all(|l| l.finish().is_none()));
             let px = render(&got);
-            let off = px.chunks_exact(4).zip(plain.chunks_exact(4)).filter(|(a, b)| worst(a, b) > 4).count();
+            // 透けた所の色は、見える濃さで比べる
+            let seen = |p: &[u8]| [0, 1, 2, 3].map(|i| if i < 3 && kind.swaps() { (p[i] as u32 * p[3] as u32 / 255) as u8 } else { p[i] });
+            let off = px.chunks_exact(4).zip(plain.chunks_exact(4)).filter(|(a, b)| worst(&seen(a), &seen(b)) > 4).count();
             // 透けた縁の画素だけは、少し濃くなる
             assert!(off <= if bg.is_some() { 0 } else { 900 }, "{bg:?} {kind:?}: {off}");
         }
@@ -327,5 +331,175 @@ fn shifted_colors_survive_outside_the_screen() {
         d.screens[0].layers = vec![f];
         render(&d);
         renderer().settle(&d, 0);
+    }
+}
+
+/// 1つの処理を掛けた絵
+fn processed(bg: Option<Color>, f: Finish) -> Document {
+    let mut d = picture(bg);
+    let l = coat(&mut d, f);
+    d.screens[0].layers.push(l);
+    d
+}
+fn clear_paper() -> Fill {
+    Fill::grad(Color::BLACK, Color([255, 255, 255, 0]))
+}
+
+#[test]
+fn each_process_gives_the_same_pieces_and_the_whole() {
+    use gd_render::TILE;
+    let mut d = Document::new("絵", 600, 420, None);
+    for i in 0..6 {
+        let l = plate(&mut d, 60.0 * i as f64, 40.0 * i as f64, 200.0, 120.0, Fill::grad(Color::hex(0xffffff), Color::hex(0x992200 + i * 40)));
+        d.screens[0].layers.push(l);
+    }
+    for r in recipes().into_iter().filter(|r| r.group.starts_with("処理")) {
+        let mut d = d.clone();
+        for c in r.coats {
+            let l = coat(&mut d, c.finish);
+            d.screens[0].layers.push(l);
+        }
+        let s = renderer().scenes(&d).remove(0);
+        let whole = s.flatten();
+        for (tx, ty) in [(0, 0), (1, 0), (1, 1), (2, 1)] {
+            let (px, w, h) = s.tile(0, tx, ty);
+            for (i, p) in px.chunks_exact(4).enumerate() {
+                let (x, y) = (i % w + (tx * TILE) as usize, i / w + (ty * TILE) as usize);
+                let q = &whole[(y * 600 + x) * 4..][..4];
+                let on = |c: u8, a: u8| (c as i32 * a as i32 + 127) / 255;
+                assert!(h > 0 && p[3].abs_diff(q[3]) <= 1 && (0..3).all(|j| (p[j] as i32 - on(q[j], q[3])).abs() <= 2), "{}: {x},{y} {p:?} {q:?}", r.name);
+            }
+        }
+    }
+}
+
+#[test]
+fn zoomed_out_looks_like_the_full_size() {
+    // 縮めた表示と、等倍で計算した物の明るさが、大きくずれない
+    for r in recipes().into_iter().filter(|r| r.group.starts_with("処理")) {
+        let mut d = Document::new("絵", 512, 384, Some(Color::WHITE));
+        let a = plate(&mut d, 20.0, 20.0, 400.0, 300.0, Fill::grad(Color::hex(0xfff2d0), Color::hex(0x4a90d8)));
+        let b = plate(&mut d, 150.0, 90.0, 210.0, 200.0, Fill::Solid(Color::hex(0x41283c)));
+        d.screens[0].layers = vec![a, b];
+        for c in r.coats {
+            let l = coat(&mut d, c.finish);
+            d.screens[0].layers.push(l);
+        }
+        let s = renderer().scenes(&d).remove(0);
+        let (full, small) = (s.flatten(), s.flatten_at(2));
+        let mean =
+            |px: &[u8]| px.chunks_exact(4).map(|p| (0..3).map(|i| p[i] as f64 * p[3] as f64 / 255.0 + 255.0 - p[3] as f64).sum::<f64>() / 3.0).sum::<f64>() / (px.len() / 4) as f64;
+        assert!((mean(&full) - mean(&small)).abs() < 5.0, "{}: {} {}", r.name, mean(&full), mean(&small));
+    }
+}
+
+#[test]
+fn changes_reach_as_far_as_the_processing() {
+    for f in [
+        Finish { size: 9.0, ..Finish::new(FinishKind::Blur) },
+        Finish { size: 40.0, ..Finish::new(FinishKind::Blur) },
+        Finish { way: 2, ..Finish::new(FinishKind::Thresh) },
+        Finish { way: 1, ..Finish::new(FinishKind::Thresh) },
+        Finish::new(FinishKind::Clean),
+        Finish::new(FinishKind::Lines),
+        Finish::new(FinishKind::Weight),
+        Finish::new(FinishKind::Burst),
+        Finish::new(FinishKind::Smooth),
+        Finish::new(FinishKind::Water),
+        Finish::new(FinishKind::Glitch),
+        Finish { way: 1, moves: [[-6.0, 0.0], [0.0, 3.0], [6.0, -2.0]], ..Finish::new(FinishKind::Shift) },
+    ] {
+        let mut d = picture(None);
+        let mark = plate(&mut d, 20.0, 20.0, 12.0, 12.0, Fill::Solid(Color::BLACK));
+        let id = mark.id;
+        d.screens[0].layers.push(mark);
+        let l = coat(&mut d, f);
+        d.screens[0].layers.push(l);
+        follow(d, &[&move |d| d.layer_mut(id).unwrap().xf.x += 40.0, &move |d| d.layer_mut(id).unwrap().xf.y += 90.0, &move |d| drop(d.remove(id))]);
+    }
+}
+
+#[test]
+fn paper_turns_clear_and_comes_back() {
+    let plain = render(&picture(Some(Color::WHITE)));
+    let mut d = processed(Some(Color::WHITE), Finish { fill: clear_paper(), soft: 0.0, ..Finish::new(FinishKind::Thresh) });
+    let px = render(&d);
+    assert_eq!(at(&px, 290, 190)[3], 0, "白い背景も透明になる");
+    assert_eq!(at(&px, 250, 60), [0, 0, 0, 255], "暗い壁は黒く残る");
+    let id = d.screens[0].layers[3].id;
+    d.layer_mut(id).unwrap().visible = false;
+    assert_eq!(render(&d), plain, "外すと元に戻る");
+}
+
+#[test]
+fn settings_change_the_processing() {
+    // 黒と白だけになる
+    let px = render(&processed(Some(Color::WHITE), Finish { soft: 0.0, ..Finish::new(FinishKind::Thresh) }));
+    assert!(px.chunks_exact(4).filter(|p| p[0] > 8 && p[0] < 247).count() < 60);
+    // 段の数だけの明るさになる
+    let px = render(&processed(Some(Color::WHITE), Finish { size: 3.0, ..Finish::new(FinishKind::Post) }));
+    assert!(px.iter().all(|&v| [0, 127, 128, 255].contains(&v)));
+    // 2回反転すると戻る
+    let mut d = processed(Some(Color::WHITE), Finish::new(FinishKind::Invert));
+    let l = coat(&mut d, Finish::new(FinishKind::Invert));
+    d.screens[0].layers.push(l);
+    assert!(worst(&render(&d), &render(&picture(Some(Color::WHITE)))) <= 1);
+    // モザイクの1ますは、1色になる
+    let px = render(&processed(Some(Color::WHITE), Finish::new(FinishKind::Mosaic)));
+    assert_eq!(at(&px, 100, 100), at(&px, 119, 119));
+    assert_ne!(at(&px, 100, 20), at(&px, 100, 80));
+    // 色ごとにずらす：赤だけ動かせば、緑と青は変わらない
+    let plain = render(&picture(Some(Color::WHITE)));
+    let px = render(&processed(Some(Color::WHITE), Finish { way: 1, moves: [[8.0, 0.0], [0.0; 2], [0.0; 2]], ..Finish::new(FinishKind::Shift) }));
+    assert_eq!(at(&px, 154, 100)[0], at(&plain, 146, 100)[0]);
+    assert!(px.chunks_exact(4).zip(plain.chunks_exact(4)).all(|(a, b)| a[1..] == b[1..]));
+}
+
+/// 影の掛かった紙に、線とごみがある絵
+fn scan() -> Document {
+    let mut d = Document::new("紙", W, H, None);
+    let paper =
+        plate(&mut d, 0.0, 0.0, W as f64, H as f64, Fill::Gradient { angle: 90.0, round: false, a: Color::hex(0x606060), b: Color::hex(0xf4f4f4), mid: Default::default() });
+    let line = plate(&mut d, 20.0, 100.0, 260.0, 3.0, Fill::Solid(Color::hex(0x202020)));
+    let dust: Vec<Layer> = (0..6).map(|i| plate(&mut d, 30.0 + 45.0 * i as f64, 40.0, 3.0, 3.0, Fill::Solid(Color::hex(0x202020)))).collect();
+    d.screens[0].layers = [paper, line].into_iter().chain(dust).collect();
+    d
+}
+
+#[test]
+fn shaded_paper_keeps_only_the_line() {
+    let mut d = scan();
+    let l = coat(&mut d, Finish::new(FinishKind::Clean));
+    d.screens[0].layers.push(l);
+    let l = coat(&mut d, Finish { way: 2, soft: 0.0, ..Finish::new(FinishKind::Thresh) });
+    d.screens[0].layers.push(l);
+    let px = render(&d);
+    for x in 22..278 {
+        assert!(at(&px, x, 101)[0] < 60, "{x}: 線が途切れた");
+        assert!(at(&px, x, 41)[0] > 200, "{x}: ごみが残った {:?}", at(&px, x, 41));
+        assert!(at(&px, x, 160)[0] > 200, "{x}: 影が黒くなった");
+    }
+}
+
+#[test]
+fn a_flat_copy_of_processing_looks_the_same() {
+    // PSDやSVGのために、処理を絵に置き換えても見た目が変わらない
+    for bg in [None, Some(Color::WHITE)] {
+        for r in recipes().into_iter().filter(|r| r.group.starts_with("処理")) {
+            for clip in [false, true] {
+                let mut d = picture(bg);
+                for c in &r.coats {
+                    let mut l = coat(&mut d, c.finish.clone());
+                    l.clip = clip;
+                    d.screens[0].layers.push(l);
+                }
+                let want = render(&d);
+                let flat = renderer().settle(&d, 0).unwrap();
+                let got = render(&flat);
+                let on = |p: &[u8], i: usize| p[i] as i32 * p[3] as i32 / 255 + 255 - p[3] as i32;
+                let far = want.chunks_exact(4).zip(got.chunks_exact(4)).filter(|(a, b)| a[3].abs_diff(b[3]) > 6 || (0..3).any(|i| (on(a, i) - on(b, i)).abs() > 6)).count();
+                assert!(far < 700, "{} 切り抜き{clip} 背景{}: {far}画素", r.name, bg.is_some());
+            }
+        }
     }
 }

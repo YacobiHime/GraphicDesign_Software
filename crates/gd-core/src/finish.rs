@@ -1,12 +1,12 @@
-//! 絵の仕上げ。下にある絵の全体に掛けて、色味や光を変える。元の絵は変えない。
+//! 絵の効果。下にある絵の全体に掛けて、色味や光を変える。元の絵は変えない。
 
 use std::sync::Arc;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::{Adjust, BlendMode, Color, Fill, Lut, Stops};
+use crate::{Adjust, BlendMode, Color, Curves, Fill, Lut, Stops};
 
-/// 仕上げの種類。
+/// 効果の種類。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum FinishKind {
     /// 暗い所と明るい所に、別々の色を掛ける。時間帯の色など
@@ -33,13 +33,53 @@ pub enum FinishKind {
     Trace,
     /// 色の変換表（3D LUT）で、色を置き換える
     Lut,
+    /// 一番暗い所・明るい所と、真ん中の明るさを決め直す（レベル補正）
+    Levels,
+    /// トーンカーブ
+    Curve,
+    /// 白黒にする。赤・緑・青をどれだけ明るくするかを決める
+    Mono,
+    /// 色の反転
+    Invert,
+    /// 二値化
+    Thresh,
+    /// 階調を減らす
+    Post,
+    /// 網点
+    Dots,
+    Mosaic,
+    /// 線画抽出
+    Lines,
+    /// 線を太く・細く
+    Weight,
+    /// ごみ取り
+    Clean,
+    Blur,
+    /// 1つの向きに流れるぼかし
+    Streak,
+    /// 放射状・回転のぼかし
+    Burst,
+    Sharp,
+    /// ざらつきを減らす
+    Smooth,
+    /// 紙や布の質感
+    Paper,
+    /// 水彩のにじみ
+    Water,
+    /// 走査線
+    Scan,
+    /// 画面の乱れ
+    Glitch,
 }
 
 impl FinishKind {
     /// それだけで使える物。変換表は、ファイルを読み込んで使うので入れない
-    pub const ALL: [FinishKind; 11] = {
+    pub const ALL: [FinishKind; 31] = {
         use FinishKind::*;
-        [Tint, Map, Wash, Bloom, Soft, Shift, Grain, Edge, Rays, Flare, Trace]
+        [
+            Tint, Map, Wash, Bloom, Soft, Shift, Grain, Edge, Rays, Flare, Trace, Levels, Curve, Mono, Invert, Thresh, Post, Dots, Mosaic, Lines, Weight, Clean, Blur, Streak,
+            Burst, Sharp, Smooth, Paper, Water, Scan, Glitch,
+        ]
     };
     pub fn name(self) -> &'static str {
         use FinishKind::*;
@@ -56,7 +96,66 @@ impl FinishKind {
             Flare => "レンズの光",
             Trace => "線の色をなじませる",
             Lut => "色の変換表",
+            Levels => "レベル補正",
+            Curve => "トーンカーブ",
+            Mono => "白黒にする",
+            Invert => "色の反転",
+            Thresh => "二値化",
+            Post => "階調を減らす",
+            Dots => "網点",
+            Mosaic => "モザイク",
+            Lines => "線画抽出",
+            Weight => "線の太さ",
+            Clean => "ごみ取り",
+            Blur => "ぼかし",
+            Streak => "流れるぼかし",
+            Burst => "放射状のぼかし",
+            Sharp => "くっきり",
+            Smooth => "ざらつきを減らす",
+            Paper => "紙と布",
+            Water => "水彩のにじみ",
+            Scan => "走査線",
+            Glitch => "画面の乱れ",
         }
+    }
+    /// やり方の選び方。1つしかなければ空。
+    pub fn ways(self) -> &'static [&'static str] {
+        use FinishKind::*;
+        match self {
+            Invert => &["色も反転", "明るさだけ"],
+            Thresh => &["手動", "自動", "影のある紙"],
+            Post => &["色ごと", "明るさごと"],
+            Dots => &["丸", "線", "四角"],
+            Weight => &["太く", "細く"],
+            Clean => &["黒い点", "白い抜け", "両方"],
+            Burst => &["放射状", "回転"],
+            Paper => &["画用紙", "布", "和紙"],
+            Water => &["絵の色から", "選んだ色"],
+            Shift => &["赤と青", "色ごとに"],
+            Scan => &["横の線", "ブラウン管"],
+            _ => &[],
+        }
+    }
+    /// 絵の全体を見て、先に計算しておく物か。
+    pub fn is_plate(self) -> bool {
+        use FinishKind::*;
+        matches!(self, Thresh | Post | Dots | Mosaic | Lines | Weight | Clean | Blur | Streak | Burst | Sharp | Smooth | Paper | Water | Scan | Glitch)
+    }
+    /// 下の絵の透け方まで変える物か。「通常」で重ねる時は、下の絵と入れ替わる。
+    pub fn swaps(self) -> bool {
+        self.is_plate()
+    }
+    /// 下の絵をまとめた物が要るか。
+    pub fn needs_under(self) -> bool {
+        self.needs_blur() || self.is_plate()
+    }
+    /// 並べ方を変えられるか。
+    pub fn has_seed(self) -> bool {
+        matches!(self, FinishKind::Water | FinishKind::Glitch | FinishKind::Paper)
+    }
+    /// 暗い所と明るい所の、2色を選べるか。
+    pub fn has_two(self) -> bool {
+        matches!(self, FinishKind::Tint | FinishKind::Thresh | FinishKind::Dots | FinishKind::Lines)
     }
     /// 足した時の合成モード。光は明るく重ねる。
     pub fn blend(self) -> BlendMode {
@@ -72,11 +171,11 @@ impl FinishKind {
     /// 色を選べるか。
     pub fn has_color(self) -> bool {
         use FinishKind::*;
-        matches!(self, Tint | Map | Wash | Bloom | Edge | Rays | Flare)
+        matches!(self, Tint | Map | Wash | Bloom | Edge | Rays | Flare | Thresh | Dots | Lines | Water)
     }
     /// 画面の中に、中心の位置があるか。
     pub fn has_spot(self) -> bool {
-        matches!(self, FinishKind::Edge | FinishKind::Rays | FinishKind::Flare)
+        matches!(self, FinishKind::Edge | FinishKind::Rays | FinishKind::Flare | FinishKind::Burst)
     }
     /// 下の絵をぼかした物を使うか。
     pub fn needs_blur(self) -> bool {
@@ -84,11 +183,11 @@ impl FinishKind {
     }
     /// `size`が画素の長さか。違えば、画面に対する割合。
     fn in_px(self) -> bool {
-        !self.has_spot()
+        !self.has_spot() && !matches!(self, FinishKind::Levels | FinishKind::Post)
     }
 }
 
-/// 仕上げの設定。使う値は、種類ごとに決まっている。
+/// 効果の設定。使う値は、種類ごとに決まっている。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Finish {
@@ -99,19 +198,50 @@ pub struct Finish {
     pub adjust: Adjust,
     /// 強さ。0〜1
     pub power: f64,
-    /// 広がり。画素の長さか、画面に対する割合
+    /// 広がり。画素の長さか、画面に対する割合。`Levels`では真ん中の明るさ（1が元のまま）、`Post`では段の数
     pub size: f64,
     /// 中心の、画面での位置。左上が0、右下が1。画面の外にも置ける
     pub at: [f64; 2],
     /// 向き（度）。`Rays`では0で真下、`Shift`では0で真横
     pub angle: f64,
-    /// `Bloom`: 光らせる明るさ。`Edge`: ぼかしの幅。`Rays`: 筋の開き（度を180で割った物）。`Trace`: 暗くする割合
+    /// `Bloom`: 光らせる明るさ。`Edge`: ぼかしの幅。`Rays`: 筋の開き（度を180で割った物）。`Trace`: 暗くする割合。
+    /// `Levels`: 黒にする明るさ。`Thresh`: 境目の明るさ。`Lines`: 拾う濃さ。`Clean`: 周りとどれだけ違えばごみとみなすか。`Burst`: 中心に残す広さ。
+    /// `Sharp`: 残すざらつき。`Smooth`: 残す縁の強さ。`Water`: 掛かる広さ。`Glitch`: 乱れる広さ
     pub from: f64,
-    /// `Rays`: 筋のむら。`Shift`: 1なら周りほど強く、0なら全体を同じだけ。`Trace`: あざやかさ
+    /// `Rays`: 筋のむら。`Shift`: 1なら周りほど強く、0なら全体を同じだけ。`Trace`: あざやかさ。
+    /// `Levels`: 白にする明るさ。`Post`: 粗い粒で混ぜる割合。`Dots`: 0.5以上なら印刷の4色。`Lines`: 黒い所を残す割合。`Sharp`: 効き方。
+    /// `Water`: 縁の濃さ。`Scan`: 線の濃さ。`Glitch`: 色の変わり方
     pub vary: f64,
+    /// やり方の番号（`FinishKind::ways`）
+    #[serde(skip_serializing_if = "zero")]
+    pub way: u32,
+    /// 境目のなめらかさ。`Water`: ざらつき。`Glitch`: 四角く崩れる割合
+    pub soft: f64,
+    /// 並べ方の番号
+    #[serde(skip_serializing_if = "zero")]
+    pub seed: u32,
+    /// `Mono`の、赤・緑・青の明るさ
+    #[serde(skip_serializing_if = "plain_mix")]
+    pub mix: [f64; 3],
+    /// `Shift`で色ごとにずらす時の、赤・緑・青の長さ
+    #[serde(skip_serializing_if = "still")]
+    pub moves: [[f64; 2]; 3],
+    /// `Curve`の形
+    #[serde(skip_serializing_if = "Curves::is_default")]
+    pub curves: Curves,
     /// `Lut`の表
     #[serde(skip_serializing_if = "Option::is_none", serialize_with = "table", deserialize_with = "own_table")]
     pub lut: Option<Arc<Lut>>,
+}
+const MIX: [f64; 3] = [0.3, 0.59, 0.11];
+fn zero(v: &u32) -> bool {
+    *v == 0
+}
+fn plain_mix(v: &[f64; 3]) -> bool {
+    *v == MIX
+}
+fn still(v: &[[f64; 2]; 3]) -> bool {
+    *v == [[0.0; 2]; 3]
 }
 fn table<S: Serializer>(l: &Option<Arc<Lut>>, s: S) -> Result<S::Ok, S::Error> {
     l.as_deref().serialize(s)
@@ -130,7 +260,26 @@ impl Finish {
     /// 種類ごとの、始めの形。画素の長さは、短い辺が1000pxの画面に合わせてある。
     pub fn new(kind: FinishKind) -> Self {
         use FinishKind::*;
-        let base = Finish { kind, fill: Fill::Solid(Color::WHITE), adjust: Adjust::default(), power: 0.6, size: 24.0, at: [0.5, 0.5], angle: 0.0, from: 0.0, vary: 0.0, lut: None };
+        let base = Finish {
+            kind,
+            fill: Fill::Solid(Color::WHITE),
+            adjust: Adjust::default(),
+            power: 0.6,
+            size: 24.0,
+            at: [0.5, 0.5],
+            angle: 0.0,
+            from: 0.0,
+            vary: 0.0,
+            way: 0,
+            soft: 0.0,
+            seed: 0,
+            mix: MIX,
+            moves: [[0.0; 2]; 3],
+            curves: Curves::default(),
+            lut: None,
+        };
+        // 黒と白の2色
+        let ink = Fill::grad(Color::BLACK, Color::WHITE);
         match kind {
             Tint => Finish { fill: Fill::grad(Color::hex(0x8f9fd0), Color::WHITE), power: 1.0, ..base },
             Map => Finish { fill: Fill::ramp(&[0x1c1e4a, 0xb0567a, 0xffe6b8].map(Color::hex)), power: 0.5, ..base },
@@ -147,7 +296,28 @@ impl Finish {
             Rays => Finish { fill: Fill::Solid(Color::hex(0xfff0cc)), at: [0.0, -0.35], angle: -32.0, from: 0.3, vary: 0.6, size: 1.2, ..base },
             Flare => Finish { fill: Fill::Solid(Color::hex(0xffe2b0)), at: [0.8, 0.15], size: 0.5, ..base },
             Trace => Finish { size: 8.0, from: 0.55, vary: 0.35, power: 0.85, ..base },
-            Lut => Finish { power: 1.0, ..base },
+            Lut | Invert => Finish { power: 1.0, ..base },
+            Mono => Finish { power: 1.0, ..base },
+            Levels => Finish { power: 1.0, size: 1.0, from: 0.05, vary: 0.95, ..base },
+            Curve => Finish { power: 1.0, curves: Curves { all: vec![[0.0, 0.0], [0.25, 0.18], [0.75, 0.82], [1.0, 1.0]], ..Default::default() }, ..base },
+            Thresh => Finish { power: 1.0, fill: ink, size: 60.0, from: 0.5, soft: 0.15, ..base },
+            Post => Finish { power: 1.0, size: 5.0, ..base },
+            Dots => Finish { power: 1.0, fill: ink, size: 9.0, angle: 45.0, ..base },
+            Mosaic => Finish { power: 1.0, size: 20.0, ..base },
+            Lines => Finish { power: 1.0, fill: ink, size: 3.0, from: 0.25, soft: 0.5, vary: 0.45, ..base },
+            Weight => Finish { power: 1.0, size: 1.0, ..base },
+            Clean => Finish { power: 1.0, size: 6.0, from: 0.3, ..base },
+            Blur => Finish { power: 1.0, size: 12.0, ..base },
+            Streak => Finish { power: 1.0, size: 40.0, ..base },
+            Burst => Finish { power: 1.0, size: 0.3, from: 0.15, ..base },
+            Sharp => Finish { power: 1.0, size: 3.0, from: 0.1, vary: 0.35, ..base },
+            Smooth => Finish { power: 1.0, size: 6.0, from: 0.3, ..base },
+            Paper => Finish { power: 0.5, size: 4.0, ..base },
+            Water => {
+                Finish { power: 0.8, fill: Fill::ramp(&[0x1b5c48, 0x73dbbd, 0xccdb61, 0x9e7099, 0xccf7db].map(Color::hex)), size: 300.0, from: 0.5, vary: 0.6, soft: 0.4, ..base }
+            }
+            Scan => Finish { power: 1.0, size: 4.0, vary: 0.3, ..base },
+            Glitch => Finish { power: 1.0, size: 40.0, from: 0.4, vary: 0.5, soft: 0.3, ..base },
         }
     }
     /// 物を`k`倍にした時に、一緒に変わる長さ。
@@ -155,6 +325,7 @@ impl Finish {
         if self.kind.in_px() {
             self.size *= k;
         }
+        self.moves.iter_mut().flatten().for_each(|v| *v *= k);
         self.fill.scale(k);
     }
     /// 端から消えていく色か。`(色, 消える所, 向き)`
@@ -183,17 +354,26 @@ impl Finish {
         let fit = |v: f64, lo: f64, hi: f64| if v.is_finite() { v.clamp(lo, hi) } else { lo };
         Finish {
             power: fit(self.power, 0.0, 1.0),
-            size: fit(self.size, 0.0, if self.kind.in_px() { 2000.0 } else { 4.0 }),
+            size: match self.kind {
+                FinishKind::Post => fit(self.size, 2.0, 64.0),
+                FinishKind::Levels => fit(self.size, 0.1, 10.0),
+                k if k.in_px() => fit(self.size, 0.0, 2000.0),
+                _ => fit(self.size, 0.0, 4.0),
+            },
             at: self.at.map(|v| fit(v, -4.0, 5.0)),
             angle: fit(self.angle, -3600.0, 3600.0),
             from: fit(self.from, 0.0, 1.0),
             vary: fit(self.vary, 0.0, 1.0),
+            way: self.way.min(self.kind.ways().len().saturating_sub(1) as u32),
+            soft: fit(self.soft, 0.0, 1.0),
+            mix: self.mix.map(|v| fit(v, -2.0, 3.0)),
+            moves: self.moves.map(|m| m.map(|v| fit(v, -2000.0, 2000.0))),
             ..self.clone()
         }
     }
 }
 
-/// 仕上げと、その重ね方。
+/// 効果と、その重ね方。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Coat {
     pub name: String,
@@ -207,7 +387,7 @@ fn full() -> f64 {
     1.0
 }
 
-/// 見本の仕上げ。何枚か重ねて1つの雰囲気を作る物もある。
+/// 見本の効果。何枚か重ねて1つの雰囲気を作る物もある。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Recipe {
     pub name: &'static str,
@@ -215,7 +395,7 @@ pub struct Recipe {
     pub coats: Vec<Coat>,
 }
 
-/// 最初からある、仕上げの見本。
+/// 最初からある、効果の見本。
 pub fn recipes() -> Vec<Recipe> {
     use BlendMode::{Multiply, Normal, Screen, SoftLight};
     use FinishKind::*;
@@ -241,7 +421,7 @@ pub fn recipes() -> Vec<Recipe> {
     let edge = |c: u32, power: f64| Finish { power, ..solid(Edge, c) };
     let rays = |c: u32, x: f64, angle: f64, power: f64| Finish { at: [x, -0.35], angle, power, ..solid(Rays, c) };
     let one = |group: &'static str, name: &'static str, blend: BlendMode, f: Finish| Recipe { name, group, coats: vec![coat(name, blend, f)] };
-    let set = |name: &'static str, coats: Vec<Coat>| Recipe { name, group: "ひと組の仕上げ", coats };
+    let set = |name: &'static str, coats: Vec<Coat>| Recipe { name, group: "ひと組の効果", coats };
 
     vec![
         set(
@@ -323,6 +503,54 @@ pub fn recipes() -> Vec<Recipe> {
         one("レンズとフィルム", "周りを白く", Normal, edge(0xffffff, 0.7)),
         one("レンズとフィルム", "粒子", Normal, Finish::new(Grain)),
     ]
+    .into_iter()
+    .chain(processes())
+    .collect()
+}
+
+/// 画像処理の見本。まとまりの名前は「処理：」で始める。
+fn processes() -> Vec<Recipe> {
+    use FinishKind::*;
+    let hex = Color::hex;
+    let clear = Color([255, 255, 255, 0]);
+    let of = Finish::new;
+    let list = [
+        ("処理：色", "レベル補正", of(Levels)),
+        ("処理：色", "トーンカーブ", of(Curve)),
+        ("処理：色", "白黒にする", of(Mono)),
+        ("処理：色", "色の反転", of(Invert)),
+        ("処理：単純にする", "二値化", of(Thresh)),
+        ("処理：単純にする", "二値化（影やむらのある紙）", Finish { way: 2, ..of(Thresh) }),
+        ("処理：単純にする", "二値化して紙を透明に", Finish { way: 2, fill: Fill::grad(Color::BLACK, clear), ..of(Thresh) }),
+        ("処理：単純にする", "階調を減らす", of(Post)),
+        ("処理：単純にする", "ドット絵風の階調", Finish { size: 4.0, vary: 1.0, ..of(Post) }),
+        ("処理：単純にする", "網点", of(Dots)),
+        ("処理：単純にする", "色刷りの網点", Finish { size: 7.0, vary: 1.0, angle: 0.0, ..of(Dots) }),
+        ("処理：単純にする", "斜線のトーン", Finish { way: 1, ..of(Dots) }),
+        ("処理：単純にする", "モザイク", of(Mosaic)),
+        ("処理：線", "線画抽出", of(Lines)),
+        ("処理：線", "線画抽出（紙を透明に）", Finish { fill: Fill::grad(Color::BLACK, clear), ..of(Lines) }),
+        ("処理：線", "青焼きの線", Finish { fill: Fill::grad(hex(0xeaf6ff), hex(0x1f4f94)), ..of(Lines) }),
+        ("処理：線", "線を太く", of(Weight)),
+        ("処理：線", "線を細く", Finish { way: 1, ..of(Weight) }),
+        ("処理：線", "ごみ取り", of(Clean)),
+        ("処理：ぼかし・くっきり", "ぼかし", of(Blur)),
+        ("処理：ぼかし・くっきり", "流れるぼかし", of(Streak)),
+        ("処理：ぼかし・くっきり", "放射状のぼかし", of(Burst)),
+        ("処理：ぼかし・くっきり", "回転のぼかし", Finish { way: 1, ..of(Burst) }),
+        ("処理：ぼかし・くっきり", "くっきり", of(Sharp)),
+        ("処理：ぼかし・くっきり", "ざらつきを減らす", of(Smooth)),
+        ("処理：質感", "画用紙", of(Paper)),
+        ("処理：質感", "布", Finish { way: 1, ..of(Paper) }),
+        ("処理：質感", "和紙", Finish { way: 2, ..of(Paper) }),
+        ("処理：質感", "水彩のにじみ", of(Water)),
+        ("処理：質感", "緑の水彩のにじみ", Finish { way: 1, ..of(Water) }),
+        ("処理：信号", "走査線", of(Scan)),
+        ("処理：信号", "ブラウン管", Finish { way: 1, size: 6.0, ..of(Scan) }),
+        ("処理：信号", "画面の乱れ", of(Glitch)),
+        ("処理：信号", "色ごとにずらす", Finish { way: 1, moves: [[-6.0, 0.0], [0.0, 3.0], [6.0, -2.0]], ..of(Shift) }),
+    ];
+    list.into_iter().map(|(group, name, f)| Recipe { name, group, coats: vec![Coat { name: name.into(), blend: f.kind.blend(), finish: f, opacity: 1.0 }] }).collect()
 }
 
 #[cfg(test)]

@@ -379,18 +379,23 @@ fn edges(adjusted: Raster, at: [i32; 2], fx: &Effects) -> (Raster, [i32; 2]) {
     (compose(w, h, &body, strokes, fx, false, color), [at[0] + x, at[1] + y])
 }
 
-/// 拡大・縮小・回転した絵を作る。
+/// 拡大・縮小・回転した絵を作る。絵の端は、外の透明と混ぜずに、端の画素の色をそのまま伸ばす。
 fn resample(a: &Asset, src: &Raster, xf: &Xf, m: Affine) -> (Arc<Raster>, [i32; 2]) {
     let r = m.transform_rect_bbox(a.rect()).expand();
     let (w, h) = (r.width().clamp(1.0, MAX) as u32, r.height().clamp(1.0, MAX) as u32);
     let (x0, y0) = (r.x0, r.y0);
+    // 画素の途中に掛かる端は、掛かる分だけ薄くする
+    let edge = m.transform_rect_bbox(a.rect());
+    let off_grid = [edge.x0, edge.y0, edge.x1, edge.y1].iter().any(|v| (v - v.round()).abs() > 1e-6);
     // 縮める時は、近い大きさの縮小版から取り、さらに画素を4つに割って平均する
     let shrink = 1.0 / xf.sx.abs().max(xf.sy.abs()).max(1e-6);
     let k = shrink.log2().floor().clamp(0.0, 12.0) as u32;
     let unit = (1u32 << k) as f64;
     let inv = m.inverse();
-    let taps: &[(f64, f64)] = if shrink > 1.0 || xf.rot != 0.0 { &[(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] } else { &[(0.5, 0.5)] };
+    let taps: &[(f64, f64)] = if shrink > 1.0 || xf.rot != 0.0 || off_grid { &[(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] } else { &[(0.5, 0.5)] };
     let origin = a.origin.map(f64::from);
+    let size = [src.width(), src.height()].map(f64::from);
+    let last = size.map(|v| (v / unit).ceil().max(1.0) - 1.0);
     let mut px = vec![0u8; w as usize * h as usize * 4];
     src.ready(k);
     px.par_chunks_mut(w as usize * 4).enumerate().for_each(|(y, row)| {
@@ -398,7 +403,11 @@ fn resample(a: &Asset, src: &Raster, xf: &Xf, m: Affine) -> (Arc<Raster>, [i32; 
             let mut c = [0.0f32; 4];
             for &(dx, dy) in taps {
                 let p = inv * Point::new(x0 + x as f64 + dx, y0 + y as f64 + dy);
-                let s = src.sample(k, ((p.x - origin[0]) / unit - 0.5) as f32, ((p.y - origin[1]) / unit - 0.5) as f32);
+                let (u, v) = (p.x - origin[0], p.y - origin[1]);
+                if u < 0.0 || v < 0.0 || u >= size[0] || v >= size[1] {
+                    continue;
+                }
+                let s = src.sample(k, (u / unit - 0.5).clamp(0.0, last[0]) as f32, (v / unit - 0.5).clamp(0.0, last[1]) as f32);
                 (0..3).for_each(|i| c[i] += s[i] * s[3]);
                 c[3] += s[3];
             }

@@ -564,14 +564,14 @@ fn pictures_of_finishes() {
     doc.screens[0].layers = vec![a, b];
     s.open("一枚絵", doc);
     s.run(Cmd::Fit);
-    s.press("絵に仕上げを掛ける");
+    s.press("絵に効果を掛ける");
     s.steps(30);
     s.shot(&d, "1-book");
-    s.press("仕上げ アニメの夕方");
+    s.press("効果 アニメの夕方");
     s.steps(30);
     s.shot(&d, "2-set");
     s.app().book.as_mut().unwrap().query = "差し込む".into();
-    s.press("仕上げ 差し込む光");
+    s.press("効果 差し込む光");
     s.steps(30);
     s.shot(&d, "3-rays");
     s.run(Cmd::Book(Page::Finish));

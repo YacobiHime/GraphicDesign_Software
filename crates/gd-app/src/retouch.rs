@@ -304,14 +304,20 @@ impl App {
         if !(self.set.pro || curved) {
             return;
         }
-        let reset = section(ui, "トーンカーブ", curved.then_some("元に戻す"), |ui| self.curve_box(ui, &l.effects.curves));
+        let reset = section(ui, "トーンカーブ", curved.then_some("元に戻す"), |ui| {
+            if let Some((name, key, new)) = self.curve_box(ui, &l.effects.curves) {
+                self.tabs[self.cur].edit_sel(&name, key, |l| l.effects.curves.clone_from(&new));
+            }
+        });
         if reset {
             *run = Some(Cmd::ResetCurves);
         }
     }
 
     /// 明るさの変え方を、線の形で決める箱。右が明るい所、上が明るくする向き。
-    fn curve_box(&mut self, ui: &mut Ui, c: &Curves) {
+    /// 変えたら、その操作の名前と、まとめるための印と、新しい形を返す。
+    pub fn curve_box(&mut self, ui: &mut Ui, c: &Curves) -> Option<(String, Option<&'static str>, Curves)> {
+        let mut out = None;
         if let Some(n) = seg(ui, &[("全体", "全体の明るさ"), ("赤", "赤のトーンカーブ"), ("緑", "緑のトーンカーブ"), ("青", "青のトーンカーブ")], self.curve, None)
         {
             self.curve = n;
@@ -320,7 +326,7 @@ impl App {
             for t in gd_core::stock::TONES {
                 let new = t.curves();
                 if ui.selectable_label(new == *c, t.name).clicked() {
-                    self.tabs[self.cur].edit_sel(&format!("トーンカーブ「{}」", t.name), None, |l| l.effects.curves.clone_from(&new));
+                    out = Some((format!("トーンカーブ「{}」", t.name), None, new));
                     ui.close();
                 }
             }
@@ -391,12 +397,11 @@ impl App {
         note(ui, "線を上へ引くと明るく、下へ引くと暗くなります。点はダブルクリックで外せます。");
         if change {
             let pts = if pts == [[0.0, 0.0], [1.0, 1.0]] { vec![] } else { pts };
-            let n = self.curve;
-            self.tabs[self.cur].edit_sel("トーンカーブ", Some("curve"), |l| {
-                let c = &mut l.effects.curves;
-                *[&mut c.all, &mut c.red, &mut c.green, &mut c.blue][n] = pts.clone();
-            });
+            let mut c = c.clone();
+            *[&mut c.all, &mut c.red, &mut c.green, &mut c.blue][self.curve] = pts;
+            out = Some(("トーンカーブ".into(), Some("curve"), c));
         }
+        out
     }
 
     /// 塗りの上に重なる、内側の影と立体的な縁。

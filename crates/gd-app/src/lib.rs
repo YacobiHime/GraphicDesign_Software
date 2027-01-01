@@ -27,6 +27,7 @@ mod retouch;
 mod sample;
 mod shapes;
 pub mod single;
+mod sizes;
 mod slots;
 pub mod start;
 pub mod state;
@@ -136,6 +137,8 @@ pub struct App {
     strokes: u64,
     /// 仕上げの見本を続けて押した時に、重ねるか
     pub pile: bool,
+    /// 傾きを直している間の控え
+    pub tilt: Option<sizes::Tilt>,
     pub color: Color,
     /// 色を自分で選んだか。選ぶまでは、置く場所で見える色にする
     pub color_own: bool,
@@ -260,6 +263,7 @@ impl App {
             nibs: Default::default(),
             strokes: 0,
             pile: false,
+            tilt: None,
             book: None,
             book_area: egui::Rect::NOTHING,
             work: egui::Rect::NOTHING,

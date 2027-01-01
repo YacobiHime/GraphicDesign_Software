@@ -36,10 +36,10 @@ pub fn kind_name(l: &Layer) -> (&'static str, &'static str) {
         Content::Shape(s) if s.kind == ShapeKind::Path && !s.closed => ("pen", "線"),
         Content::Shape(_) => ("shape", "図形"),
         Content::Paint { .. } => ("brush", "描いた絵"),
-        Content::Finish(_) => ("finish", "仕上げ"),
+        Content::Finish(_) => ("finish", "効果"),
         Content::Folder(f) if f.part.as_ref().is_some_and(|p| p.slot) => ("image", "絵の枠"),
         Content::Folder(f) if f.part.is_some() => ("part", if f.part.as_ref().is_some_and(|p| p.states.is_some()) { "ボタン" } else { "部品" }),
-        Content::Folder(_) if crate::finishes::is_set(l) => ("finish", "仕上げ"),
+        Content::Folder(_) if crate::finishes::is_set(l) => ("finish", "効果"),
         Content::Folder(_) => ("folder", "フォルダ"),
     }
 }
@@ -93,6 +93,37 @@ impl App {
         hit
     }
 
+    /// 「画像処理」のメニュー。まとまりごとに分け、重ねると今の絵での見本を出す。
+    fn process_menu(&mut self, ui: &mut Ui, list: &[Option<Cmd>]) -> Option<Cmd> {
+        let mut parts = list.split(Option::is_none);
+        let mut hit = self.menu_items(ui, parts.next().unwrap_or_default());
+        ui.separator();
+        for (name, part) in commands::PROCESSES.iter().zip(parts) {
+            ui.menu_button(*name, |ui| {
+                ui.set_min_width(200.0);
+                ui.spacing_mut().button_padding = vec2(8.0, 4.0);
+                for c in part.iter().flatten().copied() {
+                    let Some(i) = commands::info(c) else { continue };
+                    let b = egui::Button::new(i.name).shortcut_text(RichText::new(self.set.keys.show(c)).small().weak()).min_size(vec2(200.0, 24.0));
+                    let r = ui.add_enabled(self.enabled(c), b);
+                    if let Cmd::Finish(k) = c
+                        && !self.tabs.is_empty()
+                    {
+                        // 下の項目を隠さないように、横に出す
+                        let mut t = egui::Tooltip::for_enabled(&r);
+                        t.popup = t.popup.align(egui::RectAlign::RIGHT_START);
+                        t.show(|ui| self.try_process(ui, k));
+                    }
+                    if r.clicked() {
+                        hit = Some(c);
+                        ui.close();
+                    }
+                }
+            });
+        }
+        hit
+    }
+
     pub fn menu_bar(&mut self, ui: &mut Ui) {
         let mut run = None;
         egui::MenuBar::new().ui(ui, |ui| {
@@ -106,8 +137,9 @@ impl App {
                     continue;
                 }
                 let m = ui.menu_button(*name, |ui| {
-                    if let Some(c) = self.menu_items(ui, list) {
-                        run = Some(c);
+                    let hit = if *name == "画像処理" { self.process_menu(ui, list) } else { self.menu_items(ui, list) };
+                    if hit.is_some() {
+                        run = hit;
                     }
                 });
                 mark(ui.ctx(), &format!("メニュー {name}"), m.response.rect);
@@ -613,7 +645,7 @@ impl App {
                         &[("ダブルクリック", "中を編集"), ("ドラッグ", "動かす"), ("Ctrl＋Shift＋クリック", "中のものを直接選ぶ")]
                     }
                     Some(Content::Finish(f)) if f.kind.has_spot() => &[("丸い印をドラッグ", "光や影の中心を動かす"), ("Ctrl+Z", "戻す")],
-                    Some(Content::Finish(_)) => &[("右のプロパティ", "強さや色を変える"), ("見本帳", "別の仕上げに入れ替える")],
+                    Some(Content::Finish(_)) => &[("右のプロパティ", "強さや色を変える"), ("見本帳", "別の効果に入れ替える")],
                     Some(Content::Folder(_)) => &[("ドラッグ", "フォルダごと動かす"), ("クリック", "中のものを選ぶ"), ("Ctrl+Shift+G", "まとまりを解除")],
                     Some(_) => &[("ドラッグ", "動かす"), ("角をドラッグ", "大きさを変える"), ("Alt＋ドラッグ", "複製"), ("Shift＋クリック", "一緒に選ぶ")],
                 },
@@ -1077,6 +1109,9 @@ impl App {
                 note(ui, "画素の数はそのままで、紙での大きさが変わります。赤い線は紙を切る位置で、書き出す絵には入りません。");
             });
         }
+        self.tilt_props(ui, &s);
+        self.stack_box(ui, None);
+        self.shape_props(ui, run);
         self.guide_props(ui, &s, run);
         self.screen_variants(ui, run);
         let t = &mut self.tabs[self.cur];
@@ -1470,7 +1505,7 @@ impl App {
             let items = [
                 (Cmd::Tool(Tool::Text), "text", "文字を置く"),
                 (Cmd::Place, "image", "絵を配置"),
-                (Cmd::Book(Page::Finish), "finish", "絵に仕上げを掛ける"),
+                (Cmd::Book(Page::Finish), "finish", "絵に効果を掛ける"),
                 (Cmd::Group, "folder", "フォルダにまとめる"),
                 (Cmd::Duplicate, "copy", "複製"),
                 (Cmd::Lock, if locked { "unlock" } else { "lock" }, if locked { "固定を外す" } else { "動かないように固定" }),

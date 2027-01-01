@@ -249,9 +249,9 @@ fn walk_to_many() {
     s.tap("曲げる・斜めにする");
     s.tap("曲げ方 弓なり");
     s.shot("弓なりにした");
-    s.tap("仕上げの見本");
-    s.shot("仕上げのページ");
-    s.tap("仕上げ アニメの夕方");
+    s.tap("効果の見本");
+    s.shot("効果のページ");
+    s.tap("効果 アニメの夕方");
     s.steps(20);
     s.shot("夕方にした");
     s.say();
@@ -481,4 +481,78 @@ fn walk_with_the_guide() {
     s.app().begin_work(&b);
     s.wait("保存", |a| a.jobs.saving == 0);
     s.shot("立ち絵");
+}
+
+/// 「画像を処理する」を、絵を選んで進める。`GD_PIC`は試しに使う絵
+#[test]
+#[ignore]
+fn walk_with_processes() {
+    use gd_app::{
+        commands::Cmd,
+        hub::{Begin, Place},
+    };
+    use gd_core::FinishKind;
+    let Some((mut s, data)) = begin(vec2(1360.0, 860.0), "処理") else { return };
+    let Some(pic) = std::env::var_os("GD_PIC") else { return };
+    s.app().set.work_dir = Some(data.path().join("作業"));
+    s.app().set.coach = Place::Side;
+    let p = image::open(pic).unwrap().to_rgba8();
+    let (w, h) = p.dimensions();
+    let mut d = gd_core::Document::new("画面", w, h, None);
+    d.next_id = 100;
+    let a = gd_core::Asset { name: "絵".into(), width: w, height: h, origin: [0, 0], source: None, cut: None, warp: None, pixels: Arc::new(p.into_raw()) };
+    d.assets.insert(50, Arc::new(a));
+    d.screens[0].layers = vec![gd_core::Layer::new(3, gd_core::Content::Image { asset: 50, nine: None })];
+    s.open("絵", d);
+    s.run(Cmd::Fit);
+    s.press("画像処理");
+    s.steps(4);
+    s.shot("メニュー");
+    s.press("線");
+    s.steps(4);
+    s.shot("小メニュー");
+    s.key(Modifiers::NONE, Key::Escape);
+    for (k, n) in [(FinishKind::Clean, "ごみ"), (FinishKind::Thresh, "二値化"), (FinishKind::Curve, "曲線"), (FinishKind::Water, "にじみ"), (FinishKind::Shift, "色ずれ")]
+    {
+        s.run(Cmd::Finish(k));
+        s.wait("描く", |_| true);
+        s.steps(10);
+        s.shot(n);
+    }
+    s.run(Cmd::Resample);
+    s.steps(4);
+    s.shot("画素数");
+    s.key(Modifiers::NONE, Key::Escape);
+    s.run(Cmd::Straighten);
+    s.steps(4);
+    s.app().turn(4.0, true);
+    s.steps(4);
+    s.shot("傾き");
+    let mut b = Begin::new(gd_core::work::Kind::Process);
+    b.files = vec![PathBuf::from(std::env::var_os("GD_PIC").unwrap())];
+    s.app().begin_work(&b);
+    s.steps(30);
+    s.wait("保存", |a| a.jobs.saving == 0);
+    s.shot("案内");
+    s.run(Cmd::Finish(FinishKind::Thresh));
+    s.press("影のある紙");
+    s.app().heed_all(vec![gd_app::hub::Act::Go(2)]);
+    s.steps(10);
+    s.shot("前と後");
+    s.run(Cmd::Undo);
+    s.run(Cmd::Undo);
+    s.app().heed_all(vec![gd_app::hub::Act::Go(1)]);
+    s.run(Cmd::Finish(FinishKind::Clean));
+    s.run(Cmd::Finish(FinishKind::Thresh));
+    s.press("影のある紙");
+    s.press("画像処理");
+    s.h.get_by_label("線").hover();
+    s.steps(30);
+    s.h.get_by_label_contains("線を太く").hover();
+    s.steps(60);
+    s.shot("重ねた見本");
+    s.key(Modifiers::NONE, Key::Escape);
+    s.run(Cmd::Book(gd_app::library::Page::Finish));
+    s.steps(60);
+    s.shot("見本帳");
 }
