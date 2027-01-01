@@ -201,8 +201,11 @@ fn svg_shows_gradients_and_tiles() {
             let l = add(&mut d, name, at, rect(110.0, 146.0, Fill::Pattern { tile, a: Color::hex(0x24408c), b: Color::hex(0xffffff), size, angle: 0.0 }));
             l.xf.rot = if n == 1 && i == 2 { 5.0 } else { 0.0 };
         }
-        let s = same_svg(&format!("tiles{n}"), &d, 2.0, 1.0);
-        assert!(!s.contains("<image") && s.matches("<pattern").count() == page_of.len());
+        // 細いしまは、線の縁の混ぜ方がソフトごとに少し違う
+        let s = same_svg(&format!("tiles{n}"), &d, 3.0, 3.0);
+        // 紙や布の質感だけは、絵にして入れる
+        let textures = page_of.iter().filter(|t| t.2.shade(0.3, 0.3).is_some()).count();
+        assert_eq!((s.matches("<image").count(), s.matches("<pattern").count()), (textures, page_of.len()));
     }
 }
 

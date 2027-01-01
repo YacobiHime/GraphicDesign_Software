@@ -33,6 +33,8 @@ pub struct Cut {
     pub texts: Vec<(Id, Rect)>,
     /// `images[倍率の順][状態の順]`
     pub images: Vec<Vec<Pixels>>,
+    /// 影などを除いた、形の範囲
+    pub shape: Rect,
     /// 書き出す時の姿にした素材
     layer: Layer,
 }
@@ -105,8 +107,36 @@ pub(crate) fn trim(px: &[u8], [x0, y0, x1, y1]: [i32; 4]) -> Option<[i32; 4]> {
     out
 }
 
+/// くり返す模様の1ますを、画面ごと描く。
+fn tile(doc: &Document, item: &Item, scales: &[u32], fonts: &Arc<Fonts>) -> Option<Cut> {
+    let s = doc.screen(item.id)?;
+    let mut work = Document::new("", 1, 1, None);
+    work.assets.clone_from(&doc.assets);
+    let images = scales
+        .iter()
+        .map(|&k| {
+            let mut s = s.clone();
+            (s.width, s.height) = (s.width.saturating_mul(k), s.height.saturating_mul(k));
+            if s.width as i64 > LIMIT || s.height as i64 > LIMIT {
+                return None;
+            }
+            if k != 1 {
+                s.layers.iter_mut().for_each(|l| l.transform(Point::ZERO, k as f64, 0.0));
+            }
+            let (width, height) = (s.width, s.height);
+            work.screens = vec![s];
+            Some(vec![Pixels { width, height, pixels: Renderer::new(fonts.clone()).scenes(&work).remove(0).flatten() }])
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let layer = Layer::new(0, Content::Folder(gd_core::Folder::new(vec![])));
+    Some(Cut { rect: [0, 0, s.width as i32, s.height as i32], nine: None, texts: vec![], images, shape: Rect::new(0.0, 0.0, s.width as f64, s.height as f64), layer })
+}
+
 /// 素材を、それぞれの倍率と状態で描く。何も見えない素材はNone。
 pub fn cut(doc: &Document, item: &Item, scales: &[u32], fonts: &Arc<Fonts>) -> Option<Cut> {
+    if doc.screen(item.id).is_some() {
+        return tile(doc, item, scales, fonts);
+    }
     let mut l = doc.layer(item.id)?.clone();
     let mut r = Renderer::new(fonts.clone());
     // 緑の線と同じ基準。中身を抜く前の外枠で決める
@@ -192,7 +222,7 @@ pub fn cut(doc: &Document, item: &Item, scales: &[u32], fonts: &Arc<Fonts>) -> O
             (w as i64 <= LIMIT && h as i64 <= LIMIT).then(|| list.iter().map(|s| Pixels { width: w, height: h, pixels: s.cut(q) }).collect())
         })
         .collect::<Option<Vec<_>>>()?;
-    Some(Cut { rect, nine, texts, images, layer: l })
+    Some(Cut { rect, nine, texts, images, shape: outer, layer: l })
 }
 
 /// 画面に出す1倍の見本。`states`の最初の状態を描く。大きさは、全部の状態を書き出した時と同じになる。

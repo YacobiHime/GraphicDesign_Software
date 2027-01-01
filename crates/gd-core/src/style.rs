@@ -395,6 +395,9 @@ pub struct Effects {
     pub curves: Curves,
     /// ぼかしの強さ（画素）
     pub blur: f64,
+    /// すりガラス。この形の後ろに見える物を、この強さ（画素）でぼかす
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub glass: Option<f64>,
 }
 
 impl Effects {

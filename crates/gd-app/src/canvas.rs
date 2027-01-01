@@ -871,6 +871,8 @@ impl App {
                         print: None,
                         motion: None,
                         guides: Default::default(),
+                        wrap: false,
+                        piece: None,
                         layers: vec![],
                     });
                     i

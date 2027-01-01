@@ -66,6 +66,41 @@ impl Kind {
     }
 }
 
+/// UI素材の、部品の種類。部品1つが、作品の中の画面1つになる。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum PieceKind {
+    Button,
+    Frame,
+    /// 継ぎ目なくくり返す模様
+    Pattern,
+    Gauge,
+    Icon,
+    /// ます目に色を置いて描くアイコン
+    Dots,
+    /// ひな形から始めた、いくつもの部品が並ぶ画面
+    Set,
+}
+impl PieceKind {
+    /// 1つずつ足せる物
+    pub const ALL: [PieceKind; 6] = [PieceKind::Button, PieceKind::Frame, PieceKind::Pattern, PieceKind::Gauge, PieceKind::Icon, PieceKind::Dots];
+    pub fn name(self) -> &'static str {
+        ["ボタン", "枠・窓", "模様", "ゲージ", "アイコン", "ドット絵", "ひと揃い"][self as usize]
+    }
+    /// 書き出すファイルの名前の始まり
+    pub fn stem(self) -> &'static str {
+        ["btn", "frame", "pattern", "gauge", "icon", "dot", "ui"][self as usize]
+    }
+}
+
+/// 部品1つの、進み具合。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Piece {
+    /// 作品の中の、画面の番号
+    pub screen: u64,
+    pub step: usize,
+    pub marks: Vec<Mark>,
+}
+
 /// 手順の進み具合。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Mark {
@@ -102,6 +137,12 @@ pub struct Work {
     pub files: Vec<String>,
     #[serde(default)]
     pub materials: Vec<Material>,
+    /// 部品ごとの進み具合。今選んでいる部品の分は、`step`と`marks`にある
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pieces: Vec<Piece>,
+    /// 今選んでいる部品の画面
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub piece: Option<u64>,
     /// 最後に触った時刻。1970年からの秒
     #[serde(default)]
     pub touched: u64,
@@ -112,7 +153,8 @@ impl Work {
 
     /// 最初の設定を終えた所から始まる。
     pub fn new(kind: Kind, name: &str) -> Work {
-        let mut w = Work { version: Work::VERSION, kind, name: name.into(), step: 1, marks: vec![Mark::Done], files: vec![], materials: vec![], touched: 0 };
+        let mut w =
+            Work { version: Work::VERSION, kind, name: name.into(), step: 1, marks: vec![Mark::Done], files: vec![], materials: vec![], pieces: vec![], piece: None, touched: 0 };
         w.mend();
         w
     }
@@ -122,6 +164,44 @@ impl Work {
         self.marks.resize(n, Mark::Todo);
         self.step = self.step.clamp(1.min(n.saturating_sub(1)), n.saturating_sub(1));
     }
+    /// 作品にある部品に合わせる。無くなった部品の進み具合は消す。変わったらtrue。
+    pub fn follow(&mut self, screens: &[u64]) -> bool {
+        let before = (self.pieces.clone(), self.piece);
+        self.pieces.retain(|p| screens.contains(&p.screen));
+        for &screen in screens {
+            if !self.pieces.iter().any(|p| p.screen == screen) {
+                // 部品を分ける前からあった作業は、進み具合を1つ目の部品に引き継ぐ
+                let first = self.pieces.is_empty() && self.piece.is_none();
+                let marks = if first { self.marks.clone() } else { vec![Mark::Done] };
+                self.pieces.push(Piece { screen, step: if first { self.step } else { 1 }, marks });
+            }
+        }
+        if self.piece.is_none_or(|p| !screens.contains(&p)) {
+            self.piece = None;
+            screens.first().into_iter().for_each(|&s| self.choose(s));
+        }
+        before != (self.pieces.clone(), self.piece)
+    }
+    /// 今の進み具合を、選んでいる部品に書き戻す。
+    fn stow(&mut self) {
+        let (step, marks) = (self.step, self.marks.clone());
+        self.pieces.iter_mut().filter(|p| Some(p.screen) == self.piece).for_each(|p| (p.step, p.marks) = (step, marks.clone()));
+    }
+    /// 部品を選ぶ。その部品で進んだ所まで戻る。
+    pub fn choose(&mut self, screen: u64) {
+        self.stow();
+        let Some(p) = self.pieces.iter().find(|p| p.screen == screen).cloned() else { return };
+        (self.piece, self.step, self.marks) = (Some(screen), p.step, p.marks);
+        self.mend();
+    }
+    /// 部品の進み具合。今の手順と、手順ごとの印。
+    pub fn piece_at(&self, screen: u64) -> Option<(usize, &[Mark])> {
+        if self.piece == Some(screen) {
+            return Some((self.step, &self.marks));
+        }
+        self.pieces.iter().find(|p| p.screen == screen).map(|p| (p.step, &p.marks[..]))
+    }
+
     pub fn kit(&self) -> Option<Kit> {
         self.kind.steps().get(self.step).and_then(|s| s.1)
     }
@@ -136,6 +216,7 @@ impl Work {
             *m = mark;
         }
         self.go(self.step + 1);
+        self.stow();
     }
     pub fn back(&mut self) {
         self.go(self.step.saturating_sub(1));
@@ -179,6 +260,30 @@ mod tests {
         assert_eq!((w.step, w.done()), (1, 4));
         w.go(99);
         assert_eq!(w.step, 3);
+    }
+
+    #[test]
+    fn every_piece_keeps_its_own_place() {
+        let mut w = Work::new(Kind::Parts, "素材");
+        w.next(Mark::Done);
+        assert!(w.follow(&[5, 8]));
+        assert!(!w.follow(&[5, 8]));
+        assert_eq!((w.piece, w.step), (Some(5), 2));
+        w.next(Mark::Done);
+        w.choose(8);
+        assert_eq!((w.step, w.done()), (1, 1));
+        w.next(Mark::Skipped);
+        // 閉じて開いても、同じ所に戻る
+        let mut w: Work = serde_json::from_str(&serde_json::to_string(&w).unwrap()).unwrap();
+        assert_eq!((w.piece, w.step), (Some(8), 2));
+        w.choose(5);
+        assert_eq!((w.step, w.done()), (3, 3));
+        assert_eq!(w.piece_at(8).unwrap().0, 2);
+        // 部品を消したら、残った部品に移る
+        assert!(w.follow(&[8]));
+        assert_eq!((w.piece, w.step, w.pieces.len()), (Some(8), 2, 1));
+        w.choose(77);
+        assert_eq!(w.piece, Some(8));
     }
 
     #[test]

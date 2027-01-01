@@ -27,8 +27,9 @@ pub fn psd(doc: &Document, screen: usize, fonts: &Arc<Fonts>) -> Result<Vec<u8>>
     }
     let merged = Renderer::new(fonts.clone()).scenes(doc).swap_remove(screen).flatten();
     // 仕上げは、重ねると同じ見た目になる絵に置き換える
-    let settled = Renderer::new(fonts.clone()).settle(doc, screen);
-    let doc = settled.as_ref().unwrap_or(doc);
+    let ready = crate::bake::plain(doc, screen, fonts);
+    let settled = Renderer::new(fonts.clone()).settle(&ready, screen);
+    let doc = settled.as_ref().unwrap_or(&ready);
     let s = &doc.screens[screen];
     // 画面の外の部分も残す。ただし、とても大きな絵がはみ出している時は、画面1つ分の外側までにする
     let area = [-(w as i32), -(h as i32), 2 * w as i32, 2 * h as i32];

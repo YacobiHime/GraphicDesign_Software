@@ -5,6 +5,8 @@ use gd_core::{
     kurbo::{Affine, BezPath, Point, Rect},
 };
 
+use rayon::prelude::*;
+
 use crate::{effects, raster::Raster};
 
 /// 柄の1ますを作る時の、1辺の画素の上限
@@ -121,13 +123,17 @@ impl Weave {
             (w, h) = (w.min(i.width as usize), h.min(i.height as usize));
             shrink(&r.pixels(), i.width as usize, i.height as usize, w, h)
         } else {
-            let path = Affine::scale_non_uniform(1.0, h as f64 / (w as f64 * ratio)) * tile_path(tile, w as f64);
-            let mix = |v: u8| {
-                let t = v as f32 / 255.0;
+            let mix = |t: f32| {
                 let (ka, kb) = (a[3] * t, b[3] * (1.0 - t));
                 [a[0] * ka + b[0] * kb, a[1] * ka + b[1] * kb, a[2] * ka + b[2] * kb, ka + kb]
             };
-            effects::coverage(&path, w as u32, h as u32).into_iter().map(mix).collect()
+            if tile.shade(0.0, 0.0).is_some() {
+                let shade = |i: usize| tile.shade(((i % w) as f64 + 0.5) / w as f64, ((i / w) as f64 + 0.5) / h as f64).unwrap_or(0.0);
+                (0..w * h).into_par_iter().map(|i| mix(shade(i))).collect()
+            } else {
+                let path = Affine::scale_non_uniform(1.0, h as f64 / (w as f64 * ratio)) * tile_path(tile, w as f64);
+                effects::coverage(&path, w as u32, h as u32).into_iter().map(|v| mix(v as f32 / 255.0)).collect()
+            }
         };
         let m = Affine::scale_non_uniform(w as f64 / size, h as f64 / (size * ratio)) * Affine::rotate(-angle.to_radians()) * to_local;
         Some(Weave { w, h, px, m, fine: w as f64 > size * k * 1.05 })
@@ -190,4 +196,13 @@ fn shrink(px: &[u8], w: usize, h: usize, to_w: usize, to_h: usize) -> Vec<[f32; 
         }
     }
     out
+}
+
+/// むらのある柄の1ますを、幅`n`の絵にする。SVGのように、線で表せない所で使う。
+pub fn tile_picture(tile: Tile, a: Color, b: Color, n: u32) -> Option<(u32, u32, Vec<u8>)> {
+    tile.shade(0.0, 0.0)?;
+    let w = Weave::new(tile, unit(a), unit(b), n as f64, 0.0, Affine::IDENTITY, None)?;
+    let (n, h) = (n as usize, (n as f64 * tile.ratio()).round() as usize);
+    let px = (0..n * h).into_par_iter().flat_map_iter(|i| w.at(i % n, i / n).map(|v| (v * 255.0 + 0.5) as u8)).collect();
+    Some((n as u32, h as u32, px))
 }

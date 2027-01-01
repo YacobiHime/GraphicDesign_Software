@@ -25,6 +25,8 @@ const fn px(w: u32, h: u32) -> Screen {
         print: None,
         motion: None,
         guides: gd_core::Guides::NONE,
+        wrap: false,
+        piece: None,
         layers: vec![],
     }
 }

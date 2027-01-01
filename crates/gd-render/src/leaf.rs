@@ -59,6 +59,8 @@ pub struct Job<'a> {
     pub layout: Option<&'a Layout>,
     /// 縁取りや影の形に効くマスク
     pub veil: Option<&'a Veil>,
+    /// 画素の角を残して拡大する
+    pub crisp: bool,
     /// ブラシで描いた絵の、前の画素
     pub before: Option<&'a Arc<Pyramid<4>>>,
     /// `before`を、同じ変形で描いた結果
@@ -104,6 +106,7 @@ fn body(j: &Job) -> Option<Drawn> {
                     let a = Asset { width: n.width, height: n.height, pixels: Arc::default(), name: String::new(), source: None, cut: None, warp: None, ..*a };
                     placed(&a, grown, j.xf, m)
                 }
+                _ if j.crisp && !plain(j.xf) => blocky(&src, a.origin, m),
                 _ => placed(a, src, j.xf, m),
             };
             ((drawn.0, drawn.1, None), false)
@@ -139,6 +142,10 @@ fn painted(px: &Arc<Cells<4>>, j: &Job, m: Affine) -> Option<Drawn> {
         let r = reach(m, ink, 0.0);
         r[2] - r[0] <= limit && r[3] - r[1] <= limit
     };
+    if j.crisp {
+        let (r, at) = blocky(&Raster::cells(src.clone()), [0, 0], m);
+        return Some((r, at, Some(src)));
+    }
     const ALL: [i32; 4] = [i32::MIN / 4, i32::MIN / 4, i32::MAX / 4, i32::MAX / 4];
     let r = reach(m, ink, 0.0);
     let clip = if small(ink) { ALL } else { [r[0], r[1], r[2].min(r[0] + limit), r[3].min(r[1] + limit)] };
@@ -346,9 +353,36 @@ fn shifted(v: &[f32], w: usize, h: usize, x: f64, y: f64) -> f32 {
     top * (1.0 - fy) + bottom * fy
 }
 
+fn plain(xf: &Xf) -> bool {
+    xf.rot == 0.0 && xf.sx == 1.0 && xf.sy == 1.0
+}
+
+/// 画素を、角のある四角のまま大きくする。`origin`は、画素の左上の位置。
+fn blocky(src: &Raster, origin: [i32; 2], m: Affine) -> (Arc<Raster>, [i32; 2]) {
+    let a = src.area();
+    let m = m * Affine::translate((origin[0] as f64, origin[1] as f64));
+    let r = m.transform_rect_bbox(Rect::new(a[0] as f64, a[1] as f64, a[2] as f64, a[3] as f64));
+    let r = Rect::new(r.x0.round(), r.y0.round(), r.x1.round(), r.y1.round());
+    let (w, h) = (r.width().clamp(0.0, MAX) as usize, r.height().clamp(0.0, MAX) as usize);
+    let (px, wide) = (src.pixels(), src.width() as usize);
+    let inv = m.inverse();
+    let mut out = vec![0u8; w * h * 4];
+    if w > 0 && h > 0 {
+        out.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
+            for (x, o) in row.chunks_exact_mut(4).enumerate() {
+                let p = inv * Point::new(r.x0 + x as f64 + 0.5, r.y0 + y as f64 + 0.5);
+                let (u, v) = (p.x.floor() as i64 - a[0] as i64, p.y.floor() as i64 - a[1] as i64);
+                if u >= 0 && v >= 0 && (u as usize) < wide && v < (a[3] - a[1]) as i64 {
+                    o.copy_from_slice(&px[(v as usize * wide + u as usize) * 4..][..4]);
+                }
+            }
+        });
+    }
+    (Arc::new(Raster::new(w as u32, h as u32, out)), [r.x0 as i32, r.y0 as i32])
+}
+
 fn placed(a: &Asset, src: Arc<Raster>, xf: &Xf, m: Affine) -> (Arc<Raster>, [i32; 2]) {
-    let plain = xf.rot == 0.0 && xf.sx == 1.0 && xf.sy == 1.0;
-    if plain { (src, [a.origin[0] + xf.x as i32, a.origin[1] + xf.y as i32]) } else { resample(a, &src, xf, m) }
+    if plain(xf) { (src, [a.origin[0] + xf.x as i32, a.origin[1] + xf.y as i32]) } else { resample(a, &src, xf, m) }
 }
 
 /// 絵の形に合わせて、縁取り・影・光彩を付ける。

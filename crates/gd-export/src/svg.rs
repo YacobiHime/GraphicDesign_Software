@@ -30,9 +30,10 @@ pub struct Svg {
 /// 画面1つをSVGにする。
 pub fn svg(doc: &Document, screen: usize, fonts: &Arc<Fonts>) -> Result<Svg> {
     // 効果は、重ねると同じ見た目になる絵に置き換える
-    let settled = Renderer::new(fonts.clone()).settle(doc, screen);
+    let ready = crate::bake::plain(doc, screen, fonts);
+    let settled = Renderer::new(fonts.clone()).settle(&ready, screen);
     let finished = settled.is_some();
-    let doc = settled.as_ref().unwrap_or(doc);
+    let doc = settled.as_ref().unwrap_or(&ready);
     let s = &doc.screens[screen];
     let mut out = draw(doc, &s.layers, [0, 0, s.width as i32, s.height as i32], s.background, fonts)?;
     if let Some(p) = s.print {
@@ -50,8 +51,19 @@ pub fn svg(doc: &Document, screen: usize, fonts: &Arc<Fonts>) -> Result<Svg> {
 /// 素材1つを、`rect`の範囲のSVGにする。
 pub(crate) fn item(doc: &Document, id: Id, l: Layer, rect: [i32; 4], fonts: &Arc<Fonts>) -> Result<Svg> {
     let Some(n) = doc.place(id).and_then(|p| doc.screens.iter().position(|s| s.id == p.screen)) else { return draw(doc, &[l], rect, None, fonts) };
-    let mut any = false;
+    let (mut any, mut popped) = (false, None);
     l.visit(&mut |l| any |= l.finish().is_some());
+    l.visit(&mut |l| {
+        if l.part().is_some_and(|p| p.pop.contains(&true)) {
+            popped = Some(());
+        }
+    });
+    if popped.is_some() {
+        let mut work = doc.clone();
+        work.screens[n].layers = vec![l.clone()];
+        let work = gd_render::pop_out(&work).unwrap_or(work);
+        return draw(&work, &work.screens[n].layers, rect, None, fonts);
+    }
     if !any {
         return draw(doc, &[l], rect, None, fonts);
     }
@@ -506,7 +518,16 @@ impl Writer<'_> {
                 if b.0[3] > 0 {
                     let _ = write!(self.defs, r#"<rect width="{}" height="{}"{}/>"#, num(w), num(h), paint("fill", toned(unit(b))));
                 }
-                let _ = writeln!(self.defs, r#"<path d="{}"{}/></pattern>"#, path(&gd_render::tile_path(tile, w)), paint("fill", toned(unit(a))));
+                let back = |c: Color| Color(toned(unit(c)).map(|v| (v * 255.0 + 0.5) as u8));
+                // 紙や布のむらは、線では表せないので絵にして並べる
+                match gd_render::tile_picture(tile, back(a), Color([0; 4]), (w * 2.0).ceil().clamp(16.0, 1024.0) as u32).and_then(|(pw, ph, px)| png(pw, ph, &px).ok()) {
+                    Some(data) => {
+                        let _ = writeln!(self.defs, r#"<image width="{}" height="{}" preserveAspectRatio="none" href="{data}"/></pattern>"#, num(w), num(h));
+                    }
+                    None => {
+                        let _ = writeln!(self.defs, r#"<path d="{}"{}/></pattern>"#, path(&gd_render::tile_path(tile, w)), paint("fill", toned(unit(a))));
+                    }
+                }
                 format!(r#" fill="url(#{id})""#)
             }
         };

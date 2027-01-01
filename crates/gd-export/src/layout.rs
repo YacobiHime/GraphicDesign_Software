@@ -143,7 +143,7 @@ pub(crate) fn describe(doc: &Document, name: &str, list: &[(&Item, Cut)]) -> Lay
         .iter()
         .flat_map(|(item, c)| {
             let above = doc.ancestors(item.id);
-            let visible = above.iter().chain([&item.id]).all(|&i| doc.layer(i).is_some_and(|l| l.visible));
+            let visible = item.id == item.screen || above.iter().chain([&item.id]).all(|&i| doc.layer(i).is_some_and(|l| l.visible));
             let parent = above.iter().rev().find_map(|a| list.iter().find(|(i, _)| i.id == *a)).map(|(i, _)| i.name.clone());
             let round = |v: f64| (v * 10.0).round() / 10.0;
             let texts: Vec<TextInfo> = c

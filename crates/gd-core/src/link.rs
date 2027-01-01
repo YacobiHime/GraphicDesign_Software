@@ -359,7 +359,15 @@ impl Copying<'_> {
 /// 中身・画素・マスクを除いた写し。
 fn bare(l: &Layer) -> Layer {
     let content = match &l.content {
-        Content::Folder(f) => Content::Folder(crate::Folder { children: vec![], open: f.open, psd: f.psd.clone(), psd_key: f.psd_key.clone(), part: f.part.clone(), one: f.one }),
+        Content::Folder(f) => Content::Folder(crate::Folder {
+            children: vec![],
+            open: f.open,
+            psd: f.psd.clone(),
+            psd_key: f.psd_key.clone(),
+            part: f.part.clone(),
+            one: f.one,
+            craft: f.craft.clone(),
+        }),
         Content::Paint { .. } => Content::Paint { px: Default::default() },
         c => c.clone(),
     };
@@ -378,6 +386,7 @@ fn bare(l: &Layer) -> Layer {
         twin: l.twin,
         keep: l.keep,
         role: l.role,
+        crisp: l.crisp,
         ..Layer::new(l.id, content)
     }
 }

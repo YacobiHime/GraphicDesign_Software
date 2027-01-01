@@ -11,6 +11,7 @@ mod finish;
 mod leaf;
 mod nib;
 mod paint;
+mod pop;
 mod process;
 mod puppet;
 mod raster;
@@ -32,7 +33,8 @@ use finish::{Glow, Ready, Source};
 use leaf::Veil;
 pub use leaf::{Tone, nine_patch};
 pub use nib::nib_mask;
-pub use paint::tile_path;
+pub use paint::{tile_path, tile_picture};
+pub use pop::pop_out;
 pub use puppet::{Anchors, Finding, Grade, Puppet, puppet_scale};
 pub use raster::{Pyramid, Raster};
 pub use region::{erase_region, hide_region};
@@ -50,6 +52,7 @@ struct Key {
     source: Option<Id>,
     /// 縁取りや影の形に効く時だけ
     veil: Option<Veil>,
+    crisp: bool,
 }
 
 struct Leaf {
@@ -93,6 +96,16 @@ pub struct Renderer {
     masks: HashMap<Id, Fitted>,
     wholes: HashMap<Id, Whole>,
     glows: HashMap<Id, Glowing>,
+    /// すりガラスの形
+    panes: HashMap<Id, Pane>,
+}
+
+/// すりガラスにする形。塗りが透けていても、形の中の全部に効く。
+struct Pane {
+    content: Content,
+    xf: Xf,
+    hide: Arc<Pyramid<1>>,
+    at: [i32; 2],
 }
 
 /// 仕上げの、下の絵をぼかした物。
@@ -118,6 +131,8 @@ struct Stage {
     paper: Option<Color>,
     /// 外側のフォルダが、全部見えているか
     seen: bool,
+    /// 中だけで重ねるフォルダの中か。すりガラスは、その外で先に済ませてある
+    inside: bool,
 }
 
 impl Renderer {
@@ -131,6 +146,7 @@ impl Renderer {
             masks: HashMap::new(),
             wholes: HashMap::new(),
             glows: HashMap::new(),
+            panes: HashMap::new(),
         }
     }
 
@@ -230,6 +246,8 @@ impl Renderer {
 
     /// 作品の全部の画面を、重ねられる状態にする。変わったレイヤーだけを描き直す。
     pub fn scenes(&mut self, doc: &Document) -> Vec<Scene> {
+        let popped = pop_out(doc);
+        let doc = popped.as_ref().unwrap_or(doc);
         let faint = self.faint(doc);
         let doc = faint.as_ref().unwrap_or(doc);
         let mut leaves: Vec<&Layer> = vec![];
@@ -250,6 +268,7 @@ impl Renderer {
         self.masks.retain(|id, _| alive.contains(id));
         self.wholes.retain(|id, _| alive.contains(id));
         self.glows.retain(|id, _| alive.contains(id));
+        self.panes.retain(|id, _| alive.contains(id));
         self.assets.retain(|id, _| doc.assets.contains_key(id));
         for (id, a) in &doc.assets {
             if self.assets.get(id).is_none_or(|(old, _)| old != a) {
@@ -277,8 +296,9 @@ impl Renderer {
                     source: key.source.and_then(|a| assets.get(&a).map(|a| a.1.clone())),
                     layout: layout.as_deref(),
                     veil: key.veil.as_ref(),
+                    crisp: key.crisp,
                     before: old.and_then(|o| o.paint.as_ref()),
-                    drawn: old.filter(|o| o.key.xf == key.xf && !o.key.effects.has_edge() && o.key.effects.blur <= 0.0).map(|o| &*o.raster),
+                    drawn: old.filter(|o| o.key.xf == key.xf && !key.crisp && !o.key.effects.has_edge() && o.key.effects.blur <= 0.0).map(|o| &*o.raster),
                 });
                 (id, Leaf { key, raster: d.raster, offset: d.at, paint: d.paint })
             })
@@ -287,7 +307,11 @@ impl Renderer {
         doc.screens
             .iter()
             .map(|s| {
-                let stage = Stage { w: s.width, h: s.height, background: s.background, under: vec![], below: vec![], paper: s.background, seen: true };
+                let stage = Stage { w: s.width, h: s.height, background: s.background, under: vec![], below: vec![], paper: s.background, seen: true, inside: false };
+                if s.wrap {
+                    let nodes = self.wrapped(doc, &s.layers, &stage);
+                    return Scene { width: s.width, height: s.height, background: s.background, nodes };
+                }
                 Scene { width: s.width, height: s.height, background: s.background, nodes: self.nodes(doc, &s.layers, [0, 0], &stage) }
             })
             .collect()
@@ -312,7 +336,7 @@ impl Renderer {
         // 縁取りなどがなければ、色合いは重ねる時に掛けられるので、描き直さずに済む
         let effects = if edge { l.effects.clone() } else { Effects { blur: l.effects.blur, ..Default::default() } };
         let asset = l.asset().and_then(|a| doc.assets.get(&a).cloned());
-        Key { content: l.content.clone(), effects, xf, asset, source: l.asset(), veil }
+        Key { content: l.content.clone(), effects, xf, asset, source: l.asset(), veil, crisp: l.crisp }
     }
 
     /// 画面の画素に合わせたマスク。位置は、レイヤーの整数ぶんの位置から数える（フォルダは画面座標）。
@@ -374,6 +398,123 @@ impl Renderer {
         r.map_or([0; 4], |r| warp::reach(Affine::IDENTITY, [r.x0.floor() as i32, r.y0.floor() as i32, r.x1.ceil() as i32, r.y1.ceil() as i32], 1.0))
     }
 
+    /// くり返す模様の1ます。はみ出した分を、周りの8ますから持ってくる。
+    fn wrapped(&mut self, doc: &Document, list: &[Layer], stage: &Stage) -> Vec<scene::Node> {
+        let mut out: Vec<scene::Node> = vec![];
+        let mut i = 0;
+        while i < list.len() {
+            // 切り抜きの組は、離さずに写す
+            let n = 1 + list[i + 1..].iter().take_while(|l| l.clip).count();
+            let run = &list[i..i + n];
+            i += n;
+            let mut wide = false;
+            run[0].visit(&mut |l| wide |= l.finish().is_some());
+            let stage = Stage { under: stage.under.iter().chain(&out).cloned().collect(), ..stage.clone() };
+            if wide {
+                out.extend(self.nodes(doc, run, [0, 0], &stage));
+                continue;
+            }
+            for (x, y) in (-1..=1).flat_map(|y| (-1..=1).map(move |x| (x * stage.w as i32, y * stage.h as i32))) {
+                let nodes = self.nodes(doc, run, [x, y], &stage);
+                let seen = Scene { width: stage.w, height: stage.h, background: None, nodes: nodes.clone() };
+                if seen.bounds().is_some_and(|b| b[0] < stage.w as i32 && b[1] < stage.h as i32 && b[2] > 0 && b[3] > 0) {
+                    out.extend(nodes);
+                }
+            }
+        }
+        out
+    }
+
+    /// すりガラスの形`l`の後ろをぼかす仕上げ。
+    fn pane(&mut self, l: &Layer, at: [i32; 2], out: &[scene::Node], stage: &Stage) -> Option<scene::Node> {
+        let size = l.effects.glass.filter(|g| *g > 0.0 && l.visible && !l.clip)?;
+        let (xf, whole) = Self::split(l);
+        let asset = matches!(l.content, Content::Image { .. } | Content::Paint { .. });
+        let content = match &l.content {
+            Content::Shape(s) => Content::Shape(gd_core::Shape { fill: gd_core::Fill::Solid(Color::BLACK), ..s.clone() }),
+            _ => l.content.clone(),
+        };
+        if self.panes.get(&l.id).is_none_or(|p| p.content != content || p.xf != xf) {
+            let (raster, d) = if asset {
+                let f = self.leaves.get(&l.id)?;
+                (f.raster.clone(), f.offset)
+            } else {
+                let layout = if let Content::Text(t) = &content { Some(self.layout(l.id, t)) } else { None };
+                let none = Effects::default();
+                let job =
+                    leaf::Job { content: &content, fx: &none, xf: &xf, asset: None, source: None, layout: layout.as_deref(), veil: None, crisp: false, before: None, drawn: None };
+                let d = leaf::render(job);
+                (d.raster, d.at)
+            };
+            let a = raster.area();
+            let hide: Vec<u8> = raster.pixels().chunks_exact(4).map(|p| 255 - p[3]).collect();
+            let cells = Cells::from_flat(255, a[0], a[1], raster.width(), raster.height(), &hide);
+            self.panes.insert(l.id, Pane { content, xf, hide: Arc::new(Pyramid::new(Arc::new(cells), None)), at: d });
+        }
+        let p = self.panes.get(&l.id)?;
+        let veil = Veil { px: p.hide.clone(), x: (at[0] + whole[0] + p.at[0]) as f32, y: (at[1] + whole[1] + p.at[1]) as f32 };
+        let f = Finish { size, power: 1.0, ..Finish::new(FinishKind::Blur) };
+        let l = Layer::new(l.id, Content::Finish(f.clone()));
+        let glow = if process::wants_under(&f.tidy()) && stage.seen { self.glow(&l, &f, out, stage) } else { None };
+        Some(scene::Node::new(&l, scene::Body::Finish(Arc::new(Ready::new(&f, stage.w, stage.h, glow))), Some(veil), None, None))
+    }
+    /// すりガラスの後ろのぼけを、ふつうの仕上げのレイヤーに置き換える。ほかの形式で書き出す前に使う。
+    pub fn frost(&mut self, doc: &mut Document, screen: usize) {
+        if !doc.screens[screen].layers.iter().any(glassy) {
+            return;
+        }
+        let stage = Stage { w: doc.screens[screen].width, h: doc.screens[screen].height, under: vec![], paper: None, seen: false, inside: false, background: None, below: vec![] };
+        // 絵のすりガラスに使う画素を、先に作っておく
+        self.scenes(doc);
+        let mut next = Id::MAX / 2 + 4096;
+        let mut list = std::mem::take(&mut doc.screens[screen].layers);
+        self.frosted(&mut list, [0, 0], &stage, &mut next);
+        doc.screens[screen].layers = list;
+    }
+    fn frosted(&mut self, list: &mut Vec<Layer>, at: [i32; 2], stage: &Stage, next: &mut Id) {
+        let mut i = 0;
+        while i < list.len() {
+            let through = list[i].is_folder() && list[i].blend == BlendMode::PassThrough && list[i].part().is_none() && !list[i].clip;
+            if through {
+                let d = shift(&list[i]);
+                let c = list[i].children_mut().map(std::mem::take);
+                if let Some(mut c) = c {
+                    self.frosted(&mut c, [at[0] + d[0], at[1] + d[1]], stage, next);
+                    list[i].children_mut().into_iter().for_each(|x| *x = std::mem::take(&mut c));
+                }
+            } else if glassy(&list[i]) {
+                let mut panes = vec![];
+                self.panes_in(&list[i], at, &mut panes, stage);
+                let mut sizes = vec![];
+                list[i].visit(&mut |l| sizes.extend(l.effects.glass.filter(|g| *g > 0.0).map(|g| (l.id, g))));
+                for p in panes {
+                    let (Some(v), Some(&(_, size))) = (&p.veil, sizes.iter().find(|s| s.0 == p.id)) else { continue };
+                    *next += 1;
+                    let f = Finish { size, power: 1.0, ..Finish::new(FinishKind::Blur) };
+                    let mask = gd_core::Mask { hide: v.px.full().clone(), at: gd_core::kurbo::Affine::translate(((v.x - at[0] as f32) as f64, (v.y - at[1] as f32) as f64)) };
+                    list.insert(i, Layer { name: "すりガラスのぼけ".into(), mask: Some(mask), ..Layer::new(*next, Content::Finish(f)) });
+                    i += 1;
+                }
+                list[i].visit_mut(&mut |l| l.effects.glass = None);
+            }
+            i += 1;
+        }
+    }
+    /// `l`の中にある、すりガラスの全部。
+    fn panes_in(&mut self, l: &Layer, at: [i32; 2], out: &mut Vec<scene::Node>, stage: &Stage) {
+        if !l.visible {
+            return;
+        }
+        if !l.is_folder() {
+            let p = self.pane(l, at, out, stage);
+            return out.extend(p);
+        }
+        let d = shift(l);
+        for c in l.children() {
+            self.panes_in(c, [at[0] + d[0], at[1] + d[1]], out, stage);
+        }
+    }
+
     fn nodes(&mut self, doc: &Document, list: &[Layer], at: [i32; 2], stage: &Stage) -> Vec<scene::Node> {
         let mut out: Vec<scene::Node> = vec![];
         let flat = unfold(list);
@@ -388,6 +529,9 @@ impl Renderer {
                 continue;
             }
             if !l.is_folder() {
+                if !stage.inside && l.effects.glass.is_some() {
+                    self.panes_in(l, at, &mut out, stage);
+                }
                 let whole = Self::split(l).1;
                 let at = [at[0] + whole[0], at[1] + whole[1]];
                 let Some(leaf) = self.leaves.get(&l.id) else { continue };
@@ -396,9 +540,15 @@ impl Renderer {
                 continue;
             }
             let d = shift(l);
+            let from = at;
             let at = [at[0] + d[0], at[1] + d[1]];
             let own = l.blend != BlendMode::PassThrough || scene::stands_alone(l) || l.clip || list.get(i + 1).is_some_and(|c| c.clip);
-            let mut inner = Stage { under: vec![], below: vec![], seen: stage.seen && l.visible, background: stage.background.filter(|_| !own), ..*stage };
+            // 中だけで重ねるフォルダの中からは後ろが見えないので、置く前に、後ろをぼかしておく
+            if own && !stage.inside && glassy(l) {
+                self.panes_in(l, from, &mut out, stage);
+            }
+            let mut inner =
+                Stage { inside: stage.inside || own, under: vec![], below: vec![], seen: stage.seen && l.visible, background: stage.background.filter(|_| !own), ..*stage };
             // 下の絵をぼかす仕上げが中にある時だけ、下の物を渡す
             if blurs(l) {
                 if !own {
@@ -677,10 +827,16 @@ fn spread(list: &mut Vec<Layer>) {
     list.iter_mut().filter_map(Layer::children_mut).for_each(spread);
 }
 
+fn glassy(l: &Layer) -> bool {
+    let mut any = false;
+    l.visit(&mut |l| any |= l.effects.glass.is_some());
+    any
+}
+
 /// 下の絵をぼかす仕上げが、中にあるか。
 fn blurs(l: &Layer) -> bool {
     let mut any = false;
-    l.visit(&mut |l| any |= l.finish().is_some_and(|f| process::wants_under(&f.tidy())));
+    l.visit(&mut |l| any |= l.effects.glass.is_some() || l.finish().is_some_and(|f| process::wants_under(&f.tidy())));
     any
 }
 

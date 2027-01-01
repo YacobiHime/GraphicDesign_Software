@@ -6,6 +6,7 @@
 
 mod atlas;
 mod bake;
+mod css;
 mod cut;
 mod layout;
 mod motion;
@@ -25,6 +26,7 @@ use gd_render::Scene;
 use gd_text::Fonts;
 use rayon::prelude::*;
 
+pub use css::class_name;
 pub use cut::{Cut, Pixels, cut, render};
 pub use layout::{AtlasSpot, Image, LayoutFile, NineSlice, RubyInfo, ScreenInfo, TextInfo};
 pub use motion::{MotionFormat, MotionOptions, Progress, SHEET_MAX, columns, draft_psd, motion_files, write_motion};
@@ -44,10 +46,12 @@ pub struct Options {
     pub json: bool,
     /// 拡大してもぼやけないSVGも付ける
     pub svg: bool,
+    /// Webゲームで使うCSSと、見本のページも付ける
+    pub css: bool,
 }
 impl Default for Options {
     fn default() -> Self {
-        Options { scales: vec![1, 2], states: true, atlas: false, json: true, svg: false }
+        Options { scales: vec![1, 2], states: true, atlas: false, json: true, svg: false, css: false }
     }
 }
 
@@ -100,7 +104,10 @@ pub fn write_screen(doc: &Document, screen: usize, scene: &Scene, path: &Path, s
     }
 }
 
-/// 書き出す素材1つ。
+/// CSSと、見本のページのファイル名。
+pub const CSS: [&str; 2] = ["ui.css", "sample.html"];
+
+/// 書き出す素材1つ。くり返す模様の画面は、`id`と`screen`が同じになる。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
     pub id: Id,
@@ -154,12 +161,14 @@ pub fn items(doc: &Document, dir: &Path, opt: &Options, sources: &[PathBuf]) -> 
     // Windowsでは、大文字と小文字だけが違う名前は同じファイルになる
     let low = |p: &Path| p.to_string_lossy().to_lowercase();
     let mut used: Vec<String> = sources.iter().map(|p| low(p)).collect();
-    doc.marked()
-        .into_iter()
-        .map(|(screen, l)| {
-            let base = safe_name(l.export.as_deref().unwrap_or_default(), "image");
-            let states = if opt.states && l.part().is_some_and(|p| p.states.is_some()) { State::ALL.to_vec() } else { vec![State::Normal] };
-            let mut it = Item { id: l.id, screen, name: base.clone(), states };
+    let marked = doc.marked().into_iter().map(|(screen, l)| (screen, l.id, l.export.as_deref().unwrap_or_default(), l.part().is_some_and(|p| p.states.is_some())));
+    let tiles = doc.screens.iter().filter(|s| s.wrap && !s.layers.is_empty()).map(|s| (s.id, s.id, &*s.name, false));
+    marked
+        .chain(tiles)
+        .map(|(screen, id, name, button)| {
+            let base = safe_name(name, "image");
+            let states = if opt.states && button { State::ALL.to_vec() } else { vec![State::Normal] };
+            let mut it = Item { id, screen, name: base.clone(), states };
             for n in 2.. {
                 // まとめ方を切り替えても名前が変わらないよう、いつも画像を分けた時の名前で比べる
                 let files: Vec<String> = it.files(&Options { atlas: false, ..opt.clone() }).iter().map(|f| low(&dir.join(f))).collect();
@@ -188,6 +197,9 @@ pub fn files(items: &[Item], doc_name: &str, opt: &Options) -> Vec<String> {
     }
     if opt.json && !items.is_empty() {
         v.push("layout.json".into());
+    }
+    if opt.css && !opt.atlas && !items.is_empty() {
+        v.extend(CSS.map(String::from));
     }
     v
 }
@@ -243,12 +255,21 @@ pub fn write(doc: &Document, doc_name: &str, items: &[Item], dir: &Path, opt: &O
         images = names.len();
     }
     let mut notes: Vec<String> = vec![];
+    if opt.css && !opt.atlas {
+        let sheets: Vec<css::Sheet> = ready.iter().map(|(item, c)| css::Sheet { item, cut: c, shape: c.shape }).collect();
+        let (text, page) = css::css(doc, &sheets, &scales, CSS[0]);
+        write_whole(&dir.join(CSS[0]), text.as_bytes())?;
+        write_whole(&dir.join(CSS[1]), page.as_bytes())?;
+    }
     if opt.svg {
         let list: Vec<(&Item, &Cut, State)> = ready.iter().flat_map(|(i, c)| i.states.iter().map(move |&s| (*i, c, s))).collect();
         let done: Vec<Vec<String>> = list
             .par_iter()
             .map(|(i, c, s)| {
-                let v = svg::item(doc, i.id, c.shown(*s), c.rect, fonts)?;
+                let v = match doc.screens.iter().position(|s| s.id == i.id) {
+                    Some(n) => svg(doc, n, fonts)?,
+                    None => svg::item(doc, i.id, c.shown(*s), c.rect, fonts)?,
+                };
                 write_whole(&dir.join(i.svg(*s)), v.text.as_bytes()).map(|()| v.notes)
             })
             .collect::<Result<_>>()?;

@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 use kurbo::{Affine, BezPath, Cap, Join, PathEl, Point, Rect, Shape as _, StrokeOpts, Vec2};
 use serde::{Deserialize, Serialize};
 
-use crate::{Bend, BlendMode, Cells, Color, Effects, Fill, Finish, Mark, Motion, Nine, Part, Role, Tile};
+use crate::{Bend, BlendMode, Cells, Color, Dash, Effects, Fill, Finish, Made, Mark, Motion, Nine, Part, Role, Tile};
 
 pub type Id = u64;
 
@@ -82,6 +82,12 @@ pub struct Screen {
     /// 位置を揃えるための線
     #[serde(default, skip_serializing_if = "Guides::is_empty")]
     pub guides: Guides,
+    /// 継ぎ目なくくり返す模様の、1ます分。端からはみ出した物は、反対の端から続く
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wrap: bool,
+    /// UI素材の部品なら、その種類
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub piece: Option<crate::work::PieceKind>,
     /// 先頭が一番下
     pub layers: Vec<Layer>,
 }
@@ -302,6 +308,8 @@ pub enum ShapeKind {
     Star,
     /// ペンで描いた線。形は`nodes`が持つ
     Path,
+    /// 数字から作る形。作り方は`made`が持つ
+    Made,
 }
 
 /// ペンで描いた線の点。位置は図形の箱に対する割合（0〜1）なので、箱の大きさを変えると一緒に伸びる。
@@ -335,11 +343,16 @@ pub struct Shape {
     /// 穴や、離れた部分。どれも閉じた線で、位置は`nodes`と同じ持ち方
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub more: Vec<Vec<Node>>,
+    /// 線だけの時の、点線
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dash: Option<Dash>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made: Option<Made>,
 }
 
 impl Default for Shape {
     fn default() -> Self {
-        Shape { kind: ShapeKind::Rect, w: 1.0, h: 1.0, radius: 0.0, fill: Fill::None, line: None, nodes: vec![], closed: false, more: vec![] }
+        Shape { kind: ShapeKind::Rect, w: 1.0, h: 1.0, radius: 0.0, fill: Fill::None, line: None, nodes: vec![], closed: false, more: vec![], dash: None, made: None }
     }
 }
 
@@ -348,9 +361,19 @@ impl Shape {
     pub fn outline(&self) -> BezPath {
         let path = self.path();
         let Some(w) = self.line else { return path };
+        if let Some(d) = self.dash {
+            return d.outline(&path, w.max(0.1));
+        }
         let join = if self.kind == ShapeKind::Path || self.radius > 0.0 { Join::Round } else { Join::Miter };
         let style = kurbo::Stroke::new(w.max(0.1)).with_join(join).with_miter_limit(4.0).with_caps(Cap::Round);
         kurbo::stroke(path.iter(), &style, &StrokeOpts::default(), 0.02)
+    }
+    /// 大きさを`k`倍にする。
+    pub fn scale(&mut self, k: f64) {
+        (self.w, self.h, self.radius) = (self.w * k, self.h * k, self.radius * k);
+        self.line.iter_mut().for_each(|w| *w *= k);
+        self.made.iter_mut().for_each(|m| m.scale(k));
+        self.fill.scale(k);
     }
     /// 線の太さを含めた箱
     pub fn rect(&self) -> Rect {
@@ -450,6 +473,7 @@ impl Shape {
                 }
                 p
             }
+            ShapeKind::Made => self.made.map(|m| m.path(w, h)).unwrap_or_default(),
             ShapeKind::Triangle => poly(vec![Point::new(w / 2.0, 0.0), Point::new(w, h), Point::new(0.0, h)]),
             ShapeKind::Star => {
                 // 正五角の星を、箱いっぱいに広げる
@@ -531,10 +555,13 @@ pub struct Folder {
     /// 中身を1つだけ見せる（差分）
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub one: bool,
+    /// 中身を作り直せる飾りなら、その作り方
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub craft: Option<Box<crate::Craft>>,
 }
 impl Folder {
     pub fn new(children: Vec<Layer>) -> Self {
-        Folder { children, open: true, psd: None, psd_key: None, part: None, one: false }
+        Folder { children, open: true, psd: None, psd_key: None, part: None, one: false, craft: None }
     }
 }
 fn yes() -> bool {
@@ -601,6 +628,9 @@ pub struct Layer {
     /// 動く立ち絵での役割
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<Role>,
+    /// 拡大しても、画素の角をぼかさない（ドット絵）
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub crisp: bool,
     pub content: Content,
 }
 
@@ -632,6 +662,7 @@ impl Layer {
             twin: None,
             keep: false,
             role: None,
+            crisp: false,
             content,
         }
     }
@@ -764,6 +795,9 @@ impl Layer {
                 l.xf.x += d.x;
                 l.xf.y += d.y;
             }
+            if let Content::Folder(Folder { craft: Some(c), .. }) = &mut l.content {
+                (c.at.x, c.at.y) = (c.at.x + d.x, c.at.y + d.y);
+            }
             l.move_mask(Affine::translate(d));
         });
     }
@@ -791,7 +825,20 @@ fn place_in(list: &[Layer], id: Id, screen: Id, parent: Option<Id>) -> Option<Pl
 
 impl Document {
     pub fn new(name: &str, width: u32, height: u32, background: Option<Color>) -> Self {
-        let screen = Screen { id: 1, name: name.into(), pos: [0, 0], width, height, background, print: None, motion: None, guides: Default::default(), layers: vec![] };
+        let screen = Screen {
+            id: 1,
+            name: name.into(),
+            pos: [0, 0],
+            width,
+            height,
+            background,
+            print: None,
+            motion: None,
+            guides: Default::default(),
+            wrap: false,
+            piece: None,
+            layers: vec![],
+        };
         Document { next_id: 2, screens: vec![screen], assets: BTreeMap::new() }
     }
 
@@ -991,6 +1038,7 @@ impl Document {
                 ShapeKind::Star => "星",
                 ShapeKind::Path if s.closed => "ペンで描いた形",
                 ShapeKind::Path => "ペンで描いた線",
+                ShapeKind::Made => s.made.map_or("図形", |m| m.kind.name()),
             }
             .into(),
             Content::Paint { .. } => "描いた絵".into(),

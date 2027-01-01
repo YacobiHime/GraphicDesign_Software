@@ -30,7 +30,7 @@ pub(crate) enum Body {
 
 #[derive(Clone)]
 pub(crate) struct Node {
-    id: Id,
+    pub(crate) id: Id,
     visible: bool,
     opacity: f32,
     fill: f32,
@@ -39,7 +39,7 @@ pub(crate) struct Node {
     clip: bool,
     /// 色合いの調整と、部品の状態による色合い
     tones: Vec<Tone>,
-    veil: Option<Veil>,
+    pub(crate) veil: Option<Veil>,
     /// マスクで隠す割合。隠した所を薄く見せる時は、1より小さい
     hide: f32,
     body: Body,

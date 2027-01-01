@@ -141,9 +141,16 @@ pub struct Part {
     /// 絵を入れる枠。中の図形の形で、入れた絵を切り抜く
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub slot: bool,
+    /// 絵を入れる枠で、絵を枠の外まで見せる側。左、上、右、下
+    #[serde(skip_serializing_if = "no_side")]
+    pub pop: [bool; 4],
     /// 連動する部品なら、その印
     #[serde(skip_serializing_if = "Option::is_none")]
     pub link: Option<Link>,
+}
+
+fn no_side(v: &[bool; 4]) -> bool {
+    !v.contains(&true)
 }
 
 impl Part {

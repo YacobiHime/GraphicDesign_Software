@@ -214,6 +214,8 @@ impl App {
                 for e in row {
                     let p = pal(ui);
                     let (all, res) = ui.allocate_exact_size(vec2(w, full), Sense::click());
+                    let what = Page::ALL.iter().find(|a| a.0 == page).map_or("", |a| a.1);
+                    res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{what} {}", e.name)));
                     if !ui.is_rect_visible(all) {
                         continue;
                     }
@@ -248,8 +250,6 @@ impl App {
                         let g = ui.painter().layout_job(job);
                         ui.painter().galley(pos2(all.center().x - g.size().x / 2.0, r.bottom() + 1.0), g, p.ink);
                     }
-                    let what = Page::ALL.iter().find(|a| a.0 == page).map_or("", |a| a.1);
-                    res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{what} {}", e.name)));
                     if res.clicked() {
                         pick = Some(e.clone());
                     }

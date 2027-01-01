@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use gd_core::{
     BlendMode, Color, Content, Document, Fill, Folder, Id, Layer, Mask, Shape, Xf,
-    kurbo::{Point, Rect},
+    kurbo::{Point, Rect, Vec2},
 };
 use gd_render::Renderer;
 use gd_text::Fonts;
@@ -32,6 +32,49 @@ pub(crate) struct Baker {
 pub(crate) fn meet(a: [i32; 4], b: [i32; 4]) -> Option<[i32; 4]> {
     let r = [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])];
     (r[0] < r[2] && r[1] < r[3]).then_some(r)
+}
+
+/// ほかのソフトの形式にない見せ方を、ふつうのレイヤーに置き換える。枠から飛び出す絵、すりガラス、くり返す模様。
+pub(crate) fn plain(doc: &Document, screen: usize, fonts: &Arc<Fonts>) -> Document {
+    let mut doc = gd_render::pop_out(doc).unwrap_or_else(|| doc.clone());
+    Renderer::new(fonts.clone()).frost(&mut doc, screen);
+    let (w, h) = (doc.screens[screen].width as f64, doc.screens[screen].height as f64);
+    if !doc.screens[screen].wrap {
+        return doc;
+    }
+    let mut b = Baker::new(&doc, fonts);
+    let list = std::mem::take(&mut doc.screens[screen].layers);
+    let (mut out, mut i, mut next) = (vec![], 0, Id::MAX / 2);
+    let paper = Rect::new(0.0, 0.0, w, h);
+    while i < list.len() {
+        let run = &list[i..i + 1 + list[i + 1..].iter().take_while(|l| l.clip).count()];
+        i += run.len();
+        let mut wide = false;
+        run[0].visit(&mut |l| wide |= l.finish().is_some());
+        let area = b.reach(&doc, &run[0]).filter(|_| !wide);
+        for (x, y) in (-1..=1).flat_map(|y| (-1..=1).map(move |x| (x as f64 * w, y as f64 * h))) {
+            if (x, y) == (0.0, 0.0) {
+                out.extend(run.iter().cloned());
+            } else if let Some(a) = area
+                && let seen = (a + Vec2::new(x, y)).intersect(paper)
+                && seen.width() > 0.0
+                && seen.height() > 0.0
+            {
+                out.extend(run.iter().map(|l| {
+                    let mut l = l.clone();
+                    l.visit_mut(&mut |l| {
+                        next -= 1;
+                        l.id = next;
+                    });
+                    l.translate(Vec2::new(x, y));
+                    l
+                }));
+            }
+        }
+    }
+    doc.screens[screen].layers = out;
+    doc.screens[screen].wrap = false;
+    doc
 }
 
 impl Baker {

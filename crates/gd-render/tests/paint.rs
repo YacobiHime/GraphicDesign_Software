@@ -55,6 +55,7 @@ fn every_tile_repeats_without_a_seam() {
         let whole = (40.0 * tile.ratio()).fract() == 0.0;
         let px = draw(&page(160, 160, Fill::Pattern { tile, a, b, size: 40.0, angle: 0.0 }));
         for (x, y) in (0..100).flat_map(|y| (0..100).map(move |x| (x, y))) {
+            let y = y * (160 - h) / 100;
             near(at(&px, 160, x, y), at(&px, 160, x + w, y), 1);
             if whole {
                 near(at(&px, 160, x, y), at(&px, 160, x, y + h), 1);
@@ -62,7 +63,9 @@ fn every_tile_repeats_without_a_seam() {
         }
         // 全部が同じ色になっていない
         let dark = px.chunks_exact(4).filter(|p| p[0] < 128).count() as f64 / (160.0 * 160.0);
-        assert!((0.04..0.75).contains(&dark), "{name} {dark}");
+        assert!(tile.is_texture() || (0.04..0.75).contains(&dark), "{name} {dark}");
+        let (low, high) = px.chunks_exact(4).fold((255, 0), |(a, b), p| (p[0].min(a), p[0].max(b)));
+        assert!(high - low > 40, "{name} {low} {high}");
     }
 }
 
