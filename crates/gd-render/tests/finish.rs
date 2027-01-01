@@ -314,3 +314,18 @@ fn tables_change_the_colors() {
     let one = d(Finish { lut: Some(table), ..Finish::new(FinishKind::Lut) });
     assert!(worst(&render(&renderer().settle(&one, 0).unwrap()), &full) <= 4);
 }
+
+/// 縁取りを付けたフォルダの中身が、画面の外へはみ出していても止まらない。
+#[test]
+fn shifted_colors_survive_outside_the_screen() {
+    for (x, y) in [(-400.0, 20.0), (20.0, -400.0), (500.0, 20.0), (20.0, 500.0), (-60.0, -60.0)] {
+        let mut d = Document::new("a", W, H, None);
+        let p = plate(&mut d, x, y, 120.0, 90.0, Fill::Solid(Color::hex(0xe2546c)));
+        let c = coat(&mut d, Finish { size: 9.0, ..Finish::new(FinishKind::Shift) });
+        let mut f = Layer::new(d.new_id(), Content::Folder(Folder::new(vec![p, c])));
+        f.effects.strokes = vec![Stroke { color: Color::WHITE, width: 5.0, corner: Default::default() }];
+        d.screens[0].layers = vec![f];
+        render(&d);
+        renderer().settle(&d, 0);
+    }
+}

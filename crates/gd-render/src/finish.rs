@@ -181,7 +181,11 @@ impl Ready {
                 let (size, radial) = (self.f.size as f32, self.f.vary as f32);
                 let far = (w / 2.0).hypot(h / 2.0);
                 // 画面の外と、用意した範囲の外は読まない
-                let lim = |lo: i32, n: usize, end: f32| ((0.0f32 / k).max(lo as f32) - lo as f32, ((end / k).ceil() - 1.0 - lo as f32).min(n as f32 - 1.0));
+                let lim = |lo: i32, n: usize, end: f32| {
+                    // 範囲が丸ごと画面の外にあることもある
+                    let fit = |v: f32| (v - lo as f32).clamp(0.0, n as f32 - 1.0);
+                    (fit(0.0), fit((end / k).ceil() - 1.0))
+                };
                 let (lx, ly) = (lim(a.x, a.w, w), lim(a.y, a.h, h));
                 let read = |fx: f32, fy: f32, ch: usize, own: f32| {
                     let (fx, fy) = (fx.clamp(lx.0.min(lx.1), lx.1.max(lx.0)), fy.clamp(ly.0.min(ly.1), ly.1.max(ly.0)));
