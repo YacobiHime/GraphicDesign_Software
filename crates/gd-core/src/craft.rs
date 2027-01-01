@@ -451,6 +451,12 @@ impl Craft {
             s.size *= k;
         }
     }
+    /// `k`倍にした物。置いた場所は左上に戻す。
+    pub fn resized(&self, k: f64) -> Craft {
+        let mut c = Craft { at: Xf::default(), ..self.clone() };
+        c.transform(Point::ZERO, k, 0.0);
+        c
+    }
     /// 中身を作る。番号はまだない。
     pub fn layers(&self) -> Vec<Layer> {
         let c = |i: usize, or: u32| self.colors.get(i).or(self.colors.first()).copied().unwrap_or(Color::hex(or));

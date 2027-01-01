@@ -877,7 +877,9 @@ impl App {
         let line = self.line_color().is_some();
         let t = &mut self.tabs[self.cur];
         let target = t.target;
-        if t.one().is_some_and(|l| target.get(l).is_some()) {
+        if let (Target::Craft(i), Some(id)) = (target, t.one().filter(|l| target.get(l).is_some()).map(|l| l.id)) {
+            t.edit("色", Some(&format!("craft color{id} {i}")), |d| d.remake(id, |k| k.colors[i] = c));
+        } else if t.one().is_some_and(|l| target.get(l).is_some()) {
             t.edit_sel("色", Some(&format!("color{target:?}")), |l| target.set(l, c));
         } else if line {
             self.set_line_color(c);
@@ -1193,6 +1195,8 @@ impl App {
             self.ruby_props(ui, l.id, x);
         }
         self.set_props(ui, l, run);
+        self.craft_props(ui, l, run);
+        self.made_props(ui, l);
         self.variant_props(ui, l, run);
         self.paint_props(ui, l, run);
         self.part_props(ui, l, run);

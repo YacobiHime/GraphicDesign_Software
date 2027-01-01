@@ -12,6 +12,7 @@ use crate::{
     App, Ask,
     commands::Cmd,
     commands::{fold, look_scale},
+    decor::fit_in,
     fills::fill_box,
     library::{Entry, Item, MINE, Page, stock},
     panels::RIGHT,
@@ -64,6 +65,9 @@ impl App {
                 }
                 ui.add(TextEdit::singleline(&mut b.query).hint_text("名前で探す").desired_width(f32::INFINITY));
                 self.book_note(ui, b.page);
+                if b.page == Page::Deco {
+                    self.deco_ways(ui);
+                }
                 let foot = 68.0;
                 let list = Rect::from_min_max(ui.cursor().min, pos2(ui.max_rect().right(), ui.max_rect().bottom() - foot));
                 ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
@@ -80,6 +84,7 @@ impl App {
                             Page::Tile => "今の柄を保存",
                             Page::Style => "今の見た目を保存",
                             Page::Figure => "選んだ図形を保存",
+                            Page::Deco => "選んだ飾りを保存",
                             Page::Brush => "今のブラシを保存",
                             Page::Finish => "選んだ効果を保存",
                         };
@@ -115,6 +120,7 @@ impl App {
         };
         let s = match page {
             Page::Figure => "押して選び、キャンバスで引くと描けます。".into(),
+            Page::Deco => "押すと、画面に置きます。色は、今の2つの色です。".into(),
             Page::Finish => return self.finish_note(ui),
             Page::Brush if self.tool == Tool::Eraser => "押すと、その形の消しゴムになります。".into(),
             Page::Brush => "押すと、そのブラシに持ち替えます。".into(),
@@ -200,6 +206,7 @@ impl App {
             Page::Ramp => (4, 38.0, true),
             Page::Tile => (4, 52.0, true),
             Page::Style => (4, 48.0, true),
+            Page::Deco => (4, 54.0, true),
             Page::Figure => (5, 50.0, true),
             Page::Brush => (2, 46.0, true),
             Page::Finish => (3, 62.0, true),
@@ -214,8 +221,6 @@ impl App {
                 for e in row {
                     let p = pal(ui);
                     let (all, res) = ui.allocate_exact_size(vec2(w, full), Sense::click());
-                    let what = Page::ALL.iter().find(|a| a.0 == page).map_or("", |a| a.1);
-                    res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{what} {}", e.name)));
                     if !ui.is_rect_visible(all) {
                         continue;
                     }
@@ -232,8 +237,11 @@ impl App {
                             self.finish_sample(ui, e.id, c, r);
                         }
                         item => {
-                            let clear = matches!(item, Item::Fill(f) if !f.is_solid());
-                            if clear {
+                            let clear = matches!(item, Item::Fill(f) if !f.is_solid()) || page == Page::Deco;
+                            if matches!(item, Item::Craft(_)) {
+                                // 白い飾りも淡い飾りも見えるよう、濃い色の上に出す
+                                ui.painter().rect_filled(r, 4.0, color32(Color::hex(0x33415f)));
+                            } else if clear {
                                 checker(ui.painter(), r, 6.0);
                             } else {
                                 ui.painter().rect_filled(r, 4.0, p.field);
@@ -250,6 +258,8 @@ impl App {
                         let g = ui.painter().layout_job(job);
                         ui.painter().galley(pos2(all.center().x - g.size().x / 2.0, r.bottom() + 1.0), g, p.ink);
                     }
+                    let what = Page::ALL.iter().find(|a| a.0 == page).map_or("", |a| a.1);
+                    res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{what} {}", e.name)));
                     if res.clicked() {
                         pick = Some(e.clone());
                     }
@@ -347,13 +357,15 @@ impl App {
             }
             Item::Figure(s) => {
                 let mut s = s.clone();
-                let k = (fw * 0.78 / s.w).min(fh * 0.78 / s.h);
-                (s.w, s.h, s.radius) = (s.w * k, s.h * k, s.radius * k);
-                s.line.iter_mut().for_each(|v| *v *= k);
+                s.scale((fw * 0.78 / s.w).min(fh * 0.78 / s.h));
                 s.fill = Fill::Solid(ink);
                 let at = ((fw - s.w) / 2.0, (fh - s.h) / 2.0);
                 layer(Content::Shape(s), at.0, at.1)
             }
+            Item::Deco(_) | Item::Piece(_) | Item::Craft(_) => match self.deco_layer(&mut d, &e.name, &e.item, 1.0) {
+                Some(l) => fit_in(l, fw, fh),
+                None => return ColorImage::filled([1, 1], Color32::TRANSPARENT),
+            },
             Item::Color(_) | Item::Curves(_) | Item::Brush(_) | Item::Finish(_) => return ColorImage::filled([1, 1], Color32::TRANSPARENT),
         };
         d.screens[0].layers.push(l);
@@ -374,6 +386,7 @@ impl App {
                 (self.shape, self.stamp) = (SHAPES.len(), Some((e.name.clone(), s.clone())));
                 self.say(format!("「{}」を選びました。キャンバスで引くと、その大きさで描けます", e.name));
             }
+            Item::Deco(_) | Item::Piece(_) | Item::Craft(_) => self.put_deco(&e.name, &e.item),
             Item::Curves(_) => {}
             Item::Brush(b) => self.pick_brush(&e.name, *b),
             Item::Finish(c) => self.put_finish(&e.name, c),
@@ -413,13 +426,13 @@ impl App {
             Page::Figure => match l.map(|l| &l.content) {
                 Some(Content::Shape(s)) => {
                     let mut s = s.clone();
-                    let k = 100.0 / s.w.max(s.h).max(1.0);
-                    (s.w, s.h, s.radius, s.fill) = (s.w * k, s.h * k, s.radius * k, Fill::None);
-                    s.line.iter_mut().for_each(|v| *v *= k);
+                    s.scale(100.0 / s.w.max(s.h).max(1.0));
+                    s.fill = Fill::None;
                     Ok(Item::Figure(s))
                 }
                 _ => Err("図形か、ペンで描いた線を、1つ選んでください"),
             },
+            Page::Deco => self.kept_deco().ok_or("散らした飾り、貼り紙、しぶき、点線のどれかを、1つ選んでください"),
             Page::Brush => Ok(Item::Brush(self.brush())),
             Page::Finish => self.kept_finish().map(Item::Finish).ok_or("効果のレイヤーか、効果だけをまとめたフォルダを選んでください"),
         };

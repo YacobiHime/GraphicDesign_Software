@@ -6,6 +6,7 @@ pub mod brushes;
 mod canvas;
 pub mod commands;
 pub mod cutout;
+pub mod decor;
 pub mod dialogs;
 mod fills;
 mod finishes;
@@ -131,6 +132,9 @@ pub struct App {
     pub shape: usize,
     /// 見本帳で選んだ図形。`shape`が`SHAPES`の外の時に使う
     stamp: Option<(String, gd_core::Shape)>,
+    /// 飾りの見せ方と、見本に使った見せ方と色
+    pub deco: gd_core::Way,
+    deco_drawn: Option<(gd_core::Way, Color, Color)>,
     /// 絵から作ったブラシの先端
     nibs: std::cell::RefCell<Vec<(gd_core::Id, std::sync::Arc<gd_core::brush::Mask>)>>,
     /// 描いた筆の数。ばらつきを、筆ごとに変えるため
@@ -263,6 +267,8 @@ impl App {
             nibs: Default::default(),
             strokes: 0,
             pile: false,
+            deco: Default::default(),
+            deco_drawn: None,
             tilt: None,
             book: None,
             book_area: egui::Rect::NOTHING,

@@ -89,6 +89,8 @@ pub enum Target {
     Rim,
     /// 文字の一部だけの色。本文での範囲
     Mark(usize, usize),
+    /// 作り直せる飾りの色
+    Craft(usize),
 }
 
 impl Target {
@@ -114,6 +116,7 @@ impl Target {
                 Content::Text(t) => t.mark_at(from).color.or(t.fill.first()),
                 _ => None,
             },
+            Target::Craft(i) => l.craft()?.colors.get(i).copied(),
         }
     }
     pub fn set(self, l: &mut Layer, c: Color) {
@@ -152,6 +155,8 @@ impl Target {
                     t.set_mark(from..to, |m| m.color = Some(c));
                 }
             }
+            // 中身ごと作り直すので、`App::apply_color`で変える
+            Target::Craft(_) => {}
         }
     }
     pub fn label(self, l: &Layer) -> String {
@@ -176,6 +181,7 @@ impl Target {
             Target::Light => "縁の明るい所".into(),
             Target::Shade => "縁の暗い所".into(),
             Target::Mark(..) => "選んだ文字".into(),
+            Target::Craft(i) => l.craft().map(|c| crate::decor::color_name(&c.make, i)).unwrap_or_default(),
         }
     }
 }
@@ -452,7 +458,9 @@ impl Tab {
         // 選び直したら、塗りから。前に選んだ物の縁取りや影を、変える相手のままにしない
         self.target = match self.one() {
             Some(l) if self.reveal || l.fill_ref().is_none() || self.target.get(l).is_none() => {
-                if l.fill_ref().is_some() || l.effects.strokes.is_empty() {
+                if l.craft().is_some() {
+                    Target::Craft(0)
+                } else if l.fill_ref().is_some() || l.effects.strokes.is_empty() {
                     Target::Fill
                 } else {
                     Target::Stroke(0)

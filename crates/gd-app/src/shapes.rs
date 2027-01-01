@@ -133,25 +133,27 @@ impl App {
     /// 文字も図形も、それぞれ1つの、点で直せる図形にする。
     fn to_shape(&mut self) {
         let t = &mut self.tabs[self.cur];
-        let mut todo: Vec<(Id, BezPath, Fill, Rect, Option<(f64, bool)>, String)> = vec![];
+        let mut todo: Vec<(Id, BezPath, Fill, Rect, Option<(f64, bool)>, String, Option<Dash>)> = vec![];
         for id in t.sel.clone() {
             let Some(l) = t.doc.layer(id).cloned() else { continue };
             let Some((fill, from)) = t.paint_box(&l) else { continue };
             match &l.content {
-                Content::Text(x) => todo.push((id, t.renderer.layout(id, x).outline.clone(), fill, from, None, t.doc.layer_name(&l))),
-                Content::Shape(s) if s.kind != ShapeKind::Path => todo.push((id, s.path(), fill, Rect::new(0.0, 0.0, s.w, s.h), s.line.map(|w| (w, s.closed)), l.name.clone())),
+                Content::Text(x) => todo.push((id, t.renderer.layout(id, x).outline.clone(), fill, from, None, t.doc.layer_name(&l), None)),
+                Content::Shape(s) if s.kind != ShapeKind::Path => {
+                    todo.push((id, s.path(), fill, Rect::new(0.0, 0.0, s.w, s.h), s.line.map(|w| (w, s.closed)), l.name.clone(), s.dash))
+                }
                 _ => {}
             }
         }
         todo.retain(|t| !t.1.elements().is_empty());
         let text = todo.iter().any(|w| t.doc.layer(w.0).is_some_and(|l| matches!(l.content, Content::Text(_))));
         t.edit(if text { "文字を図形に変える" } else { "点で直せる形にする" }, None, |d| {
-            for (id, path, fill, from, line, name) in &todo {
+            for (id, path, fill, from, line, name, dash) in &todo {
                 let Some(l) = d.layer_mut(*id) else { continue };
                 become_shape(l, path, *fill, *from);
                 l.name.clone_from(name);
                 if let Content::Shape(s) = &mut l.content {
-                    s.line = line.map(|l| l.0);
+                    (s.line, s.dash) = (line.map(|l| l.0), *dash);
                 }
             }
         });

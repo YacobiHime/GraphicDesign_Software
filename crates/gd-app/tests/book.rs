@@ -45,12 +45,15 @@ fn samples_change_what_is_selected() {
     s.key(CTRL, Key::Z);
     assert_eq!(fill(&mut s, 2), Fill::Solid(Color::hex(0x3a6fd8)));
     // 1色の物に柄を付けると、元の色が下に残る
+    s.app().book.as_mut().unwrap().query = "星".into();
     s.press("柄 星");
     let Fill::Pattern { a, b, .. } = fill(&mut s, 2) else { panic!() };
     assert_eq!(b, Color::hex(0x3a6fd8));
     assert_ne!(a, b);
     // 柄を選び直しても、色はそのまま
+    s.app().book.as_mut().unwrap().query = "市松".into();
     s.press("柄 市松");
+    s.app().book.as_mut().unwrap().query.clear();
     let Fill::Pattern { tile, a: a2, b: b2, .. } = fill(&mut s, 2) else { panic!() };
     assert_eq!((tile, a2, b2), (Tile::Checker, a, b));
     s.press("スタイルの見本");

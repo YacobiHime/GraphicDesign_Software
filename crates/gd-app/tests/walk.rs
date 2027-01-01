@@ -556,3 +556,34 @@ fn walk_with_processes() {
     s.steps(60);
     s.shot("見本帳");
 }
+
+/// 見本帳の「飾り」から置いて、作り直す。
+#[test]
+#[ignore = "人が見るための絵を作る"]
+fn walk_with_decor() {
+    let Some((mut s, _d)) = begin(vec2(1440.0, 900.0), "decor") else { return };
+    let mut d = gd_core::Document::new("飾り", 1280, 800, Some(gd_core::Color::hex(0x24344f)));
+    d.next_id = 50;
+    s.open("飾り", d);
+    s.app().color = gd_core::Color::hex(0xffc857);
+    s.app().color2 = gd_core::Color::hex(0xf26a8d);
+    s.app().toggle_book(Some(gd_app::library::Page::Deco));
+    s.shot("ページ");
+    s.tap("塗りと線をずらす");
+    s.shot("ずらす");
+    s.tap("飾り 破片");
+    s.shot("散らす");
+    s.tap("並べ直す");
+    s.app().tabs[0].select(vec![]);
+    s.tap("飾り メモ（画びょう）");
+    s.shot("貼り紙");
+    s.app().tabs[0].select(vec![]);
+    s.app().book.as_mut().unwrap().query = "れる".into();
+    s.tap("飾り 垂れるしぶき");
+    s.shot("しぶき");
+    s.app().tabs[0].select(vec![]);
+    s.app().book.as_mut().unwrap().query = "輪".into();
+    s.tap("飾り 縫い目の輪");
+    s.app().book = None;
+    s.shot("点線");
+}

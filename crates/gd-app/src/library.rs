@@ -7,7 +7,7 @@ use std::{
 };
 
 use gd_core::{
-    Asset, Coat, Color, Curves, Effects, Fill, Id, STYLES, Shape, TILES, Tile,
+    Asset, Coat, Color, Craft, Curves, Effects, Fill, Id, STYLES, Shape, TILES, Tile,
     brush::{Nib, Stamp},
     stock,
 };
@@ -23,17 +23,19 @@ pub enum Page {
     Tile,
     Style,
     Figure,
+    Deco,
     Brush,
     Finish,
 }
 impl Page {
     /// `(ページ, 見出し, 読み上げの名前, 中身の呼び名)`
-    pub const ALL: [(Page, &'static str, &'static str, &'static str); 7] = [
+    pub const ALL: [(Page, &'static str, &'static str, &'static str); 8] = [
         (Page::Color, "色", "色の見本", "色"),
         (Page::Ramp, "グラデ", "グラデーションの見本", "グラデーション"),
         (Page::Tile, "柄", "柄の見本", "柄"),
         (Page::Style, "スタイル", "スタイルの見本", "スタイル"),
         (Page::Figure, "図形", "図形の見本", "図形"),
+        (Page::Deco, "飾り", "飾りの見本", "飾り"),
         (Page::Brush, "ブラシ", "ブラシの見本", "ブラシ"),
         (Page::Finish, "効果", "効果の見本", "効果"),
     ];
@@ -49,6 +51,12 @@ pub enum Item {
         effects: Effects,
     },
     Figure(Shape),
+    /// 見本帳の図形を、選んだ見せ方で置く飾り。中身は図形の名前
+    Deco(String),
+    /// そのまま置く形（しぶき、筆の帯、点線など）。大きさは、短い辺が1000pxの画面に合わせた時の物
+    Piece(Shape),
+    /// 作り直せる飾り。大きさは`Piece`と同じ
+    Craft(Box<Craft>),
     Curves(Curves),
     Brush(BrushSet),
     /// 絵の効果。長さは、短い辺が1000pxの画面に合わせた時の物
@@ -62,6 +70,7 @@ impl Item {
             Item::Fill(_) => Page::Ramp,
             Item::Style { .. } => Page::Style,
             Item::Figure(_) => Page::Figure,
+            Item::Deco(_) | Item::Piece(_) | Item::Craft(_) => Page::Deco,
             Item::Brush(_) => Page::Brush,
             Item::Finish(_) => Page::Finish,
             Item::Curves(_) => return None,
@@ -108,13 +117,20 @@ pub fn stock() -> &'static [Entry] {
             }));
         }
         out.extend(stock::RAMPS.iter().map(|r| (r.name.into(), r.group, Item::Fill(r.fill()))));
-        out.extend(TILES.iter().map(|&(name, group, t)| (name.into(), group, Item::Fill(Fill::pattern(t, Color::hex(0x35508f), Color::hex(0xf4f1ea))))));
+        out.extend(TILES.iter().map(|&(name, group, t)| (name.into(), group, Item::Fill(tile_fill(t)))));
         out.extend(STYLES.iter().skip(1).map(|s| (s.name.into(), s.group, Item::Style { fill: s.fill, effects: (s.effects)(1.0) })));
         out.extend(stock::FIGURES.iter().map(|f| (f.name.into(), f.group, Item::Figure(f.shape()))));
         out.extend(crate::brushes::stock().into_iter().map(|(name, group, b)| (name.into(), group, Item::Brush(b))));
+        out.extend(crate::decor::stock());
         out.extend(gd_core::recipes().into_iter().map(|r| (r.name.into(), r.group, Item::Finish(r.coats))));
         out.into_iter().enumerate().map(|(i, (name, group, item))| Entry { id: i as u64, name, group: group.into(), item, from: None }).collect()
     })
+}
+
+/// 柄の見本の色。紙や布の質感は、紙らしい色にする。
+fn tile_fill(t: Tile) -> Fill {
+    let (a, b) = if t.is_texture() { (0xb9a98c, 0xfaf5ea) } else { (0x35508f, 0xf4f1ea) };
+    Fill::pattern(t, Color::hex(a), Color::hex(b))
 }
 
 /// 自分の見本。設定と同じ場所の`library`に残す。
@@ -193,6 +209,15 @@ impl Library {
             };
             return (empty(!moved), Some(format!("自分の見本帳のファイルが壊れていたので、空の見本帳で始めました。{s}")));
         };
+        // 最初からある見本の番号は、見本を足した版で変わる
+        l.recent.retain_mut(|r| {
+            if r.id >= OWN {
+                return true;
+            }
+            let now = stock().iter().find(|e| e.name == r.name && e.item.page() == r.item.page());
+            now.into_iter().for_each(|e| r.clone_from(e));
+            now.is_some()
+        });
         let unread = std::mem::take(&mut l.unread);
         let known: BTreeSet<u64> = unread.iter().map(|e| e.id).collect();
         l.entries.extend(unread);
@@ -319,6 +344,7 @@ impl Library {
             Page::Tile => "柄",
             Page::Style => "スタイル",
             Page::Figure => "図形",
+            Page::Deco => "飾り",
             Page::Brush => "ブラシ",
             Page::Finish => "効果",
         };

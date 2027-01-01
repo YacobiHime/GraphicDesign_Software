@@ -182,6 +182,9 @@ impl App {
         {
             self.set_line(v);
         }
+        if s.line.is_some() {
+            self.dash_props(ui, s);
+        }
     }
 
     /// 描いた絵や、消した部分についての節。
