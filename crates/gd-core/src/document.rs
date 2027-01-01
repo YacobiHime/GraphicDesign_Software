@@ -23,6 +23,9 @@ pub struct Asset {
     /// 一部を透明にした絵なら、そのやり方と元の画素
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cut: Option<crate::Cutout>,
+    /// 変形した絵なら、その仕方と元の絵。元の画素は、中の絵が持つ
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warp: Option<crate::Warped>,
     /// アルファを掛けていないRGBA8
     #[serde(skip)]
     pub pixels: Arc<Vec<u8>>,
@@ -30,6 +33,7 @@ pub struct Asset {
 
 impl PartialEq for Asset {
     fn eq(&self, o: &Self) -> bool {
+        // 変形の仕方が変われば、画素も新しくなる
         Arc::ptr_eq(&self.pixels, &o.pixels) && self.origin == o.origin && self.name == o.name && self.source == o.source && self.cut == o.cut
     }
 }
@@ -682,6 +686,10 @@ impl Layer {
         };
         xf.affine() * Affine::scale_non_uniform(size.0.max(1e-6), size.1.max(1e-6))
     }
+    /// 今の場所と大きさでの、マスクの土台の座標から、画面座標へ。
+    pub fn mask_ground(&self) -> Affine {
+        self.mask_base(&self.xf)
+    }
     /// マスクの画素から、画面座標へ。
     pub fn mask_affine(&self) -> Option<Affine> {
         self.mask_affine_at(&self.xf)
@@ -935,8 +943,11 @@ impl Document {
         let placed: usize = self.assets.iter().filter(|(id, a)| old.assets.get(id).is_none_or(|o| !Arc::ptr_eq(&o.pixels, &a.pixels))).map(|(_, a)| a.pixels.len()).sum();
         // 透明にする前の画素。初めて透明にした時は、前の絵と共有している
         let raw = |(id, a): (&Id, &Arc<Asset>)| {
-            let c = a.cut.as_ref()?;
-            old.assets.get(id).is_none_or(|o| !Arc::ptr_eq(o.raw(), &c.raw)).then(|| c.raw.len())
+            let flat = a.flat();
+            let was = old.assets.get(id).map(|o| [&o.pixels, &o.flat().pixels, o.raw()]);
+            let new = |p: &Arc<Vec<u8>>| if was.is_some_and(|w| w.iter().any(|o| Arc::ptr_eq(o, p))) { 0 } else { p.len() };
+            let warp = a.warp.as_ref().map_or(0, |_| new(&flat.pixels));
+            Some(warp + flat.cut.as_ref().map_or(0, |c| new(&c.raw)))
         };
         let placed = placed + self.assets.iter().filter_map(raw).sum::<usize>();
         drawn + placed

@@ -163,6 +163,9 @@ impl App {
             if self.tool != Tool::Select && t.typing.is_none() {
                 let i = tool_info(self.tool);
                 what(ui, i.icon, i.name);
+                if self.tool == Tool::Warp {
+                    return self.warp_bar(ui, &mut run);
+                }
                 if matches!(self.tool, Tool::Region | Tool::Pen | Tool::Brush | Tool::Eraser) {
                     return self.tool_options(ui, &mut run);
                 }
@@ -522,6 +525,7 @@ impl App {
                     Some(Content::Folder(_)) => &[("ドラッグ", "フォルダごと動かす"), ("クリック", "中のものを選ぶ"), ("Ctrl+Shift+G", "まとまりを解除")],
                     Some(_) => &[("ドラッグ", "動かす"), ("角をドラッグ", "大きさを変える"), ("Alt＋ドラッグ", "複製"), ("Shift＋クリック", "一緒に選ぶ")],
                 },
+                Tool::Warp => self.warp_hints(),
                 Tool::Text => &[("クリック", "そこに文字を置く"), ("右クリック", "色を取る")],
                 Tool::Shape if self.shape >= SHAPES.len() => &[("ドラッグ", "描く"), ("Shift", "元の縦横の割合"), ("右クリック", "色を取る")],
                 Tool::Shape => &[("ドラッグ", "描く"), ("Shift", "正方形・正円"), ("右クリック", "色を取る")],
@@ -1053,6 +1057,13 @@ impl App {
             });
         }
         self.cut_props(ui, run);
+        if self.can_unwarp() {
+            section(ui, "変形", None, |ui| {
+                if wide(ui, "変形する前の形に戻す").clicked() {
+                    *run = Some(Cmd::Unwarp);
+                }
+            });
+        }
         if !l.is_folder() {
             if section(ui, "スタイル", Some("もっと見る"), |ui| self.styles(ui, l, run)) {
                 *run = Some(Cmd::Book(Page::Style));

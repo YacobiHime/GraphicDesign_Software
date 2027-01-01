@@ -8,7 +8,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use gd_core::{Cells, Content, Cutout, Document};
+use gd_core::{Asset, Cells, Content, Cutout, Document, Warped};
 use serde::{Deserialize, Serialize};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
@@ -84,9 +84,13 @@ impl Saver {
             // 透明なだけのレイヤーは、画素を持たない
             if a.width > 0 && a.height > 0 {
                 put(&format!("assets/{id}.png"), plain, &self.png(&a.pixels, &mut live, || picture::png(a.width, a.height, &a.pixels, true))?)?;
-                // 透明にする前の絵も残して、開き直した後でも調整できるようにする
-                if let Some(c) = &a.cut {
-                    put(&format!("assets/{id}.raw.png"), plain, &self.png(&c.raw, &mut live, || picture::png(a.width, a.height, &c.raw, true))?)?;
+                // 変形や透明にする前の絵も残して、開き直した後でも調整できるようにする
+                let f = a.flat();
+                if a.warp.is_some() {
+                    put(&format!("assets/{id}.flat.png"), plain, &self.png(&f.pixels, &mut live, || picture::png(f.width, f.height, &f.pixels, true))?)?;
+                }
+                if let Some(c) = &f.cut {
+                    put(&format!("assets/{id}.raw.png"), plain, &self.png(&c.raw, &mut live, || picture::png(f.width, f.height, &c.raw, true))?)?;
                 }
             }
         }
@@ -162,11 +166,20 @@ pub fn load(path: &Path) -> Result<Loaded> {
             }
             n.pixels = Arc::new(img.into_raw());
         }
-        // 透明にする前の絵がなければ、今の見た目のまま、ふつうの絵として開く
-        n.cut = n.cut.and_then(|c| {
-            let img = image::load_from_memory(&get(&format!("assets/{id}.raw.png")).ok()?).ok()?.into_rgba8();
-            (img.dimensions() == (n.width, n.height)).then(|| Cutout { raw: Arc::new(img.into_raw()), ..c })
-        });
+        // 透明にする前や変形する前の絵がなければ、今の見た目のまま、ふつうの絵として開く
+        let mut side = |kind: &str, w: u32, h: u32| {
+            let img = image::load_from_memory(&get(&format!("assets/{id}.{kind}.png")).ok()?).ok()?.into_rgba8();
+            (img.dimensions() == (w, h)).then(|| Arc::new(img.into_raw()))
+        };
+        let mut raw = |a: &Asset| a.cut.clone().and_then(|c| Some(Cutout { raw: side("raw", a.width, a.height)?, ..c }));
+        match n.warp.take() {
+            Some(w) if w.field.is_whole() && w.flat.warp.is_none() => {
+                let cut = raw(&w.flat);
+                n.warp = side("flat", w.flat.width, w.flat.height).map(|pixels| Warped { flat: Arc::new(Asset { pixels, cut, ..(*w.flat).clone() }), ..w });
+                n.cut = None;
+            }
+            _ => n.cut = raw(&n),
+        }
         *a = Arc::new(n);
     }
     let mut trouble = None;
@@ -220,6 +233,9 @@ pub fn load(path: &Path) -> Result<Loaded> {
             if let Some(q) = a.source.as_ref().and_then(|s| moved.get(&s.path)) {
                 let mut n = (**a).clone();
                 n.source.as_mut().expect("直前に確かめた").path.clone_from(q);
+                if let Some(w) = &mut n.warp {
+                    w.flat = Arc::new(Asset { source: n.source.clone(), ..(*w.flat).clone() });
+                }
                 *a = Arc::new(n);
             }
         }

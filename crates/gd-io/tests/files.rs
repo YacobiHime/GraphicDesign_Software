@@ -192,7 +192,7 @@ fn sample(dir: &Path) -> (Document, PathBuf) {
     let mut doc = Document::new("画面1", 64, 48, Some(Color::hex(0x112233)));
     let a = doc.new_id();
     let source = Some(Source { path: art.clone(), layer: None });
-    doc.assets.insert(a, Arc::new(Asset { name: "絵".into(), width: p.width, height: p.height, cut: None, origin: [0, 0], source, pixels: p.pixels }));
+    doc.assets.insert(a, Arc::new(Asset { name: "絵".into(), width: p.width, height: p.height, cut: None, warp: None, origin: [0, 0], source, pixels: p.pixels }));
     let id = doc.new_id();
     doc.screens[0].layers.push(Layer::new(id, Content::Image { asset: a, nine: None }));
     // 動く立ち絵の役割と動き
@@ -247,7 +247,7 @@ fn a_saved_work_opens_the_same() {
     let (mut doc, art) = sample(dir.path());
     // 使っていない絵は、保存に入れない
     let extra = doc.new_id();
-    doc.assets.insert(extra, Arc::new(Asset { name: "余り".into(), width: 1, height: 1, cut: None, origin: [0, 0], source: None, pixels: Arc::new(vec![0; 4]) }));
+    doc.assets.insert(extra, Arc::new(Asset { name: "余り".into(), width: 1, height: 1, cut: None, warp: None, origin: [0, 0], source: None, pixels: Arc::new(vec![0; 4]) }));
     let path = dir.path().join("作品.gda");
     let saver = Saver::default();
     saver.save(&doc, &path, Some((1, 1, &[1, 2, 3, 255]))).unwrap();
@@ -486,4 +486,54 @@ fn cut_spots_stay_when_a_layer_grows() {
         let r = Refresh::layers(&mut doc, &path, &open_psd(&path).unwrap());
         assert_eq!((r.kept, gone(&doc, 9, 9), gone(&doc, 2, 2)), (kept, false, false));
     }
+}
+
+/// 変形した絵は、開き直しても元の画素から直せる。sai2で描き直しても、変形は残る。
+#[test]
+fn a_bent_picture_keeps_its_original_and_follows_updates() {
+    use gd_core::{
+        Field,
+        kurbo::{Affine, Vec2},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (mut doc, art) = sample(dir.path());
+    let px: Vec<u8> = (0..1600).flat_map(|i| if (10..30).contains(&(i % 40)) && (10..30).contains(&(i / 40)) { [200, 30, 40, 255] } else { [255; 4] }).collect();
+    write_png(&art, 40, 40, &px).unwrap();
+    let id = *doc.assets.keys().next().unwrap();
+    Refresh::picture(&mut doc, &art, &open_picture(&art).unwrap());
+    let a = doc.assets[&id].clone();
+    let f = Field::still(a.rect(), Affine::IDENTITY, 40.0).then(|_, p| p + Vec2::new(12.0, p.x * 0.25));
+    let a = a.with_cut(Some(a.guess_back().how)).bent(Some(Arc::new(f)));
+    doc.assets.insert(id, Arc::new(a));
+    let path = dir.path().join("作品.gda");
+    Saver::default().save(&doc, &path, None).unwrap();
+    let mut got = load(&path).unwrap().document;
+    let (a, b) = (&doc.assets[&id], &got.assets[&id]);
+    assert_eq!((&a.pixels, a.origin, &a.flat().pixels, a.raw()), (&b.pixels, b.origin, &b.flat().pixels, b.raw()));
+    assert_eq!((b.flat().width, b.flat().cut.is_some(), b.cut.is_some()), (40, true, false));
+    // 同じ絵なら読み直さない
+    assert_eq!(Refresh::picture(&mut got, &art, &open_picture(&art).unwrap()).updated, 0);
+    let blue: Vec<u8> = px.chunks(4).flat_map(|p| if p[1] == 30 { [20, 30, 220, 255] } else { [255; 4] }).collect();
+    write_png(&art, 40, 40, &blue).unwrap();
+    assert_eq!(Refresh::picture(&mut got, &art, &open_picture(&art).unwrap()).updated, 1);
+    let c = &got.assets[&id];
+    assert_eq!((c.field().is_some(), c.width, c.origin, c.flat().cut.is_some()), (true, b_width(&doc, id), doc.assets[&id].origin, true));
+    let p = c.field().unwrap().at(gd_core::kurbo::Point::new(20.0, 20.0));
+    let i = ((p.y as i32 - c.origin[1]) as usize * c.width as usize + (p.x as i32 - c.origin[0]) as usize) * 4;
+    assert_eq!(c.pixels[i..i + 4], [20, 30, 220, 255]);
+    // 元の絵が抜けていても、今の見た目で開ける
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+    let mut out = zip::ZipWriter::new(std::fs::File::create(dir.path().join("欠け.gda")).unwrap());
+    for i in 0..zip.len() {
+        let f = zip.by_index_raw(i).unwrap();
+        if !f.name().unwrap().ends_with(".flat.png") {
+            out.raw_copy_file(f).unwrap();
+        }
+    }
+    out.finish().unwrap();
+    let got = load(&dir.path().join("欠け.gda")).unwrap().document;
+    assert!(got.assets[&id].warp.is_none() && got.assets[&id].pixels == doc.assets[&id].pixels);
+}
+fn b_width(d: &Document, id: u64) -> u32 {
+    d.assets[&id].width
 }

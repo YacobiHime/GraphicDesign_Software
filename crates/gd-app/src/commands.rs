@@ -44,6 +44,8 @@ pub enum Cmd {
     Duplicate,
     Delete,
     Transform,
+    /// 変形した絵を、元の形に戻す
+    Unwarp,
     SelectAll,
     Deselect,
     Forward,
@@ -276,6 +278,7 @@ pub const COMMANDS: &[Info] = &[
     i(Cmd::RegionKeep, "囲んだ部分だけ残す", "", "切り抜き トリミング クロップ マスク 抜き出す"),
     i(Cmd::RegionCut, "囲んだ部分を消す", "", "切り取る くり抜く 穴 マスク"),
     i(Cmd::RegionSplit, "囲んだ部分を別のレイヤーに分ける", "", "切り分け 分離 移動 選択範囲"),
+    i(Cmd::Tool(Tool::Warp), "変形（四隅・網目・なぞる）", "W", "自由変形 自由な形に 遠近 パース ゆがみ ゆがませる ワープ メッシュ 液化 デッサン 直す 曲げる"),
     i(Cmd::Tool(Tool::Brush), "ブラシ", "B N", "鉛筆 ペン 描く エアブラシ 加筆 筆 ペイント"),
     i(Cmd::Hard, "くっきりしたブラシ", "", "鉛筆 ペン 筆 水彩筆 ハード"),
     i(Cmd::Soft, "ふんわりしたブラシ", "", "エアブラシ ソフト ぼかし 影"),
@@ -317,7 +320,8 @@ pub const COMMANDS: &[Info] = &[
     i(Cmd::Paste, "貼り付け", "Ctrl+V", "ペースト"),
     i(Cmd::Duplicate, "複製", "Ctrl+J", "コピー 増やす"),
     i(Cmd::Delete, "削除", "Delete", "消す"),
-    i(Cmd::Transform, "変形", "Ctrl+T", "自由変形 拡大 縮小 回転 大きさ"),
+    i(Cmd::Transform, "大きさと向きを変える", "Ctrl+T", "変形 自由変形 拡大 縮小 回転"),
+    i(Cmd::Unwarp, "変形した絵を元の形に戻す", "", "ゆがみ ワープ 自由変形 リセット 解除"),
     i(Cmd::FlipH, "左右を反転", "", "ミラー 裏返す"),
     i(Cmd::FlipV, "上下を反転", "", "ミラー 裏返す"),
     i(Cmd::SelectAll, "すべて選択", "Ctrl+A", ""),
@@ -391,7 +395,7 @@ pub fn info(c: Cmd) -> Option<&'static Info> {
 #[rustfmt::skip]
 pub const MENUS: &[(&str, &[Option<Cmd>])] = &[
     ("ファイル", &[Some(Cmd::New), Some(Cmd::Open), Some(Cmd::Home), None, Some(Cmd::Place), Some(Cmd::LoadPack), None, Some(Cmd::Save), Some(Cmd::SaveAs), Some(Cmd::SaveTemplate), Some(Cmd::CloseTab), None, Some(Cmd::Export), Some(Cmd::ExportSelected), Some(Cmd::ExportGame), Some(Cmd::ExportVariants), None, Some(Cmd::Settings)]),
-    ("編集", &[Some(Cmd::Undo), Some(Cmd::Redo), None, Some(Cmd::Cut), Some(Cmd::Copy), Some(Cmd::Paste), Some(Cmd::Duplicate), Some(Cmd::Delete), None, Some(Cmd::Transform), Some(Cmd::FlipH), Some(Cmd::FlipV), None, Some(Cmd::Restore), Some(Cmd::RestoreBit)]),
+    ("編集", &[Some(Cmd::Undo), Some(Cmd::Redo), None, Some(Cmd::Cut), Some(Cmd::Copy), Some(Cmd::Paste), Some(Cmd::Duplicate), Some(Cmd::Delete), None, Some(Cmd::Transform), Some(Cmd::Tool(Tool::Warp)), Some(Cmd::Unwarp), Some(Cmd::FlipH), Some(Cmd::FlipV), None, Some(Cmd::Restore), Some(Cmd::RestoreBit)]),
     ("レイヤー", &[Some(Cmd::Forward), Some(Cmd::Backward), Some(Cmd::Front), Some(Cmd::Back), None, Some(Cmd::Group), Some(Cmd::Ungroup), Some(Cmd::Clip), Some(Cmd::Lock), Some(Cmd::Visible), None, Some(Cmd::Variant), Some(Cmd::NextVariant), Some(Cmd::PrevVariant), None, Some(Cmd::Join(Join::Add)), Some(Cmd::Join(Join::Cut)), Some(Cmd::Join(Join::Overlap)), Some(Cmd::Join(Join::Exclude)), None, Some(Cmd::Sai), Some(Cmd::Reload), Some(Cmd::Split), None, Some(Cmd::AddScreen), Some(Cmd::DuplicateScreen), Some(Cmd::DeleteScreen)]),
     ("部品", &[Some(Cmd::MakePart), Some(Cmd::MakeButton), Some(Cmd::Slot), None, Some(Cmd::EnterPart), Some(Cmd::LeavePart), None, Some(Cmd::LinkCopy), Some(Cmd::LinkSame), Some(Cmd::Unlink), None, Some(Cmd::Slice), Some(Cmd::DropStates), None, Some(Cmd::MarkExport), Some(Cmd::ExportGame)]),
     ("選択", &[Some(Cmd::SelectAll), Some(Cmd::Deselect), None, Some(Cmd::Tool(Tool::Region)), Some(Cmd::RegionKeep), Some(Cmd::RegionCut), Some(Cmd::RegionSplit)]),
@@ -545,6 +549,7 @@ impl App {
             Cmd::ClearBack | Cmd::LineOnly => self.cut_target().is_some(),
             Cmd::CutSpot => self.can_spot(),
             Cmd::Uncut => self.cut_now().is_some(),
+            Cmd::Unwarp => self.can_unwarp(),
             Cmd::BookBack => self.removed.is_some(),
             Cmd::SlotInside => t.slot_selected().is_some_and(|i| t.slot_is_full(i)),
             // レイヤーを分けたPSDは、1枚の絵としての大きさを持たない
@@ -668,6 +673,7 @@ impl App {
             Cmd::Place => return self.ask = Some(Ask::Place),
             Cmd::SlotSwap => return self.ask = Some(Ask::Slot),
             Cmd::ClearBack | Cmd::LineOnly | Cmd::CutSpot | Cmd::Uncut => return self.run_cut(c),
+            Cmd::Unwarp => return self.unwarp(),
             Cmd::LoadPack => return self.ask = Some(Ask::Pack),
             Cmd::BookBack => return self.bring_back(),
             Cmd::Export => {

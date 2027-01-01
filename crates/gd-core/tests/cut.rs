@@ -6,7 +6,7 @@ use gd_core::*;
 
 fn asset(w: u32, h: u32, f: impl Fn(f64, f64) -> [f64; 4]) -> Asset {
     let px = (0..w * h).flat_map(|i| f((i % w) as f64 + 0.5, (i / w) as f64 + 0.5).map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8)).collect();
-    Asset { name: "絵".into(), width: w, height: h, cut: None, origin: [0, 0], source: None, pixels: Arc::new(px) }
+    Asset { name: "絵".into(), width: w, height: h, cut: None, warp: None, origin: [0, 0], source: None, pixels: Arc::new(px) }
 }
 fn mix(a: [f64; 3], b: [f64; 3], k: f64) -> [f64; 4] {
     let k = k.clamp(0.0, 1.0);

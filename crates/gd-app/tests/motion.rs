@@ -236,7 +236,10 @@ fn speed_of_the_page() {
     for i in 0..8u8 {
         let a = d.new_id();
         let px: Vec<u8> = (0..2000 * 2400).flat_map(|n| [(n % 251) as u8, i * 20, 90, if n % 2000 < 900 { 255 } else { 0 }]).collect();
-        d.assets.insert(a, std::sync::Arc::new(Asset { name: "絵".into(), width: 2000, height: 2400, cut: None, origin: [0, 0], source: None, pixels: std::sync::Arc::new(px) }));
+        d.assets.insert(
+            a,
+            std::sync::Arc::new(Asset { name: "絵".into(), width: 2000, height: 2400, cut: None, warp: None, origin: [0, 0], source: None, pixels: std::sync::Arc::new(px) }),
+        );
         let id = d.new_id();
         let mut l = Layer::new(id, Content::Image { asset: a, nine: None });
         (l.role, l.name) = (Some(Role::HairBack), format!("髪{i}"));

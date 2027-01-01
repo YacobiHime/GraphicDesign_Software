@@ -50,7 +50,7 @@ impl App {
         let id = self.cut_target()?;
         match &self.cut_wait {
             Some(w) if w.id == id && self.tab().is_some_and(|t| t.uid == w.uid) => Some(w.how.clone()),
-            _ => Some(self.cut_asset()?.cut.as_ref()?.how.clone()),
+            _ => Some(self.cut_asset()?.flat().cut.as_ref()?.how.clone()),
         }
     }
     /// 線だけを残した絵の、線の色。元の色のままならNone。
@@ -105,8 +105,8 @@ impl App {
 
     /// 背景を抜けばよさそうな絵か。
     pub fn has_plain_back(&mut self) -> bool {
-        let Some(a) = self.cut_asset().filter(|a| a.cut.is_none()).cloned() else { return false };
-        let key = Arc::as_ptr(&a.pixels) as usize;
+        let Some(a) = self.cut_asset().filter(|a| a.flat().cut.is_none()).cloned() else { return false };
+        let key = Arc::as_ptr(a.raw()) as usize;
         match self.plain {
             Some((k, v)) if k == key => v,
             _ => {
@@ -164,13 +164,17 @@ impl App {
         // 角を保って伸ばした絵は、押した所と画素の場所が合わない
         let flat = self.cut_target().and_then(|i| self.tab()?.doc.layer(i)).is_some_and(|l| matches!(l.content, Content::Image { nine: None, .. }));
         // 線だけを残した絵には、もう背景がない。やり方を替えると、紙が戻ってしまう
-        flat && self.cut_asset().is_some_and(|a| !matches!(a.cut.as_ref().map(|c| &c.how), Some(Cut::Line { .. })))
+        flat && self.cut_asset().is_some_and(|a| !matches!(a.flat().cut.as_ref().map(|c| &c.how), Some(Cut::Line { .. })))
     }
     /// クリックした所から続く、近い色の所を透明にする。
     pub fn cut_spot(&mut self, id: Id, d: Point) {
         let t = &self.tabs[self.cur];
         let (Some(l), Some((_, a))) = (t.doc.layer(id), t.asset_of(id)) else { return };
-        let p = (Affine::translate(t.origin(id)) * l.xf.affine()).inverse() * d - Vec2::new(a.origin[0] as f64, a.origin[1] as f64);
+        // 変形した絵では、変形する前の場所に直す
+        let p = (Affine::translate(t.origin(id)) * l.xf.affine()).inverse() * d;
+        let p = a.field().map_or(p, |f| f.back(p));
+        let a = a.flat();
+        let p = p - Vec2::new(a.origin[0] as f64, a.origin[1] as f64);
         if !(p.x >= 0.0 && p.y >= 0.0 && p.x < a.width as f64 && p.y < a.height as f64) {
             return self.say("透明にしたい所を、絵の上でクリックしてください".into());
         }

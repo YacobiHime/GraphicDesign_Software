@@ -468,7 +468,7 @@ impl Renderer {
             let asset = px.map(|px| {
                 let a = out.new_id();
                 let name = doc.layer(id).map_or(String::new(), |l| doc.layer_name(l));
-                out.assets.insert(a, Arc::new(Asset { name, width: scene.width, height: scene.height, cut: None, origin: [0, 0], source: None, pixels: Arc::new(px) }));
+                out.assets.insert(a, Arc::new(Asset { name, width: scene.width, height: scene.height, cut: None, warp: None, origin: [0, 0], source: None, pixels: Arc::new(px) }));
                 a
             });
             let name = doc.layer(id).map(|l| doc.layer_name(l)).unwrap_or_default();

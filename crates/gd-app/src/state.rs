@@ -22,6 +22,7 @@ use crate::{textedit::TextEditing, tiles::Tiles};
 pub enum Tool {
     Select,
     Region,
+    Warp,
     Text,
     Shape,
     Pen,
@@ -46,6 +47,7 @@ pub struct ToolInfo {
 pub const TOOLS: &[Option<ToolInfo>] = &[
     Some(ToolInfo { tool: Tool::Select, icon: "select", name: "選択", help: "クリックで選び、ドラッグで動かす。角をドラッグすると大きさが変わる。", also: "sai2の「移動」、Photoshopの「移動ツール」" }),
     Some(ToolInfo { tool: Tool::Region, icon: "region", name: "範囲選択", help: "ドラッグで囲む。囲んだ部分だけを残したり、消したりできる。", also: "sai2の「選択範囲」「投げ縄」、Photoshopの「選択ツール」「切り抜き」" }),
+    Some(ToolInfo { tool: Tool::Warp, icon: "warp", name: "変形", help: "四隅や網目を引いて、絵の形を変える。なぞって少しずつ直すこともできる。", also: "sai2の「自由変形」、Photoshopの「自由な形に」「ワープ」「ゆがみ」" }),
     Some(ToolInfo { tool: Tool::Text, icon: "text", name: "文字", help: "クリックした場所に文字を置く。置いた文字は後から何度でも書き換えられる。", also: "sai2の「文字」" }),
     Some(ToolInfo { tool: Tool::Shape, icon: "shape", name: "図形", help: "ドラッグで四角や丸を描く。Shiftで正方形・正円。", also: "sai2の「図形」" }),
     Some(ToolInfo { tool: Tool::Pen, icon: "pen", name: "ペン", help: "クリックで点を置き、ドラッグで曲線にする。描いた後も、点を動かして直せる。", also: "sai2の「ペン入れレイヤー」、Illustrator・Photoshopの「ペンツール」" }),
@@ -726,7 +728,7 @@ impl Default for BrushSet {
 }
 impl BrushSet {
     /// 1段だけ大きさを変える。細い時は細かく、太い時は大きく動かす。
-    pub fn step(&mut self, up: bool) {
+    pub fn step(&mut self, up: bool, most: f64) {
         let s = self.size.round();
         let unit = |s: f64| {
             if s < 10.0 {
@@ -737,7 +739,7 @@ impl BrushSet {
                 10.0
             }
         };
-        self.size = if up { s + unit(s) } else { s - unit(s - 0.5) }.clamp(1.0, BRUSH_MAX);
+        self.size = if up { s + unit(s) } else { s - unit(s - 0.5) }.clamp(1.0, most);
     }
 }
 pub const BRUSH_MAX: f64 = 300.0;
@@ -777,6 +779,8 @@ pub struct Settings {
     pub use_rub: bool,
     /// ブラシごとに、選んだ時の設定と、変えた後の設定
     pub kept: std::collections::BTreeMap<String, (BrushSet, BrushSet)>,
+    /// 変形の道具
+    pub warp: crate::warp::WarpSet,
     /// 範囲選択の形（0:四角 1:丸 2:自由）と、縁のぼかし
     pub region_shape: usize,
     pub region_soft: f64,
@@ -816,6 +820,7 @@ impl Default for Settings {
             rub: None,
             use_rub: false,
             kept: Default::default(),
+            warp: Default::default(),
             region_shape: 0,
             region_soft: 0.0,
             line_width: 6.0,

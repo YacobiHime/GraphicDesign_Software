@@ -14,7 +14,7 @@ fn main() {
             [v, v, if r < 1500.0 { v / 2 } else { v }, 255]
         })
         .collect();
-    let a = Asset { name: String::new(), width: w, height: h, cut: None, origin: [0, 0], source: None, pixels: Arc::new(px) };
+    let a = Asset { name: String::new(), width: w, height: h, cut: None, warp: None, origin: [0, 0], source: None, pixels: Arc::new(px) };
     let time = |name: &str, f: &dyn Fn()| {
         let t = Instant::now();
         f();

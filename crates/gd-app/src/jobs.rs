@@ -471,7 +471,7 @@ impl App {
                         t.doc.layer(i).is_some_and(|l| l.slot().is_some()) && (Some(i) == first || !t.slot_is_full(i))
                     }) {
                         let source = Some(Source { path: path.clone(), layer: None });
-                        self.put_in_slot(slot, Asset { name: file_name(&path), width: p.width, height: p.height, cut: None, origin: [0, 0], source, pixels: p.pixels });
+                        self.put_in_slot(slot, Asset { name: file_name(&path), width: p.width, height: p.height, cut: None, warp: None, origin: [0, 0], source, pixels: p.pixels });
                         continue;
                     } else {
                         self.put_picture(&file_name(&path), Some(path.clone()), p, false);
@@ -534,8 +534,16 @@ impl App {
         let (sw, sh, w, h) = (s.width as f64, s.height as f64, p.width as f64, p.height as f64);
         let k = (sw / w).min(sh / h).min(1.0);
         let at = if whole { Point::ZERO } else { Point::new(((sw - w * k) / 2.0).round(), ((sh - h * k) / 2.0).round()) };
-        let asset =
-            Asset { name: name.into(), width: p.width, height: p.height, cut: None, origin: [0, 0], source: source.map(|path| Source { path, layer: None }), pixels: p.pixels };
+        let asset = Asset {
+            name: name.into(),
+            width: p.width,
+            height: p.height,
+            cut: None,
+            warp: None,
+            origin: [0, 0],
+            source: source.map(|path| Source { path, layer: None }),
+            pixels: p.pixels,
+        };
         let a = t.doc.new_id();
         t.doc.assets.insert(a, Arc::new(asset));
         t.add("絵を配置", Content::Image { asset: a, nine: None }, |l| {
@@ -549,8 +557,10 @@ impl App {
             return;
         }
         if let Some(slot) = self.slot_to_fill(false) {
-            return self
-                .put_in_slot(slot, Asset { name: name.into(), width: w, height: h, cut: None, origin: [0, 0], source: source.map(|path| Source { path, layer: None }), pixels });
+            return self.put_in_slot(
+                slot,
+                Asset { name: name.into(), width: w, height: h, cut: None, warp: None, origin: [0, 0], source: source.map(|path| Source { path, layer: None }), pixels },
+            );
         }
         self.put_picture(name, source, Picture { width: w, height: h, pixels }, false);
         if self.has_plain_back() {

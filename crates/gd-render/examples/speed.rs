@@ -19,7 +19,7 @@ fn main() {
             })
             .collect();
         let a = d.new_id();
-        d.assets.insert(a, Arc::new(Asset { name: format!("絵{i}"), width: 4000, height: 4000, cut: None, origin: [0, 0], source: None, pixels: Arc::new(px) }));
+        d.assets.insert(a, Arc::new(Asset { name: format!("絵{i}"), width: 4000, height: 4000, cut: None, warp: None, origin: [0, 0], source: None, pixels: Arc::new(px) }));
         let id = d.new_id();
         let mut l = Layer::new(id, Content::Image { asset: a, nine: None });
         l.blend = BlendMode::ALL[(i as usize * 2 + 2) % 12];

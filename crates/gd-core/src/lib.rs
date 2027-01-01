@@ -19,6 +19,7 @@ mod style;
 mod tile;
 mod transform;
 mod variant;
+mod warp;
 
 pub use blend::BlendMode;
 pub use cells::*;
@@ -36,3 +37,4 @@ pub use part::*;
 pub use style::*;
 pub use tile::{TILES, Tile};
 pub use variant::{Mix, Pick, Variant, plain_name};
+pub use warp::{Field, Net, Quad, Rub, Touch, Warped};

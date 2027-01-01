@@ -179,7 +179,7 @@ fn a_picture_gets_a_clipped_layer_on_top() {
     let mut s = start(None);
     let mut d = page(vec![]);
     let px = Arc::new([200, 100, 50, 255].repeat(80 * 60));
-    d.assets.insert(5, Arc::new(Asset { name: "絵".into(), width: 80, height: 60, cut: None, origin: [0, 0], source: None, pixels: px }));
+    d.assets.insert(5, Arc::new(Asset { name: "絵".into(), width: 80, height: 60, cut: None, warp: None, origin: [0, 0], source: None, pixels: px }));
     let mut l = Layer::new(2, Content::Image { asset: 5, nine: None });
     l.xf = Xf::at(300.0, 200.0);
     d.screens[0].layers.push(l);
@@ -207,7 +207,7 @@ fn own_samples_stay_after_a_restart() {
     let mut d = two();
     // 絵を並べた柄
     let px = Arc::new([200, 100, 50, 255, 0, 0, 0, 0].repeat(8 * 8));
-    d.assets.insert(5, Arc::new(Asset { name: "布".into(), width: 16, height: 8, cut: None, origin: [0, 0], source: None, pixels: px }));
+    d.assets.insert(5, Arc::new(Asset { name: "布".into(), width: 16, height: 8, cut: None, warp: None, origin: [0, 0], source: None, pixels: px }));
     *d.layer_mut(2).unwrap().fill_mut().unwrap() = Fill::Pattern { tile: Tile::Image(5), a: Color::BLACK, b: Color::WHITE, size: 16.0, angle: 0.0 };
     s.open("a", d);
     s.tab().select(vec![2]);
@@ -584,7 +584,7 @@ fn tiles_keep_their_size() {
     let mut s = start(None);
     let mut d = page(vec![shape(2, 0.0, 0.0, 600.0, 600.0, 0x3a6fd8), text(3, 0.0, 300.0, 40.0, "始"), text(4, 0.0, 400.0, 40.0, "始")]);
     let px = Arc::new([200, 40, 40, 255].repeat(400 * 300));
-    d.assets.insert(5, Arc::new(Asset { name: "絵".into(), width: 400, height: 300, cut: None, origin: [0, 0], source: None, pixels: px }));
+    d.assets.insert(5, Arc::new(Asset { name: "絵".into(), width: 400, height: 300, cut: None, warp: None, origin: [0, 0], source: None, pixels: px }));
     d.screens[0].layers.push(Layer::new(6, Content::Image { asset: 5, nine: None }));
     s.open("a", d);
     let size = |s: &mut Window| {
@@ -628,7 +628,7 @@ fn colors_never_go_nowhere() {
     let mut s = start(None);
     let mut d = two();
     let px = Arc::new([200, 40, 40, 255].repeat(100));
-    d.assets.insert(5, Arc::new(Asset { name: "絵".into(), width: 10, height: 10, cut: None, origin: [0, 0], source: None, pixels: px }));
+    d.assets.insert(5, Arc::new(Asset { name: "絵".into(), width: 10, height: 10, cut: None, warp: None, origin: [0, 0], source: None, pixels: px }));
     d.screens[0].layers.push(Layer::new(6, Content::Image { asset: 5, nine: None }));
     s.open("a", d);
     s.tab().select(vec![2]);

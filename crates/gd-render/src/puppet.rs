@@ -188,7 +188,7 @@ impl Puppet {
             }
             let show = d.is_some();
             if let Some((px, width, height, origin)) = d {
-                self.doc.assets.insert(p.asset, Arc::new(Asset { name: String::new(), width, height, origin, source: None, cut: None, pixels: Arc::new(px) }));
+                self.doc.assets.insert(p.asset, Arc::new(Asset { name: String::new(), width, height, origin, source: None, cut: None, warp: None, pixels: Arc::new(px) }));
             }
             self.doc.layer_mut(p.layer).into_iter().for_each(|l| l.visible = show);
         }
@@ -590,9 +590,10 @@ impl Baker<'_> {
         let ink = ink?;
         let asset = self.out.new_id();
         // 動かないパーツは、このまま使い続ける
-        self.out
-            .assets
-            .insert(asset, Arc::new(Asset { name: String::new(), width: w as u32, height: h as u32, origin: at, source: None, cut: None, pixels: Arc::new(bytes(&px)) }));
+        self.out.assets.insert(
+            asset,
+            Arc::new(Asset { name: String::new(), width: w as u32, height: h as u32, origin: at, source: None, cut: None, warp: None, pixels: Arc::new(bytes(&px)) }),
+        );
         self.pieces.push(Piece { layer: l.id, asset, role, px, w, h, at, ink, phase: 0.0, clip: l.clip });
         l.content = Content::Image { asset, nine: None };
         (l.xf, l.mask, l.effects) = (Xf::default(), None, Effects::default());

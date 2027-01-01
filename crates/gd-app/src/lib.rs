@@ -30,6 +30,7 @@ pub mod textedit;
 pub mod theme;
 mod tiles;
 mod variants;
+pub mod warp;
 pub mod widgets;
 
 use std::{
@@ -142,6 +143,8 @@ pub struct App {
     pub cut_wait: Option<cutout::Waiting>,
     /// クリックした所を透明にしている絵
     pub spot: Option<(u64, gd_core::Id)>,
+    /// 変形の道具の途中の状態
+    warping: Option<warp::Warping>,
     /// 最後に調べた絵と、背景が1色か
     plain: Option<(usize, bool)>,
     /// 見本帳から最後に消した物
@@ -253,6 +256,7 @@ impl App {
             removed: None,
             cut_wait: None,
             spot: None,
+            warping: None,
             plain: None,
             retry: None,
             ask: None,

@@ -17,7 +17,7 @@ fn main() {
             })
             .collect();
         let id = d.new_id();
-        d.assets.insert(id, Arc::new(Asset { name: "絵".into(), width: w, height: h, cut: None, origin: [0, 0], source: None, pixels: Arc::new(px) }));
+        d.assets.insert(id, Arc::new(Asset { name: "絵".into(), width: w, height: h, cut: None, warp: None, origin: [0, 0], source: None, pixels: Arc::new(px) }));
         let l = d.new_id();
         let mut l = Layer::new(l, Content::Image { asset: id, nine: None });
         l.xf = Xf::at(n as f64 * 50.0, n as f64 * 40.0);

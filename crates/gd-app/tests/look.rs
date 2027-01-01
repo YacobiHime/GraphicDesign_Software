@@ -674,3 +674,45 @@ fn pictures_of_the_moving_figure() {
     settle(&mut s);
     s.shot(&d, "m3-check");
 }
+
+#[test]
+#[ignore = "人が見るための絵を作る"]
+fn pictures_of_warps() {
+    use gd_app::{state::Tool, warp::Way};
+    let Some((mut s, d)) = begin() else { return };
+    let mut doc = Document::new("一枚絵", 1280, 720, Some(Color::WHITE));
+    let art = art::art(&mut doc, 1.0);
+    let (line, paint): (Vec<_>, Vec<_>) = art.into_iter().partition(|l| l.name.contains('線') || l.name == "口" || l.name == "まつげ");
+    let folder = |d: &mut Document, name: &str, list| Layer { name: name.into(), ..Layer::new(d.new_id(), Content::Folder(Folder { open: false, ..Folder::new(list) })) };
+    let (a, b) = (folder(&mut doc, "塗り", paint), folder(&mut doc, "線画", line));
+    let all = folder(&mut doc, "キャラ", vec![a, b]);
+    let id = all.id;
+    doc.screens[0].layers = vec![all];
+    s.open("一枚絵", doc);
+    s.run(Cmd::Fit);
+    s.tab().select(vec![id]);
+    s.shot(&d, "0-select");
+    s.run(Cmd::Tool(Tool::Warp));
+    s.shot(&d, "1-corners");
+    let o = s.doc().screens[0].origin();
+    let q = s.tab().quad(&[id]).unwrap().map(|p| p - o);
+    s.drag([q[1].x, q[1].y], [q[1].x - 160.0, q[1].y + 110.0]);
+    s.shot(&d, "2-pulled");
+    s.key(CTRL, Key::Z);
+    s.app().set.warp.way = Way::Net;
+    s.app().set.warp.knots = 4;
+    s.steps(2);
+    let c = q[0].midpoint(q[2]);
+    s.drag([c.x, c.y], [c.x + 120.0, c.y - 60.0]);
+    s.shot(&d, "3-net");
+    s.key(CTRL, Key::Z);
+    s.app().set.warp.way = Way::Rub;
+    s.app().set.warp.brush.size = 200.0;
+    for i in 0..3 {
+        s.drag([c.x - 60.0, c.y - 40.0 + i as f64 * 30.0], [c.x + 20.0, c.y - 70.0 + i as f64 * 30.0]);
+    }
+    let p = s.at(c.x, c.y);
+    s.h.event(eframe::egui::Event::PointerMoved(p));
+    s.steps(2);
+    s.shot(&d, "4-rub");
+}

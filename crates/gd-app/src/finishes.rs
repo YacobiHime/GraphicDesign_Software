@@ -545,7 +545,7 @@ pub fn move_spot(d: &mut Document, id: Id, way: bool, p: Point, shift: bool) {
 fn attempt(b: &Base, coats: &[Coat], fonts: Arc<gd_text::Fonts>) -> ColorImage {
     let mut d = Document::new("", b.w, b.h, None);
     let a = d.new_id();
-    d.assets.insert(a, Arc::new(Asset { name: String::new(), width: b.w, height: b.h, cut: None, origin: [0, 0], source: None, pixels: b.px.clone() }));
+    d.assets.insert(a, Arc::new(Asset { name: String::new(), width: b.w, height: b.h, cut: None, warp: None, origin: [0, 0], source: None, pixels: b.px.clone() }));
     let mut list = vec![Layer::new(d.new_id(), Content::Image { asset: a, nine: None })];
     for c in coats {
         let mut f = c.finish.clone();

@@ -72,10 +72,14 @@ pub struct Guess {
 impl Asset {
     /// 透明にする前の画素。
     pub fn raw(&self) -> &Arc<Vec<u8>> {
-        self.cut.as_ref().map_or(&self.pixels, |c| &c.raw)
+        let a = self.flat();
+        a.cut.as_ref().map_or(&a.pixels, |c| &c.raw)
     }
     /// 透明にするやり方を変えた物。Noneなら元の絵に戻す。
     pub fn with_cut(&self, how: Option<Cut>) -> Asset {
+        if let Some(w) = &self.warp {
+            return w.flat.with_cut(how).bent(Some(w.field.clone()));
+        }
         let raw = self.raw().clone();
         let mut a = Asset { pixels: raw.clone(), cut: None, ..self.clone() };
         if let Some(how) = how
@@ -89,25 +93,32 @@ impl Asset {
     }
     /// 元の絵が描き直された時に、同じやり方で透明にし直した物。
     pub fn renew(&self, width: u32, height: u32, pixels: Arc<Vec<u8>>) -> Asset {
-        Asset { width, height, pixels, cut: None, ..self.clone() }.with_cut(self.cut.as_ref().map(|c| c.how.clone()))
+        let a = self.flat();
+        let new = Asset { width, height, pixels, cut: None, ..a.clone() }.with_cut(a.cut.as_ref().map(|c| c.how.clone()));
+        let size = |new: u32, old: u32| new.max(1) as f64 / old.max(1) as f64;
+        let field = self.field().map(|f| if (width, height) == (a.width, a.height) { f.clone() } else { Arc::new(f.scaled(size(width, a.width), size(height, a.height))) });
+        if field.is_some() { new.bent(field) } else { new }
     }
-    /// 画素`x`、`y`を押した印。
+    /// 元の絵の画素`x`、`y`を押した印。
     pub fn spot(&self, x: u32, y: u32) -> Spot {
-        let i = (y as usize * self.width as usize + x as usize) * 4;
+        let i = (y as usize * self.flat().width as usize + x as usize) * 4;
         let c = &self.raw()[i..i + 3];
         Spot { at: [x as i32, y as i32], color: [c[0], c[1], c[2]] }
     }
     /// クリックして消した所のうち、今は別の色が描いてあるので、消していない所の数。
     pub fn kept_spots(&self) -> usize {
-        let Some(Cut::Back { limit, spots, .. }) = self.cut.as_ref().map(|c| &c.how) else { return 0 };
-        let look = Look::new(self.width, self.height, self.raw());
+        let Some(Cut::Back { limit, spots, .. }) = self.flat().cut.as_ref().map(|c| &c.how) else { return 0 };
+        let look = self.look();
         spots.iter().filter(|s| look.inside(s).is_some_and(|i| look.get(i)[3] > 0) && look.find(s, *limit).is_none()).count()
     }
+    fn look(&self) -> Look<'_> {
+        Look::new(self.flat().width, self.flat().height, self.raw())
+    }
     pub fn guess_line(&self) -> Cut {
-        Look::new(self.width, self.height, self.raw()).line()
+        self.look().line()
     }
     pub fn guess_back(&self) -> Guess {
-        Look::new(self.width, self.height, self.raw()).back()
+        self.look().back()
     }
 }
 

@@ -175,6 +175,8 @@ pub fn seg(ui: &mut Ui, items: &[(&str, &str)], current: usize, width: Option<f3
         }
         if s.starts_with(':') {
             tip(res, Tip::new(name));
+        } else if name != s {
+            tip(res, Tip { name: s, help: name, ..Default::default() });
         }
     }
     hit.filter(|&i| i != current)

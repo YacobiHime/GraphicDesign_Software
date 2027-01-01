@@ -57,7 +57,7 @@ impl Tab {
 }
 
 /// レイヤーの中身を、`path`（レイヤーの座標）の形の図形にする。塗りは、元の箱での見え方を保つ。
-fn become_shape(l: &mut Layer, path: &BezPath, fill: Fill, from: Rect) {
+pub(crate) fn become_shape(l: &mut Layer, path: &BezPath, fill: Fill, from: Rect) {
     let to = path.bounding_box();
     l.keep_mask(|l| {
         let m = l.xf.affine();

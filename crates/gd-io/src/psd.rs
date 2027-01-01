@@ -230,15 +230,16 @@ fn build(l: &PsdLayer, doc: &mut Document, path: &Path, old: &mut Old, kept: &mu
         }
         Kind::Pixels { x, y, width, height, pixels } => {
             let source = Some(Source { path: path.to_owned(), layer: Some(l.key.clone()) });
-            let a = Asset { name: l.name.clone(), width: *width, height: *height, cut: None, origin: [*x, *y], source, pixels: pixels.clone() };
-            // 背景や紙を透明にしてあれば、描き直した絵にも同じようにする
-            let was = before.as_ref().and_then(|b| doc.assets.get(&b.asset()?)).filter(|a| a.cut.is_some());
+            let a = Asset { name: l.name.clone(), width: *width, height: *height, cut: None, warp: None, origin: [*x, *y], source, pixels: pixels.clone() };
+            // 背景や紙を透明にしたり、変形したりしてあれば、描き直した絵にも同じようにする
+            let was = before.as_ref().and_then(|b| doc.assets.get(&b.asset()?)).filter(|a| a.flat().cut.is_some() || a.warp.is_some());
             let a = match was {
                 Some(was) => {
-                    let mut how = was.cut.as_ref().map(|c| c.how.clone());
+                    let flat = was.flat();
+                    let mut how = flat.cut.as_ref().map(|c| c.how.clone());
                     // 左や上に描き足すと、絵の左上の場所が変わる
-                    how.iter_mut().for_each(|h| h.shift(was.origin[0] - x, was.origin[1] - y));
-                    let a = a.with_cut(how);
+                    how.iter_mut().for_each(|h| h.shift(flat.origin[0] - x, flat.origin[1] - y));
+                    let a = a.with_cut(how).bent(was.field().cloned());
                     *kept += a.kept_spots().saturating_sub(was.kept_spots());
                     a
                 }
@@ -285,7 +286,7 @@ impl Refresh {
         let ids: Vec<Id> = doc.assets.iter().filter(|(_, a)| a.source.as_ref().is_some_and(|s| s.path == path && s.layer.is_none())).map(|(id, _)| *id).collect();
         for id in ids {
             let old = &doc.assets[&id];
-            if *old.raw() == new.pixels && (old.width, old.height) == (new.width, new.height) {
+            if *old.raw() == new.pixels && (old.flat().width, old.flat().height) == (new.width, new.height) {
                 continue;
             }
             let a = old.renew(new.width, new.height, new.pixels.clone());

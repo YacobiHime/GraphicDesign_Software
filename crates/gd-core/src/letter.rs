@@ -183,23 +183,49 @@ impl Bender {
         }
     }
 
+    /// 線を曲げる。`fine`より外れない範囲で、点をなるべく増やさない。
+    pub fn path(&self, p: &BezPath, fine: f64) -> BezPath {
+        bend_path(p, fine, (self.b.width() + self.b.height()) * 1e-5, &|p| self.at(p))
+    }
+    /// 四角を曲げた後の、外枠。
+    pub fn rect(&self, r: Rect) -> Rect {
+        const N: usize = 24;
+        let edge = (0..=N).flat_map(|i| {
+            let t = i as f64 / N as f64;
+            let (x, y) = (r.x0 + r.width() * t, r.y0 + r.height() * t);
+            [Point::new(x, r.y0), Point::new(x, r.y1), Point::new(r.x0, y), Point::new(r.x1, y)]
+        });
+        edge.map(|p| self.at(p)).map(|p| Rect::from_points(p, p)).reduce(|a, b| a.union(b)).unwrap_or(r)
+    }
+}
+
+/// 線の点を、`at`で移す。`e`は、傾きを調べる時の幅。
+pub(crate) fn bend_path(p: &BezPath, fine: f64, e: f64, at: &dyn Fn(Point) -> Point) -> BezPath {
+    Way { at, e }.path(p, fine)
+}
+
+struct Way<'a> {
+    at: &'a dyn Fn(Point) -> Point,
+    e: f64,
+}
+
+impl Way<'_> {
     /// 近くでの、伸び縮みと傾き。
     fn turn(&self, p: Point) -> Affine {
-        let e = (self.b.width() + self.b.height()) * 1e-5;
-        let x = (self.at(p + (e, 0.0)) - self.at(p - (e, 0.0))) / (2.0 * e);
-        let y = (self.at(p + (0.0, e)) - self.at(p - (0.0, e))) / (2.0 * e);
+        let e = self.e;
+        let x = ((self.at)(p + (e, 0.0)) - (self.at)(p - (e, 0.0))) / (2.0 * e);
+        let y = ((self.at)(p + (0.0, e)) - (self.at)(p - (0.0, e))) / (2.0 * e);
         Affine::new([x.x, x.y, y.x, y.y, 0.0, 0.0])
     }
 
-    /// 線を曲げる。`fine`より外れない範囲で、点をなるべく増やさない。
-    pub fn path(&self, p: &BezPath, fine: f64) -> BezPath {
+    fn path(&self, p: &BezPath, fine: f64) -> BezPath {
         let mut out = BezPath::new();
         let mut from = Point::ZERO;
         let mut start = Point::ZERO;
         for e in p.elements() {
             let to = match *e {
                 PathEl::MoveTo(q) => {
-                    out.move_to(self.at(q));
+                    out.move_to((self.at)(q));
                     start = q;
                     q
                 }
@@ -228,29 +254,19 @@ impl Bender {
         out
     }
     fn line(&self, a: Point, b: Point, fine: f64, deep: u32, out: &mut BezPath) {
-        let (p, q) = (self.at(a), self.at(b));
-        if [0.25, 0.5, 0.75].iter().all(|&t| (self.at(a.lerp(b, t)) - p.lerp(q, t)).hypot() <= fine) {
+        let (p, q) = ((self.at)(a), (self.at)(b));
+        if [0.25, 0.5, 0.75].iter().all(|&t| ((self.at)(a.lerp(b, t)) - p.lerp(q, t)).hypot() <= fine) {
             return out.line_to(q);
         }
         self.cubic(CubicBez::new(a, a.lerp(b, 1.0 / 3.0), a.lerp(b, 2.0 / 3.0), b), fine, deep, out);
     }
     fn cubic(&self, c: CubicBez, fine: f64, deep: u32, out: &mut BezPath) {
-        let (p, q) = (self.at(c.p0), self.at(c.p3));
+        let (p, q) = ((self.at)(c.p0), (self.at)(c.p3));
         let new = CubicBez::new(p, p + (self.turn(c.p0) * (c.p1 - c.p0).to_point()).to_vec2(), q + (self.turn(c.p3) * (c.p2 - c.p3).to_point()).to_vec2(), q);
-        if deep >= 5 || [0.25, 0.5, 0.75].iter().all(|&t| (self.at(c.eval(t)) - new.eval(t)).hypot() <= fine) {
+        if deep >= 5 || [0.25, 0.5, 0.75].iter().all(|&t| ((self.at)(c.eval(t)) - new.eval(t)).hypot() <= fine) {
             return out.curve_to(new.p1, new.p2, new.p3);
         }
         self.cubic(c.subsegment(0.0..0.5), fine, deep + 1, out);
         self.cubic(c.subsegment(0.5..1.0), fine, deep + 1, out);
-    }
-    /// 四角を曲げた後の、外枠。
-    pub fn rect(&self, r: Rect) -> Rect {
-        const N: usize = 24;
-        let edge = (0..=N).flat_map(|i| {
-            let t = i as f64 / N as f64;
-            let (x, y) = (r.x0 + r.width() * t, r.y0 + r.height() * t);
-            [Point::new(x, r.y0), Point::new(x, r.y1), Point::new(r.x0, y), Point::new(r.x1, y)]
-        });
-        edge.map(|p| self.at(p)).map(|p| Rect::from_points(p, p)).reduce(|a, b| a.union(b)).unwrap_or(r)
     }
 }

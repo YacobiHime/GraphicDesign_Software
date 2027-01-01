@@ -14,6 +14,7 @@ use crate::{
     App,
     commands::Cmd,
     state::{BRUSH_MAX, BrushSet, Tool},
+    warp::{RUB_MAX, Way},
 };
 
 /// 画面の外側で、描いた物を残しておく幅
@@ -54,6 +55,7 @@ impl App {
     /// 今の道具の、大きさなどの設定。
     pub fn brush(&self) -> BrushSet {
         match self.tool {
+            Tool::Warp => self.set.warp.brush,
             Tool::Eraser => self.set.rub.as_ref().filter(|_| self.set.use_rub).map_or(self.set.eraser, |p| p.set),
             _ if self.set.use_picked && self.set.picked.is_some() => self.set.picked.as_ref().map_or(self.set.brush, |p| p.set),
             _ if self.set.use_air => self.set.air,
@@ -62,6 +64,9 @@ impl App {
     }
     pub fn brush_mut(&mut self) -> &mut BrushSet {
         let s = &mut self.set;
+        if self.tool == Tool::Warp {
+            return &mut s.warp.brush;
+        }
         match (self.tool, &mut s.rub, &mut s.picked) {
             (Tool::Eraser, Some(p), _) if s.use_rub => &mut p.set,
             (Tool::Eraser, ..) => &mut s.eraser,
@@ -69,6 +74,14 @@ impl App {
             _ if s.use_air => &mut s.air,
             _ => &mut s.brush,
         }
+    }
+
+    /// 丸いペン先で、なぞる道具か。
+    pub(super) fn has_ring(&self) -> bool {
+        matches!(self.tool, Tool::Brush | Tool::Eraser) || (self.tool == Tool::Warp && self.set.warp.way == Way::Rub)
+    }
+    pub(super) fn brush_limit(&self) -> f64 {
+        if self.tool == Tool::Warp { RUB_MAX } else { BRUSH_MAX }
     }
 
     pub(super) fn down_brush(&mut self, pos: Pos2, d: Point, shift: bool) {
@@ -223,6 +236,17 @@ impl App {
 
     /// 届いた分だけ描き進める。
     pub(super) fn draw_on(&mut self, ctx: &Context) {
+        if self.drag.as_ref().is_some_and(|g| matches!(&g.kind, Kind::Warp(w) if w.rubs())) {
+            let Some(mut g) = self.drag.take() else { return };
+            if let Kind::Warp(w) = &mut g.kind {
+                let list = self.samples(ctx, std::mem::replace(&mut g.moved, true));
+                self.rub_on(&g.before, w, list, ctx.input(|i| i.stable_dt) as f64);
+                // 止めている間も進むように、描き続ける
+                ctx.request_repaint();
+            }
+            self.drag = Some(g);
+            return;
+        }
         let Some(started) = self.drag.as_ref().and_then(|g| if let Kind::Brush(s) = &g.kind { Some(s.started) } else { None }) else { return };
         let list = self.samples(ctx, started);
         let (b, view) = (self.brush(), self.tabs[self.cur].view);
@@ -303,17 +327,17 @@ impl App {
     pub(super) fn drag_size(&mut self, from: f64, dx: f64) {
         let v = &self.tabs[self.cur].view;
         let size = from + dx * v.ppp / v.zoom;
-        self.brush_mut().size = size.round().clamp(1.0, BRUSH_MAX);
+        self.brush_mut().size = size.round().clamp(1.0, self.brush_limit());
     }
 
     /// ペン先の大きさを示す丸。
     pub(super) fn brush_ring(&self, q: &Painter) {
-        if !matches!(self.tool, Tool::Brush | Tool::Eraser) {
+        if !self.has_ring() {
             return;
         }
         let at = match &self.drag {
             Some(Drag { kind: Kind::BrushSize { .. }, from, .. }) => Some(*from),
-            Some(Drag { kind: Kind::Brush(_), .. }) | None => self.cursor_at,
+            Some(Drag { kind: Kind::Brush(_) | Kind::Warp(_), .. }) | None => self.cursor_at,
             _ => None,
         };
         let Some(at) = at else { return };

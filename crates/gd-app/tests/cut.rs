@@ -26,7 +26,7 @@ fn drawing() -> Vec<u8> {
         .collect()
 }
 fn art() -> Asset {
-    Asset { name: "絵".into(), width: 60, height: 60, cut: None, origin: [0, 0], source: None, pixels: Arc::new(drawing()) }
+    Asset { name: "絵".into(), width: 60, height: 60, cut: None, warp: None, origin: [0, 0], source: None, pixels: Arc::new(drawing()) }
 }
 /// 青い板の上に、2倍の大きさで絵を置いた画面。
 fn with_art() -> Document {

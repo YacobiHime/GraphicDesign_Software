@@ -319,7 +319,7 @@ fn a_picture_does_not_cover_the_line_of_its_frame() {
     s.open("漫画", d);
     assert_eq!(dark(&mut s, slot), [true; 4]);
     let px = Arc::new([255, 0, 0, 255].repeat(900 * 900));
-    s.app().put_in_slot(slot, Asset { name: "絵".into(), width: 900, height: 900, cut: None, origin: [0, 0], source: None, pixels: px });
+    s.app().put_in_slot(slot, Asset { name: "絵".into(), width: 900, height: 900, cut: None, warp: None, origin: [0, 0], source: None, pixels: px });
     s.steps(2);
     assert_eq!(dark(&mut s, slot), [true; 4]);
 }
@@ -339,7 +339,7 @@ fn a_frame_keeps_its_edge_outside() {
         assert_eq!(seen(&mut s), before);
         let slot = s.doc().slots(1)[0];
         let red = Arc::new([255, 0, 0, 255].repeat(400 * 400));
-        s.app().put_in_slot(slot, Asset { name: "絵".into(), width: 400, height: 400, cut: None, origin: [0, 0], source: None, pixels: red });
+        s.app().put_in_slot(slot, Asset { name: "絵".into(), width: 400, height: 400, cut: None, warp: None, origin: [0, 0], source: None, pixels: red });
         let after = seen(&mut s);
         assert_eq!((after[0], after[1], after[2], after[3]), (before[0], before[1], [255, 0, 0, 255], before[3]));
     }
@@ -365,7 +365,7 @@ fn placing_does_not_replace_a_filled_frame() {
     let inner = s.doc().layer(slot).unwrap().slot_picture().unwrap().id;
     let l = s.tab().doc.layer_mut(inner).unwrap();
     (l.visible, l.mask) = (false, Some(Mask { hide: Default::default(), at: kurbo::Affine::IDENTITY }));
-    s.app().put_in_slot(slot, Asset { name: "緑".into(), width: 50, height: 50, cut: None, origin: [0, 0], source: None, pixels: px([0, 255, 0, 255]) });
+    s.app().put_in_slot(slot, Asset { name: "緑".into(), width: 50, height: 50, cut: None, warp: None, origin: [0, 0], source: None, pixels: px([0, 255, 0, 255]) });
     let l = s.doc().layer(slot).unwrap().slot_picture().unwrap().clone();
     assert_eq!((l.visible, l.mask.is_none()), (true, true));
 }
@@ -443,7 +443,16 @@ fn linked_frames_all_fit_the_new_picture() {
         slots
     };
     let slots = ready(&mut s);
-    let art = |w: u32, h: u32, c: [u8; 4]| Asset { name: "絵".into(), width: w, height: h, cut: None, origin: [0, 0], source: None, pixels: Arc::new(c.repeat((w * h) as usize)) };
+    let art = |w: u32, h: u32, c: [u8; 4]| Asset {
+        name: "絵".into(),
+        width: w,
+        height: h,
+        cut: None,
+        warp: None,
+        origin: [0, 0],
+        source: None,
+        pixels: Arc::new(c.repeat((w * h) as usize)),
+    };
     for (w, h, c) in [(400, 200, [255, 0, 0, 255]), (60, 60, [0, 0, 255, 255]), (900, 30, [0, 255, 0, 255])] {
         s.app().put_in_slot(slots[0], art(w, h, c));
         for (x, y) in [(50.0, 50.0), (400.0, 300.0)] {

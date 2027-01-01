@@ -91,6 +91,8 @@ enum Kind {
     },
     Caret,
     Brush(Box<paint::Stroke>),
+    /// 変形の道具
+    Warp(Box<crate::warp::Grab>),
     BrushSize {
         from: f64,
     },
@@ -200,6 +202,7 @@ impl App {
             return;
         }
         self.leave_tools();
+        self.sync_warp();
 
         let back = self.tool == Tool::Eraser && self.back && self.dialog.is_none();
         let t = &mut self.tabs[self.cur];
@@ -321,11 +324,11 @@ impl App {
             return;
         }
         let drawing = self.tool == Tool::Pen && self.tabs[self.cur].drawing().is_some();
-        if !ctrl && !m.alt && matches!(self.tool, Tool::Brush | Tool::Eraser) {
+        if !ctrl && !m.alt && self.has_ring() {
             let number = [Key::Num0, Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
             match key {
-                Key::OpenBracket => return self.brush_mut().step(false),
-                Key::CloseBracket => return self.brush_mut().step(true),
+                Key::OpenBracket => return self.step_brush(false),
+                Key::CloseBracket => return self.step_brush(true),
                 k => {
                     if let Some(n) = number.iter().position(|n| *n == k) {
                         return self.brush_mut().opacity = if n == 0 { 100.0 } else { n as f64 * 10.0 };
@@ -352,6 +355,7 @@ impl App {
                 }
                 return;
             }
+            Key::Enter if self.tool == Tool::Warp && self.drag.is_none() => return self.set_tool(Tool::Select),
             Key::Enter if drawing => return self.tabs[self.cur].drawing = None,
             Key::Backspace | Key::Delete if self.drag.is_some() => return,
             Key::Backspace | Key::Delete if drawing => {
@@ -369,6 +373,11 @@ impl App {
         {
             self.run(c, ctx);
         }
+    }
+
+    fn step_brush(&mut self, up: bool) {
+        let most = self.brush_limit();
+        self.brush_mut().step(up, most);
     }
 
     // ---- 押す・引く
@@ -443,13 +452,14 @@ impl App {
         let picks = match self.tool {
             Tool::Select => self.spotting().is_none(),
             Tool::Fill | Tool::Text => true,
+            Tool::Warp => self.warping.is_none(),
             Tool::Eraser => t.sel.is_empty(),
             Tool::Region => t.sel.is_empty() && t.region.is_none(),
             _ => false,
         };
         self.hover = (over && self.drag.is_none() && !space && picks).then(|| self.tabs[self.cur].hit(d)).flatten();
         // 押すと部品ごと選ばれることを、枠で先に見せる
-        if matches!(self.tool, Tool::Select | Tool::Eraser | Tool::Region) && !(m.command && m.shift) {
+        if matches!(self.tool, Tool::Select | Tool::Eraser | Tool::Region | Tool::Warp) && !(m.command && m.shift) {
             self.hover = self.hover.map(|i| self.tabs[self.cur].unit(i));
         }
         if over || self.drag.is_some() {
@@ -489,8 +499,8 @@ impl App {
         }
         self.finish_typing();
         let ctrl = m.command || m.ctrl;
-        let brush = matches!(self.tool, Tool::Brush | Tool::Eraser);
-        if m.alt && !ctrl && !matches!(self.tool, Tool::Select | Tool::Pen | Tool::Eraser | Tool::Region) {
+        let brush = self.has_ring();
+        if m.alt && !ctrl && !matches!(self.tool, Tool::Warp | Tool::Select | Tool::Pen | Tool::Eraser | Tool::Region) {
             return self.pick_color(d);
         }
         // sai2と同じ、Ctrl+Alt+ドラッグでの大きさの変更
@@ -543,6 +553,11 @@ impl App {
             Tool::Region => self.down_region(pos, d),
             Tool::Pen => self.down_pen(pos, d, m.alt, m.shift),
             Tool::Brush | Tool::Eraser => self.down_brush(pos, d, m.shift),
+            Tool::Warp => {
+                if let Some(g) = self.down_warp(pos, d) {
+                    self.begin(pos, d, Kind::Warp(Box::new(g)));
+                }
+            }
             Tool::Fill => self.fill_at(d),
             Tool::Drop => self.pick_color(d),
             Tool::Screen => {
@@ -669,17 +684,18 @@ impl App {
         if !g.moved && pos.distance(g.from) < 4.0 && !matches!(g.kind, Kind::Pan { .. } | Kind::Spin { .. } | Kind::Caret) {
             return;
         }
-        if matches!(g.kind, Kind::Brush(_)) {
+        if matches!(&g.kind, Kind::Brush(_)) || matches!(&g.kind, Kind::Warp(w) if w.rubs()) {
             return;
         }
         let first = !g.moved;
         g.moved = true;
         let ctrl = m.command || m.ctrl;
-        if matches!(g.kind, Kind::BrushSize { .. } | Kind::Region { .. } | Kind::Pen { .. } | Kind::Node { .. }) {
+        if matches!(g.kind, Kind::BrushSize { .. } | Kind::Region { .. } | Kind::Pen { .. } | Kind::Node { .. } | Kind::Warp(_)) {
             // 道具ごとの処理は、引いている物を一度外してから渡す
             let Some(mut g) = self.drag.take() else { return };
             match &mut g.kind {
                 Kind::BrushSize { from } => self.drag_size(*from, (pos.x - g.from.x) as f64),
+                Kind::Warp(w) => self.drag_warp(&g.before, g.start, d, w, m),
                 Kind::Region { old, inside, pts } => self.drag_region(g.start, d, m.shift, old.as_ref().filter(|_| *inside), pts),
                 Kind::Pen { node, closing, .. } => self.drag_pen(g.start, d, *node, *closing, m.shift),
                 Kind::Node { grab, base } => self.drag_node(base.as_ref().unwrap_or(&g.before), g.start, d, *grab, m.shift, m.alt),
@@ -690,7 +706,7 @@ impl App {
         }
         match &mut g.kind {
             Kind::Spot { id, way, grab } => crate::finishes::move_spot(&mut t.doc, *id, *way, d + *grab, m.shift),
-            Kind::Brush(_) | Kind::BrushSize { .. } | Kind::Region { .. } | Kind::Pen { .. } | Kind::Node { .. } => {}
+            Kind::Brush(_) | Kind::Warp(_) | Kind::BrushSize { .. } | Kind::Region { .. } | Kind::Pen { .. } | Kind::Node { .. } => {}
             Kind::Pan { x, y } => {
                 let v = pos - g.from;
                 (t.view.x, t.view.y) = (*x + v.x as f64, *y + v.y as f64);
@@ -844,6 +860,7 @@ impl App {
         let t = &mut self.tabs[self.cur];
         let label = match &g.kind {
             Kind::Brush(s) => s.label(erase),
+            Kind::Warp(w) => w.label(),
             Kind::Pen { closing: true, .. } => "線を閉じる",
             Kind::Pen { .. } => "ペンで描く",
             Kind::Node { base: Some(_), .. } => "点を追加",
@@ -885,6 +902,7 @@ impl App {
                 t.select(all);
             }
             Kind::Brush(s) => self.settle_stroke(*s, &g.before),
+            Kind::Warp(w) => self.settle_warp(&g.before, &w, g.moved),
             Kind::Region { .. } => self.drop_region(g.moved, g.start),
             Kind::Shape { id } => {
                 let new = new_shape;
@@ -929,6 +947,7 @@ impl App {
                 self.practiced(2);
             }
         }
+        self.keep_warp();
     }
 
     fn cancel_drag(&mut self) {
@@ -940,6 +959,7 @@ impl App {
             t.tidy();
             match g.kind {
                 Kind::Brush(s) => t.select(s.sel()),
+                Kind::Warp(w) => self.cancel_warp(*w),
                 Kind::BrushSize { from } => self.brush_mut().size = from,
                 Kind::Region { old, .. } => t.region = old,
                 Kind::Pen { old, .. } => t.drawing = old,
@@ -999,6 +1019,7 @@ impl App {
         }
         match self.tool {
             Tool::Text => CursorIcon::Text,
+            Tool::Warp => self.warp_cursor(pos, d),
             Tool::Select => {
                 let hs = self.handles();
                 if let Some((h, p)) = hs.iter().find(|(_, p)| p.distance(pos) < 9.0) {
@@ -1300,7 +1321,8 @@ impl App {
             }
         }
         // 描く間は、枠がじゃまにならないようにする
-        let framed = !typing && !matches!(self.tool, Tool::Brush | Tool::Pen);
+        let warps = self.tool == Tool::Warp && (self.set.warp.way != crate::warp::Way::Rub || self.drag.is_some());
+        let framed = !typing && !matches!(self.tool, Tool::Brush | Tool::Pen) && !warps;
         if framed {
             for id in t.sel.clone() {
                 if let Some(c) = t.quad(&[id]) {
@@ -1343,6 +1365,9 @@ impl App {
         region::ants(q, &self.tabs[self.cur]);
         if self.tool == Tool::Pen {
             self.pen_overlay(q, p.acc);
+        }
+        if self.tool == Tool::Warp {
+            self.warp_overlay(q, p.acc);
         }
         self.brush_ring(q);
     }
@@ -1587,6 +1612,7 @@ impl App {
                                 b(ui, Cmd::ClearBack, "image", "背景を透明に", false);
                             }
                             b(ui, Cmd::Tool(Tool::Region), "crop", "一部を切り抜く", false);
+                            b(ui, Cmd::Tool(Tool::Warp), "warp", "変形", false);
                             b(ui, Cmd::Tool(Tool::Brush), "brush", "上に描く", false);
                             if full {
                                 b(ui, Cmd::Tool(Tool::Text), "text", "文字を置く", false);
@@ -1619,6 +1645,7 @@ impl App {
                             if f.psd.is_some() {
                                 b(ui, Cmd::Sai, "image", "sai2で開く", true);
                             }
+                            b(ui, Cmd::Tool(Tool::Warp), "warp", "変形", false);
                             b(ui, Cmd::MakePart, "part", "部品にする", false);
                             b(ui, Cmd::Ungroup, "folder", "まとまりを解除", false);
                         }

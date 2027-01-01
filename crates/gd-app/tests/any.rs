@@ -3,7 +3,11 @@ mod common;
 
 use common::*;
 use eframe::egui::Key;
-use gd_app::commands::{Cmd, MENUS};
+use gd_app::{
+    commands::{Cmd, MENUS},
+    state::Tool,
+    warp::Way,
+};
 use gd_core::*;
 
 /// 毎回同じ並びになる乱数
@@ -22,7 +26,8 @@ fn full() -> Document {
     let mut d = page(vec![shape(1, 40.0, 40.0, 500.0, 300.0, 0x8090d0), text(2, 80.0, 80.0, 60.0, "はじめる")]);
     d.next_id = 100;
     let px: Vec<u8> = (0..80 * 60u32).flat_map(|i| [(i % 80) as u8 * 3, 90, (i / 80) as u8 * 4, if i % 7 == 0 { 0 } else { 255 }]).collect();
-    d.assets.insert(50, std::sync::Arc::new(Asset { name: "絵".into(), width: 80, height: 60, cut: None, origin: [0, 0], source: None, pixels: std::sync::Arc::new(px) }));
+    d.assets
+        .insert(50, std::sync::Arc::new(Asset { name: "絵".into(), width: 80, height: 60, cut: None, warp: None, origin: [0, 0], source: None, pixels: std::sync::Arc::new(px) }));
     let mut pic = Layer::new(3, Content::Image { asset: 50, nine: None });
     pic.xf = Xf::at(300.0, 200.0);
     let coat = |id, kind: FinishKind| Layer { blend: kind.blend(), ..Layer::new(id, Content::Finish(Finish::new(kind))) };
@@ -112,7 +117,7 @@ fn play(seed: u64, steps: usize) {
     let first = s.doc().clone();
     let mut log: Vec<String> = vec![];
     for _ in 0..steps {
-        let what = match dice.roll(10) {
+        let what = match dice.roll(11) {
             0 | 1 => {
                 let (x, y) = (dice.roll(640) as f64, dice.roll(400) as f64);
                 s.click(x, y);
@@ -141,6 +146,22 @@ fn play(seed: u64, steps: usize) {
                 let k = [Key::Z, Key::Y, Key::Z][dice.roll(3)];
                 s.key(CTRL, k);
                 format!("{k:?}")
+            }
+            7 => {
+                // 変形の道具で、選んだ物の角やまん中を引く
+                s.app().set.warp.way = [Way::Corners, Way::Net, Way::Rub][dice.roll(3)];
+                s.run(Cmd::Tool(Tool::Warp));
+                let t = s.tab();
+                let ids = t.sel.clone();
+                let q = t.quad(&ids).unwrap_or([kurbo::Point::new(200.0, 200.0); 4]);
+                let a = if dice.roll(2) == 0 { q[dice.roll(4)] } else { q[0].midpoint(q[2]) };
+                let b = a + kurbo::Vec2::new(dice.roll(120) as f64 - 60.0, dice.roll(120) as f64 - 60.0);
+                let (p, r) = (s.tab().view.to_screen(a), s.tab().view.to_screen(b));
+                s.drag_at(p, r);
+                if dice.roll(2) == 0 {
+                    s.run(Cmd::Tool(Tool::Select));
+                }
+                format!("変形 {a:?} {b:?}")
             }
             _ => {
                 let c = cmds[dice.roll(cmds.len())];
