@@ -6,6 +6,8 @@ use std::{fs, path::Path};
 
 use ag_psd::psd as raw;
 use common::*;
+use eframe::egui::Key as Press;
+use egui_kittest::kittest::Queryable;
 use gd_app::{Ask, Dialog, commands::Cmd, jobs::How};
 use gd_core::*;
 
@@ -292,4 +294,22 @@ fn the_window_opens_as_it_was_left() {
     assert!(look(true, false));
     // しまっている間の知らせでは変えない
     assert!(look(false, true));
+}
+
+/// 作品を全部、キーで閉じる。最後の1つを閉じると、ホームに戻る。
+#[test]
+fn works_close_by_key_until_none_is_left() {
+    let mut s = start(None);
+    for name in ["a", "b"] {
+        s.open(name, page(vec![]));
+        let t = s.tab();
+        t.history.mark_saved();
+    }
+    s.steps(2);
+    s.key(CTRL, Press::W);
+    assert_eq!(s.app().tabs.len(), 1);
+    s.key(CTRL, Press::W);
+    assert!(s.app().tabs.is_empty() && s.app().home);
+    s.key(CTRL, Press::W);
+    s.h.get_by_label("何から始めますか");
 }

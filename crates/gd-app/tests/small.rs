@@ -156,3 +156,20 @@ fn the_side_can_be_divided_by_hand() {
     assert!((now.y - from.y - 30.0).abs() < 8.0, "{from:?} {now:?}");
     assert!(s.app().set.layers_part.is_some());
 }
+
+/// 動く立ち絵を始めた時、絵がなくても試せることが、どの大きさの窓でもすぐ見える。
+#[test]
+fn the_sample_figure_is_offered_at_once() {
+    for size in SIZES {
+        let mut s = small(size);
+        s.run(Cmd::Home);
+        s.steps(3);
+        let card = s.h.get_all_by_label_contains("動く立ち絵を作る").next().unwrap();
+        card.click();
+        s.steps(5);
+        s.shown("見本の人で試す");
+        s.press("見本の人で試す");
+        s.steps(3);
+        assert!(s.app().stage.is_some() && !s.tab().doc.screens[0].layers.is_empty());
+    }
+}

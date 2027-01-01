@@ -16,6 +16,7 @@ fn two() -> (Window, Id, Id) {
     s.open("ui", page(vec![shape(3, 100.0, 100.0, 200.0, 60.0, 0x3050d0)]));
     s.click(120.0, 130.0);
     s.press("文字を入れてボタンにする");
+    s.key(Modifiers::NONE, Key::Escape);
     let a = s.tab().sel[0];
     s.press("連動する写しを置く");
     let b = s.tab().sel[0];
@@ -141,6 +142,7 @@ fn separate_buttons_are_made_alike_and_let_go() {
     for y in [130.0, 340.0] {
         s.click(120.0, y);
         s.press("文字を入れてボタンにする");
+        s.key(Modifiers::NONE, Key::Escape);
         s.run(Cmd::Slice);
         ids.push(s.tab().sel[0]);
         s.key(NONE, Key::Escape);

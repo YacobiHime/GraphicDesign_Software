@@ -35,6 +35,9 @@ impl Walk {
     /// 同じ名前のボタンがいくつかあれば、最初の物を押す
     fn tap(&mut self, label: &str) {
         self.s.steps(3);
+        // 見える所まで送ってから押す
+        self.s.h.get_all_by_label(label).next().unwrap_or_else(|| panic!("「{label}」がない")).scroll_to_me();
+        self.s.steps(30);
         self.s.h.get_all_by_label(label).next().unwrap().click();
         self.s.steps(3);
     }
@@ -193,4 +196,238 @@ fn walk_on_a_desktop() {
 #[ignore = "人が見るための絵を作る"]
 fn walk_on_a_laptop() {
     walk(vec2(1180.0, 640.0), "小");
+}
+
+const NOTE: Vec2 = vec2(1280.0, 640.0);
+
+impl Walk {
+    /// 名前の一部で探して押す
+    fn part(&mut self, label: &str) {
+        self.s.steps(3);
+        self.s.h.get_all_by_label_contains(label).next().unwrap_or_else(|| panic!("「{label}」がない")).scroll_to_me();
+        self.s.steps(10);
+        self.s.h.get_all_by_label_contains(label).next().unwrap().click();
+        self.s.steps(3);
+    }
+    fn layers(&mut self) {
+        let t = self.s.tab();
+        let names: Vec<_> = t.doc.screens.iter().flat_map(|s| s.layers.iter().map(|l| t.doc.layer_name(l))).collect();
+        let sel: Vec<_> = t.sel.iter().filter_map(|i| t.doc.layer(*i)).map(|l| t.doc.layer_name(l)).collect();
+        eprintln!("   レイヤー {names:?} 選択 {sel:?}");
+    }
+}
+
+/// 白い背景の絵を1枚仕上げて、ほかの絵にも同じ加工をする
+#[test]
+#[ignore = "人が見るための絵を作る"]
+fn walk_to_many() {
+    let Some((mut s, data)) = begin(NOTE, "まとめて") else { return };
+    let files: Vec<PathBuf> = (1..=3).map(|i| data.path().join(format!("立ち絵{i}.png"))).collect();
+    files.iter().for_each(|f| art(f, [255; 4]));
+    s.app().read_files(vec![files[0].clone()], gd_app::jobs::How::Open);
+    s.wait("開く", |a| !a.tabs.is_empty());
+    s.shot("開いた");
+    s.say();
+    s.click(450.0, 380.0);
+    s.shot("絵を選んだ");
+    s.layers();
+    s.tap("背景を透明に");
+    s.steps(20);
+    s.shot("背景を透明にした");
+    s.say();
+    s.key(Modifiers::NONE, Key::T);
+    s.click(200.0, 950.0);
+    s.ime(&["つき"], "月夜の魔法");
+    s.shot("打った");
+    s.key(Modifiers::NONE, Key::Escape);
+    s.shot("文字を置いた");
+    s.layers();
+    s.tap("もっと見る");
+    s.shot("スタイル");
+    s.tap("スタイル 金の二重フチ");
+    s.say();
+    s.tap("曲げる・斜めにする");
+    s.tap("曲げ方 弓なり");
+    s.shot("弓なりにした");
+    s.tap("仕上げの見本");
+    s.shot("仕上げのページ");
+    s.tap("仕上げ アニメの夕方");
+    s.steps(20);
+    s.shot("夕方にした");
+    s.say();
+    s.layers();
+    s.tap("見本帳を閉じる");
+    s.tap("書き出し");
+    s.shot("書き出し");
+    let out = data.path().join("出力");
+    std::fs::create_dir_all(&out).unwrap();
+    s.app().set.export.dir = Some(out.clone());
+    s.steps(3);
+    s.part("枚を書き出す");
+    s.wait("書き出し", |a| a.jobs.busy + a.jobs.saving == 0);
+    s.shot("書き出した");
+    s.say();
+    eprintln!("   出力 {:?}", std::fs::read_dir(&out).unwrap().map(|f| f.unwrap().file_name()).collect::<Vec<_>>());
+    s.tap("ファイル");
+    s.shot("ファイルのメニュー");
+    s.part("同じ加工を、ほかの絵にもする…");
+    if let Some(gd_app::Dialog::Batch(b)) = &mut s.app().dialog {
+        b.files = files[1..].to_vec();
+    }
+    s.steps(5);
+    s.wait("見本", |a| a.jobs.busy == 0);
+    s.shot("まとめて加工");
+    s.part("枚を加工して書き出す");
+    s.wait("加工", |a| matches!(&a.dialog, Some(gd_app::Dialog::Batch(b)) if b.done.is_some()));
+    s.shot("加工した");
+    for f in std::fs::read_dir(data.path().join("加工した絵")).unwrap() {
+        let f = f.unwrap().path();
+        eprintln!("   加工した絵 {f:?}");
+        std::fs::copy(&f, s.dir.join(format!("結果-{}", f.file_name().unwrap().to_string_lossy()))).unwrap();
+    }
+}
+
+/// レイヤー付きのPSDを開いて形を直し、保存して開き直す。その間にsai2側で絵が変わる
+#[test]
+#[ignore = "人が見るための絵を作る"]
+fn walk_with_layers() {
+    let Some((mut s, data)) = begin(NOTE, "レイヤー") else { return };
+    let psd = data.path().join("立ち絵.psd");
+    layered(&psd, [74, 58, 120]);
+    s.app().read_files(vec![psd.clone()], gd_app::jobs::How::Open);
+    s.wait("開く", |a| !a.tabs.is_empty());
+    s.shot("開いた");
+    s.say();
+    s.layers();
+    s.click(600.0, 480.0);
+    s.shot("顔をクリック");
+    s.layers();
+    s.key(Modifiers::NONE, Key::W);
+    s.shot("変形の道具");
+    s.drag([1200.0, 0.0], [1100.0, 90.0]);
+    s.shot("角を引いた");
+    s.say();
+    s.part("丸いペン先でなぞって");
+    s.shot("なぞって直す");
+    s.drag([600.0, 250.0], [600.0, 180.0]);
+    s.shot("なぞった");
+    s.say();
+    s.key(Modifiers::NONE, Key::V);
+    layered(&psd, [200, 90, 60]);
+    s.steps(30);
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    s.steps(30);
+    s.shot("sai2で描き直した");
+    s.say();
+    let work = data.path().join("立ち絵.gda");
+    s.key(CTRL, Key::S);
+    s.shot("保存");
+    eprintln!("   聞くこと {:?}", s.app().ask.is_some());
+    let cur = s.app().cur;
+    s.app().save(cur, Some(work.clone()));
+    s.wait("保存", |a| a.jobs.saving == 0);
+    s.say();
+    s.key(CTRL, Key::W);
+    s.shot("閉じた");
+    s.app().read_files(vec![work], gd_app::jobs::How::Open);
+    s.wait("開く", |a| !a.home);
+    s.shot("開き直した");
+    s.say();
+}
+fn layered(at: &std::path::Path, hair: [u8; 3]) {
+    use ag_psd::psd as raw;
+    let (w, h) = (1200u32, 900u32);
+    let ball = |cx: f32, cy: f32, rx: f32, ry: f32, c: [u8; 3]| -> Vec<u8> {
+        (0..w * h)
+            .flat_map(|i| {
+                let (x, y) = ((i % w) as f32, (i / w) as f32);
+                if ((x - cx) / rx).powi(2) + ((y - cy) / ry).powi(2) < 1.0 { [c[0], c[1], c[2], 255] } else { [0; 4] }
+            })
+            .collect()
+    };
+    let list = [
+        ("空", ball(600.0, 450.0, 9000.0, 9000.0, [160, 205, 240])),
+        ("髪", ball(600.0, 500.0, 250.0, 330.0, hair)),
+        ("服", ball(600.0, 900.0, 260.0, 200.0, [245, 245, 250])),
+        ("肌", ball(600.0, 470.0, 165.0, 185.0, [255, 226, 208])),
+        ("右目", ball(535.0, 480.0, 24.0, 38.0, [60, 90, 170])),
+        ("左目", ball(665.0, 480.0, 24.0, 38.0, [60, 90, 170])),
+    ];
+    let px = |data: Vec<u8>| raw::PixelData { width: w, height: h, data };
+    let mut merged = vec![0u8; (w * h * 4) as usize];
+    for (_, l) in &list {
+        merged.chunks_exact_mut(4).zip(l.chunks_exact(4)).filter(|(_, s)| s[3] > 0).for_each(|(d, s)| d.copy_from_slice(s));
+    }
+    let children = list.map(|(n, data)| {
+        let mut l = raw::Layer { left: Some(0.0), top: Some(0.0), right: Some(w as f64), bottom: Some(h as f64), image_data: Some(px(data)), ..Default::default() };
+        l.additional_info.name = Some(n.into());
+        l
+    });
+    let p = raw::Psd { width: w as f64, height: h as f64, children: Some(children.into()), image_data: Some(px(merged)), ..Default::default() };
+    std::fs::write(at, ag_psd::write_psd(&p, &raw::WriteOptions::default())).unwrap();
+}
+
+/// ゲームのボタンを一から作って、並べて、書き出す
+#[test]
+#[ignore = "人が見るための絵を作る"]
+fn walk_for_a_game() {
+    let Some((mut s, data)) = begin(NOTE, "ゲーム") else { return };
+    s.part("ゲームの画面やUI");
+    s.shot("新規作成");
+    s.tap("白紙 ゲーム画面（HD）");
+    s.press("この大きさで作る");
+    s.shot("白紙");
+    s.tap("3等分");
+    s.shot("ガイド線");
+    s.say();
+    s.key(Modifiers::NONE, Key::U);
+    s.shot("図形の道具");
+    s.drag([430.0, 250.0], [850.0, 350.0]);
+    s.shot("四角を描いた");
+    s.tap("文字を入れてボタンにする");
+    s.shot("ボタンにした");
+    s.say();
+    s.ime(&["はじめ"], "はじめる");
+    s.key(Modifiers::NONE, Key::Escape);
+    s.shot("ボタンの文字");
+    s.layers();
+    s.key(CTRL, Key::J);
+    s.shot("複製した");
+    s.say();
+    s.drag([640.0, 320.0], [640.0, 470.0]);
+    s.shot("下へ動かした");
+    s.layers();
+    s.key(CTRL, Key::A);
+    s.shot("全部選んだ");
+    s.layers();
+    s.tap("左右の中央を揃える");
+    s.say();
+    s.tap("書き出し");
+    s.tap("ゲームの素材");
+    s.shot("ゲームの素材");
+    let _ = data;
+}
+
+/// 動く立ち絵を、案内のとおりに最後まで
+#[test]
+#[ignore = "人が見るための絵を作る"]
+fn walk_to_move() {
+    let Some((mut s, data)) = begin(NOTE, "動く") else { return };
+    s.part("動く立ち絵を作る");
+    s.shot("準備");
+    s.tap("見本の人で試す");
+    s.wait("準備", |a| a.stage.as_ref().is_some_and(|s| s.settled()));
+    s.shot("見本");
+    s.say();
+    for n in ["次へ：点検", "次へ：動き", "次へ：書き出し"] {
+        if s.h.query_by_label(n).is_some() {
+            s.tap(n);
+            s.steps(10);
+            s.shot(n);
+        }
+    }
+    s.tap("編集に戻る");
+    s.shot("編集に戻った");
+    s.say();
+    let _ = data;
 }

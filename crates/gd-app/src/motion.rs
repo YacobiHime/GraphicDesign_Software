@@ -457,7 +457,7 @@ impl App {
         let mut leave = false;
         s.hot = None;
         egui::Panel::left("stage").exact_size(LEFT).resizable(false).frame(egui::Frame::new().fill(p.panel)).show(ui, |ui| {
-            leave = self.stage_side(ui, &mut s, &mut run);
+            leave = self.stage_side(ui, &mut s);
         });
         let own = match s.pick {
             Pick::Own(i) if s.step == MOVE => Some(i),
@@ -470,7 +470,7 @@ impl App {
             .exact_size(if own.is_some() { 104.0 } else { 46.0 })
             .frame(egui::Frame::new().fill(p.bar).inner_margin(egui::Margin::symmetric(12, 8)))
             .show(ui, |ui| self.play_bar(ui, &mut s, own));
-        egui::CentralPanel::no_frame().show(ui, |ui| self.preview_area(ui, &mut s));
+        egui::CentralPanel::no_frame().show(ui, |ui| self.preview_area(ui, &mut s, &mut run));
         self.stage_tick(&mut s, &ctx);
         if !leave {
             self.stage = Some(s);
@@ -480,7 +480,7 @@ impl App {
         }
     }
 
-    fn preview_area(&mut self, ui: &mut Ui, s: &mut Stage) {
+    fn preview_area(&mut self, ui: &mut Ui, s: &mut Stage, run: &mut Option<Cmd>) {
         let p = pal(ui);
         let all = ui.available_rect_before_wrap();
         self.work = all;
@@ -501,7 +501,14 @@ impl App {
             q.image(t.id(), r, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
         }
         if sc.layers.is_empty() {
-            q.text(r.center(), Align2::CENTER_CENTER, "ここに、動く絵が出ます", font(15.0), Color32::from_gray(90));
+            // 絵がまだない時は、ここで見本を勧める。左の欄の下に置くと、小さい窓では隠れて気付けない
+            let card = Rect::from_center_size(all.center(), vec2(230.0, 92.0));
+            q.rect_filled(card, 8.0, p.panel);
+            q.text(card.center_top() + vec2(0.0, 26.0), Align2::CENTER_CENTER, "ここに、動く絵が出ます", font(14.0), p.ink);
+            let b = Rect::from_center_size(card.center_bottom() - vec2(0.0, 30.0), vec2(180.0, 28.0));
+            if ui.put(b, egui::Button::new("見本の人で試す").fill(p.soft)).clicked() {
+                *run = Some(Cmd::MotionSample);
+            }
         } else if s.tex.is_none() || s.made.is_none() && !s.broken {
             q.text(all.left_top() + vec2(14.0, 12.0), Align2::LEFT_TOP, "絵を準備しています…", font(12.5), p.sub);
         }
@@ -580,7 +587,7 @@ impl App {
     }
 
     /// 左の案内。編集に戻るなら`true`。
-    fn stage_side(&mut self, ui: &mut Ui, s: &mut Stage, run: &mut Option<Cmd>) -> bool {
+    fn stage_side(&mut self, ui: &mut Ui, s: &mut Stage) -> bool {
         let p = pal(ui);
         let mut leave = false;
         egui::Frame::new().inner_margin(egui::Margin { left: 14, right: 8, top: 8, bottom: 2 }).show(ui, |ui| {
@@ -610,7 +617,7 @@ impl App {
         });
         ScrollArea::vertical().id_salt(("stage", s.step)).auto_shrink([false, false]).show(ui, |ui| {
             egui::Frame::new().inner_margin(egui::Margin { left: 14, right: 14, top: 6, bottom: 14 }).show(ui, |ui| match s.step {
-                0 => self.ready_step(ui, s, run),
+                0 => self.ready_step(ui, s),
                 PARTS => self.parts_step(ui, s),
                 CHECK => self.check_step(ui, s),
                 MOVE => self.move_step(ui, s),
@@ -663,7 +670,7 @@ impl App {
 
     // ---- 1 準備
 
-    fn ready_step(&mut self, ui: &mut Ui, s: &mut Stage, run: &mut Option<Cmd>) {
+    fn ready_step(&mut self, ui: &mut Ui, s: &mut Stage) {
         let t = &mut self.tabs[self.cur];
         let m = motion_of(&t.doc, s.screen);
         let id = s.screen;
@@ -735,11 +742,6 @@ impl App {
                         self.read_files(vec![d.clone()], crate::jobs::How::Motion);
                     }
                 });
-            }
-        });
-        section(ui, "先に試したい時は", None, |ui| {
-            if wide(ui, "見本の人で試す").clicked() {
-                *run = Some(Cmd::MotionSample);
             }
         });
     }

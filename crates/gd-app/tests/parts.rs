@@ -24,6 +24,7 @@ fn with_button() -> (Window, Id) {
     s.open("ui", page(vec![shape(2, 500.0, 50.0, 100.0, 100.0, 0x00aa00), round(shape(3, 100.0, 100.0, 200.0, 60.0, 0x3050d0), 20.0)]));
     s.click(120.0, 130.0);
     s.press("文字を入れてボタンにする");
+    s.key(Modifiers::NONE, Key::Escape);
     let id = s.tab().sel[0];
     (s, id)
 }
@@ -63,6 +64,27 @@ fn a_shape_becomes_a_button_with_four_states() {
     assert!(s.doc().layer(id).is_none(), "ボタンにする前に戻る");
     s.run(Cmd::Redo);
     assert!(part(&mut s, id).states.is_some());
+}
+
+/// ボタンを作ると、そのまま文字を打てる。終わると、ボタンを選んだ状態に戻る。
+#[test]
+fn a_new_button_takes_its_words_at_once() {
+    let mut s = start(None);
+    s.open("ui", page(vec![shape(3, 100.0, 100.0, 200.0, 60.0, 0x3050d0)]));
+    s.click(120.0, 130.0);
+    s.press("文字を入れてボタンにする");
+    s.ime(&["つづ"], "つづき");
+    s.key(Modifiers::NONE, Key::Escape);
+    assert_eq!(s.texts(), ["つづき"]);
+    let id = s.tab().sel[0];
+    assert!(s.doc().is_part(id) && s.tab().inside.is_none());
+    // 続けて複製できる
+    s.key(CTRL, Key::J);
+    assert_eq!(s.texts(), ["つづき", "つづき"]);
+    for _ in 0..3 {
+        s.run(Cmd::Undo);
+    }
+    assert!(s.doc().layer(id).is_none(), "ボタンにする前に戻る");
 }
 
 #[test]

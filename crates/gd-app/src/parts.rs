@@ -265,12 +265,13 @@ impl App {
             }
             label = Some(l);
         }
-        let mut id = None;
+        let (mut id, mut words) = (None, None);
         t.edit("ボタンにする", None, |d| {
             let mut ids = sel.clone();
             if let (Some(mut l), Some(at)) = (label.clone(), d.place(sel[0])) {
                 l.id = d.new_id();
                 ids.push(l.id);
+                words = Some(l.id);
                 d.insert(Place { index: at.index + 1, ..at }, l);
             }
             id = d.make_part(&ids);
@@ -289,9 +290,16 @@ impl App {
             }
         });
         t.select(id.into_iter().collect());
+        if let (Some(part), Some(w)) = (id, words) {
+            // 続けて、ボタンの文字を打てるようにする
+            t.enter(part);
+            t.select(vec![w]);
+            self.start_typing();
+            self.tabs[self.cur].typing.iter_mut().for_each(|e| e.leave = true);
+        }
         self.say(
             if label.is_some() {
-                "ボタンにしました。文字はダブルクリックで書き換えられます。見た目は右の「状態」で変えられます"
+                "ボタンにしました。このまま文字を打てます（終わりはEsc）。見た目は右の「状態」で変えられます"
             } else {
                 "ボタンの4つの状態を作りました。右の「状態」で、それぞれの見た目を変えられます"
             }

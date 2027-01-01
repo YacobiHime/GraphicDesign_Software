@@ -198,6 +198,10 @@ impl App {
         let focused = self.keys_ready && ctx.memory(|m| m.has_focus(id)) && self.dialog.is_none();
         if focused {
             self.keys(&ctx);
+            // 最後の作品を、キーで閉じることもある
+            if self.tabs.is_empty() {
+                return;
+            }
         }
         self.pointer(ui, &res, focused);
         if self.tabs.is_empty() {
@@ -1232,6 +1236,9 @@ impl App {
         if empty {
             t.doc = ed.before;
             t.tidy();
+            if ed.leave {
+                t.leave();
+            }
             return;
         }
         if t.doc != ed.before {
@@ -1243,6 +1250,11 @@ impl App {
             if !ed.fresh {
                 self.practiced(0);
             }
+        }
+        if ed.leave
+            && let Some(t) = self.tabs.get_mut(self.cur)
+        {
+            t.leave();
         }
     }
 

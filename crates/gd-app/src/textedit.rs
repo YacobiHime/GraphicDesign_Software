@@ -15,6 +15,8 @@ pub struct TextEditing {
     pub before: Document,
     /// 新しく置いた文字か。空のまま終えたら、なかったことにする
     pub fresh: bool,
+    /// 打ち終えたら、部品の外へ出てその部品を選ぶ。ボタンを作った直後に使う
+    pub leave: bool,
     pub caret: usize,
     /// 選択の反対側の端
     pub anchor: usize,
@@ -41,7 +43,7 @@ pub enum Next {
 
 impl TextEditing {
     pub fn new(id: Id, before: Document, fresh: bool, len: usize) -> Self {
-        TextEditing { id, before, fresh, caret: len, anchor: 0, preedit: None, clause: None, look: None, undo: vec![], redo: vec![], touched: 0.0 }
+        TextEditing { id, before, fresh, leave: false, caret: len, anchor: 0, preedit: None, clause: None, look: None, undo: vec![], redo: vec![], touched: 0.0 }
     }
     pub fn range(&self) -> Range<usize> {
         self.caret.min(self.anchor)..self.caret.max(self.anchor)
