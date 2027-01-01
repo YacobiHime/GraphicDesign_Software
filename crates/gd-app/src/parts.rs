@@ -445,15 +445,19 @@ impl App {
         let Some(p) = l.part().cloned() else { return };
         let id = l.id;
         let pro = self.set.pro;
-        if l.slot().is_some() {
+        let slot = l.slot().is_some();
+        if slot {
             self.slot_props(ui, id, run);
-            return self.link_props(ui, l, run);
-        }
-        section(ui, "部品", None, |ui| {
-            if wide(ui, "中を編集").clicked() {
-                *run = Some(Cmd::EnterPart);
+            if p.states.is_none() {
+                return self.link_props(ui, l, run);
             }
-        });
+        } else {
+            section(ui, "部品", None, |ui| {
+                if wide(ui, "中を編集").clicked() {
+                    *run = Some(Cmd::EnterPart);
+                }
+            });
+        }
         self.link_props(ui, l, run);
         let drop = section(ui, "状態", p.states.is_some().then_some("なくす"), |ui| {
             if p.states.is_none() {
@@ -494,6 +498,27 @@ impl App {
         if drop {
             *run = Some(Cmd::DropStates);
         }
+        if slot {
+            return;
+        }
+        let mut text = false;
+        l.visit(&mut |l| text |= matches!(l.content, Content::Text(_)));
+        if text {
+            section(ui, "ボタンの文字", None, |ui| {
+                let ways = [("画像に入れる", "飾った文字を、見た目のまま出します"), ("HTMLで出す", "画像には入れず、ゲームやページの側で文字を出します")];
+                if let Some(n) = seg(ui, &ways, p.no_text as usize, None) {
+                    self.tabs[self.cur].edit("素材に文字を入れるか", None, |d| d.layer_mut(id).and_then(Layer::part_mut).into_iter().for_each(|p| p.no_text = n == 1));
+                }
+                note(
+                    ui,
+                    if p.no_text {
+                        "文字を後から直せます。Webゲームでは「CSSを付ける」で、文字の色と大きさも出します。"
+                    } else {
+                        "文字の直しが多い時や、いろいろな幅で使う時は「HTMLで出す」が向きます。"
+                    },
+                );
+            });
+        }
         section(ui, "9スライス", None, |ui| {
             if check(ui, "角の形を保って伸ばせるようにする", p.slice.is_some()) {
                 *run = Some(Cmd::Slice);
@@ -518,17 +543,12 @@ impl App {
                     self.tabs[self.cur].edit("伸ばす範囲を変更", None, |d| d.layer_mut(id).and_then(Layer::part_mut).into_iter().for_each(|p| p.slice = Some(n)));
                 }
             }
-            let mut text = false;
-            l.visit(&mut |l| text |= matches!(l.content, Content::Text(_)));
-            if text && check(ui, "素材に文字を入れない", p.no_text) {
-                self.tabs[self.cur].edit("素材に文字を入れるか", None, |d| d.layer_mut(id).and_then(Layer::part_mut).into_iter().for_each(|p| p.no_text = !p.no_text));
-            }
             note(ui, "ゲームで横に伸ばした時の見本：");
             self.stretched_sample(ui, l);
             note(
                 ui,
                 if text && !p.no_text {
-                    "文字も一緒に伸びています。上の「素材に文字を入れない」で防げます。"
+                    "文字も一緒に伸びています。「ボタンの文字」を「HTMLで出す」にすると防げます。"
                 } else {
                     "角がゆがむ時は、キャンバスの緑の線を内側へ動かします。"
                 },

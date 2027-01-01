@@ -50,6 +50,12 @@ impl App {
         v
     }
 
+    /// 書き出す窓で選んでいない素材。部品1つだけの時は、ほかの部品の分も入る。
+    fn left_out(&self, e: &ExportState) -> Vec<Id> {
+        let others = self.game_items(&[]).into_iter().filter(|i| e.only.is_some_and(|s| i.screen != s)).map(|i| i.id);
+        e.off.iter().copied().chain(others).collect()
+    }
+
     pub fn export_game(&mut self, off: &[Id]) {
         let (items, dir, opt, fonts) = (self.game_items(off), self.game_dir(), self.set.game.clone(), self.fonts.clone());
         let Some(t) = self.tab() else { return };
@@ -78,7 +84,8 @@ impl App {
         let close = dialog(ctx, "書き出し", vec2(900.0, 640.0), |ui| {
             egui::Frame::new().inner_margin(16).show(ui, |ui| {
                 App::export_kind(ui, e, self.has_variants());
-                let all = self.game_items(&[]);
+                let mut all = self.game_items(&[]);
+                all.retain(|i| e.only.is_none_or(|s| i.screen == s));
                 if all.is_empty() {
                     ui.add_space(20.0);
                     ui.label(RichText::new("素材がまだありません").font(bold(15.0)));
@@ -117,7 +124,7 @@ impl App {
             });
         });
         if go {
-            self.export_game(&e.off);
+            self.export_game(&self.left_out(e));
         }
         !(go || close)
     }
@@ -134,8 +141,9 @@ impl App {
         for it in all {
             let id = it.id;
             let t = &self.tabs[self.cur];
-            let Some(l) = t.doc.layer(id).cloned() else { continue };
-            let title = t.doc.layer_name(&l);
+            // くり返す模様は、画面がそのまま1つの素材になる
+            let l = t.doc.layer(id).cloned();
+            let Some(title) = l.as_ref().map(|l| t.doc.layer_name(l)).or(t.doc.screen(id).map(|_| "くり返す模様の1ます".into())) else { continue };
             if let std::collections::hash_map::Entry::Vacant(e) = e.pics.entry(id) {
                 if budget > 0 {
                     budget -= 1;
@@ -182,16 +190,19 @@ impl App {
             row.scope_builder(egui::UiBuilder::new().max_rect(name), |ui| new = text_field(ui, ("material", id), &it.name, 230.0, ""));
             if let Some(v) = new.filter(|v| !v.trim().is_empty()) {
                 let v = gd_export::safe_name(&v, &it.name);
-                self.tabs[self.cur].edit("素材のファイル名", None, |d| drop(d.set_export_name(id, &v)));
+                self.tabs[self.cur].edit("素材のファイル名", None, |d| match d.screen_mut(id) {
+                    Some(s) => s.name = v,
+                    None => drop(d.set_export_name(id, &v)),
+                });
             }
             let mut sub = title;
-            if l.part().is_some_and(|p| p.no_text) {
+            if l.as_ref().and_then(Layer::part).is_some_and(|p| p.no_text) {
                 sub += "　文字なし";
             }
-            if self.tabs[self.cur].is_hidden(id) {
+            if l.is_some() && self.tabs[self.cur].is_hidden(id) {
                 sub += "　隠してある物";
             }
-            if !matches!(l.blend, BlendMode::Normal | BlendMode::PassThrough) {
+            if let Some(l) = l.filter(|l| !matches!(l.blend, BlendMode::Normal | BlendMode::PassThrough)) {
                 sub = format!("合成モード「{}」は画像に入りません", l.blend.name());
             }
             let q = ui.painter().with_clip_rect(Rect::from_min_size(at(1, 4.0), vec2(240.0, 20.0)).intersect(ui.clip_rect()));
@@ -231,10 +242,23 @@ impl App {
             g.svg = !g.svg;
         }
         ui.add_enabled_ui(!g.atlas, |ui| {
+            if check(ui, "CSSを付ける（Webゲーム用）", g.css && !g.atlas) {
+                g.css = !g.css;
+            }
             if check(ui, "layout.jsonを付ける", g.json) {
                 g.json = !g.json;
             }
         });
+        if g.css {
+            note(
+                ui,
+                if g.atlas {
+                    "1枚に詰めた画像には、CSSは付きません。"
+                } else {
+                    "ui.cssをページで読み込むと、<button class=\"btn\">の形で使えます。重ねた時や押した時の見た目も入ります。使い方は、一緒に出る見本のページで見られます。"
+                },
+            );
+        }
         note(ui, "SVGは、拡大してもぼやけない形式です。layout.jsonは、素材の位置・大きさ・伸ばせる範囲を、ゲームで読めるように書いたファイルです。");
         ui.add_space(6.0);
         ui.label(RichText::new("保存先").font(bold(13.0)));
@@ -250,7 +274,7 @@ impl App {
     /// 書き出すボタン。押したら`true`。
     fn game_go(&mut self, ui: &mut Ui, e: &ExportState) -> bool {
         let dir = self.game_dir();
-        let list = self.game_items(&e.off);
+        let list = self.game_items(&self.left_out(e));
         let files = gd_export::files(&list, &self.tabs[self.cur].name, &self.set.game);
         let n = files.iter().filter(|f| f.ends_with(".png") || f.ends_with(".svg")).count();
         let over = files.iter().any(|f| dir.join(f).exists());

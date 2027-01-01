@@ -231,7 +231,7 @@ fn every_start_works_and_every_spot_is_known() {
     s.app().show_all_tools(true);
     let id = s.doc().screens[0].layers[0].id;
     for kind in [Kind::Process, Kind::Logo, Kind::Finish, Kind::Parts] {
-        for todo in gd_app::lessons::lessons(kind).iter().flat_map(|l| l.todo).filter(|t| !t.spot.is_empty()) {
+        for todo in gd_app::lessons::lessons(kind).iter().chain(gd_app::lessons::of_pieces()).flat_map(|l| l.todo).filter(|t| !t.spot.is_empty()) {
             // 絵・枠・部品・いくつも選んだ時にだけ出る物
             let source = [
                 include_str!("../src/retouch.rs"),
@@ -245,7 +245,8 @@ fn every_start_works_and_every_spot_is_known() {
                 assert!(source.contains(&format!("section(ui, \"{}\"", todo.spot)), "{}", todo.spot);
                 continue;
             }
-            s.tab().select(vec![id]);
+            // 画面の設定は、何も選んでいない時に出る
+            s.tab().select(if ["背景", "くり返す模様"].contains(&todo.spot) { vec![] } else { vec![id] });
             s.app().heed_all(vec![Act::Show(todo.spot)]);
             s.steps(4);
             let ctx = s.h.ctx.clone();

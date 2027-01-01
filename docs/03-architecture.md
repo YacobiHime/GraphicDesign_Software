@@ -92,6 +92,7 @@ struct Part {
     no_text: bool,                // 素材に文字を入れない
     link: Option<Link>,           // 連動する写しどうしの、同じ番号
     slot: bool,                   // 絵を入れる枠。中の図形の形で、絵を切り抜く
+    pop: [bool; 4],               // 枠の外へ飛び出させる側。左、上、右、下
 }
 ```
 

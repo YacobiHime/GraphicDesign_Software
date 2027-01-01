@@ -1098,6 +1098,11 @@ impl App {
                 }
             });
         });
+        // 模様の部品では、先に出す
+        if s.wrap {
+            self.wrap_props(ui, &s, run);
+        }
+        let t = &mut self.tabs[self.cur];
         if let Some(p) = s.print {
             section(ui, "印刷", None, |ui| {
                 ui.horizontal(|ui| {
@@ -1114,6 +1119,9 @@ impl App {
         self.tilt_props(ui, &s);
         self.stack_box(ui, None);
         self.shape_props(ui, run);
+        if !s.wrap {
+            self.wrap_props(ui, &s, run);
+        }
         self.guide_props(ui, &s, run);
         self.screen_variants(ui, run);
         let t = &mut self.tabs[self.cur];

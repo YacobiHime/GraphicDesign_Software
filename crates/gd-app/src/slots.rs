@@ -9,7 +9,7 @@ use crate::{
     jobs::How,
     state::Tab,
     theme::{bold, icon},
-    widgets::{note, section, wide},
+    widgets::{check, note, section, wide},
 };
 
 /// 画面いっぱいとみなす割合。もう絵が入った背景の枠に、上から置く絵が入ってしまわないようにする
@@ -32,7 +32,7 @@ impl Tab {
     }
     /// `d`に絵を落とした時に、入れる枠。
     pub fn slot_at(&self, d: Point) -> Option<Id> {
-        let s = self.doc.screens.iter().rev().find(|s| s.rect().contains(d))?;
+        let s = self.shown().rev().find(|s| s.rect().contains(d))?;
         let inside = |id: Id| {
             let Some(q) = self.slot_quad(id) else { return false };
             let side = |i: usize| (q[(i + 1) % 4] - q[i]).cross(d - q[i]);
@@ -156,6 +156,35 @@ impl App {
                     }
                 }
             }
+            let now = self.tabs[self.cur].doc.layer(id).and_then(Layer::part).cloned().unwrap_or_default();
+            let t = &mut self.tabs[self.cur];
+            let set = |t: &mut Tab, name: &str, f: &dyn Fn(&mut Part)| t.edit(name, None, |d| d.layer_mut(id).and_then(Layer::part_mut).into_iter().for_each(f));
+            ui.add_space(3.0);
+            ui.label("枠の外へ飛び出させる側");
+            ui.horizontal(|ui| {
+                for (i, name) in ["左", "上", "右", "下"].into_iter().enumerate() {
+                    let b = ui.selectable_label(now.pop[i], name);
+                    b.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, now.pop[i], format!("飛び出す側 {name}")));
+                    if b.clicked() {
+                        set(t, "枠から飛び出す側", &|p| p.pop[i] = !p.pop[i]);
+                    }
+                }
+            });
+            if now.pop.contains(&true) {
+                note(ui, "絵を枠より大きくすると、選んだ側だけが枠の外まで見えます。");
+            }
+            if check(ui, "選んでいない時を白黒にする", now.states.is_some()) {
+                set(t, "選んでいない時を白黒にする", &|p| {
+                    p.states = if p.states.is_some() {
+                        None
+                    } else {
+                        // 白黒のほかは、薄くしない。キャラクターを選ぶ画面などで使う
+                        let off = Look { adjust: Adjust { saturation: 0.0, brightness: 0.85, ..Default::default() }, ..Default::default() };
+                        Some(States { off, ..Default::default() })
+                    };
+                    p.state = State::Normal;
+                });
+            }
             note(ui, "PSDやPNGの絵を、枠の上へドラッグしても入ります。はみ出した所は、枠の形で切り抜きます。");
         });
         if stop {
@@ -167,7 +196,7 @@ impl App {
 /// 空の枠に、案内を重ねる。書き出す絵には入らない。
 pub fn hints(t: &Tab, q: &Painter) {
     let v = t.view;
-    for s in &t.doc.screens {
+    for s in t.shown() {
         for id in t.doc.slots(s.id) {
             if t.slot_is_full(id) || t.is_hidden(id) {
                 continue;

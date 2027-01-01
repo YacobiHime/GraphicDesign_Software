@@ -3,7 +3,10 @@
 use std::collections::HashMap;
 
 use eframe::egui::{Color32, ColorImage, Context, Mesh, Painter, Pos2, Rect, TextureFilter, TextureHandle, TextureOptions, TextureWrapMode, pos2, vec2};
-use gd_core::{Id, Screen, kurbo::Point};
+use gd_core::{
+    Id, Screen,
+    kurbo::{Point, Vec2},
+};
 use gd_render::{Scene, TILE};
 use rayon::prelude::*;
 
@@ -53,13 +56,16 @@ impl Tiles {
         }
     }
 
-    pub fn draw(&mut self, ctx: &Context, painter: &Painter, view: &View, s: &Screen, scene: &Scene) {
+    pub fn draw(&mut self, ctx: &Context, painter: &Painter, view: &View, s: &Screen, shift: Vec2, scene: &Scene, k: u32) {
         let clip = painter.clip_rect();
+        // `k`倍に細かく描いた絵は、その分だけ縮めて貼る
+        let k = k as f64;
+        let zoom = view.zoom / k;
         // 1画素より小さく縮む時は、先に縮めておいた絵を使う
-        let level = (-view.zoom.log2()).floor().clamp(0.0, 12.0) as u32;
-        let smooth = view.zoom < 1.0;
+        let level = (-zoom.log2()).floor().clamp(0.0, 12.0) as u32;
+        let smooth = zoom < 1.0;
         let quad = |x: f64, y: f64, w: f64, h: f64| -> [Pos2; 4] {
-            let o = s.origin();
+            let o = s.origin() + shift;
             [(x, y), (x + w, y), (x + w, y + h), (x, y + h)].map(|(x, y)| view.to_screen(Point::new(x, y) + o))
         };
         let seen = |q: &[Pos2; 4]| Rect::from_points(q).intersects(clip);
@@ -67,7 +73,7 @@ impl Tiles {
             self.draw_checker(ctx, painter, quad(0.0, 0.0, s.width as f64, s.height as f64));
         }
         let (w, h) = scene.size_at(level);
-        let unit = (1u32 << level) as f64;
+        let unit = (1u32 << level) as f64 / k;
         let keys: Vec<(Key, [Pos2; 4])> = (0..h.div_ceil(TILE))
             .flat_map(|y| (0..w.div_ceil(TILE)).map(move |x| (x, y)))
             .map(|(x, y)| {

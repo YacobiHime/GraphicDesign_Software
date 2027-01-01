@@ -246,7 +246,8 @@ impl View {
         (self.rot, self.flip) = (0.0, false);
         // 上に名前、下に「次にできること」を出す余裕を残す
         self.zoom = ((w - 56.0) / b.width()).min((h - 130.0) / b.height()).max(0.01) * self.ppp;
-        self.zoom = self.zoom.clamp(0.02, 4.0);
+        // アイコンやドット絵の小さな画面は、窓の中で見やすい大きさまで広げる
+        self.zoom = self.zoom.clamp(0.02, (640.0 / b.width().max(b.height())).max(4.0) * self.ppp.max(1.0));
         let s = self.zoom / self.ppp;
         self.x = w / 2.0 - b.center().x * s;
         self.y = h / 2.0 - b.center().y * s + 12.0;
@@ -280,6 +281,12 @@ pub struct Tab {
     pub sel: Vec<Id>,
     /// 何も選んでいない時の、作業中の画面
     pub screen: Id,
+    /// 今の画面だけを見せる。UI素材の部品を、1つずつ作る時に使う
+    pub solo: bool,
+    /// くり返す模様の画面を、縦横に並べて見せる
+    pub seam: bool,
+    /// 表示を合わせた時の、画面と見せ方
+    pub(crate) framed: Option<(Id, bool, bool)>,
     /// 中を編集している部品。選んだ物が入っている、一番内側の部品と同じになる
     pub inside: Option<Id>,
     /// 中を編集する間だけ、一覧で開いた部品
@@ -299,6 +306,10 @@ pub struct Tab {
     /// 今見せている作品と、隠した所を薄く見せているレイヤー
     shown: Option<(Document, Option<Id>)>,
     pub scenes: Vec<(Id, Scene)>,
+    /// 絵を描き直した回数
+    pub(crate) drawn_times: u64,
+    /// 小さな部品を拡大した時に見せる、細かい絵
+    pub(crate) fine: Option<crate::fine::Fine>,
     pub tiles: Tiles,
     /// 最後に自動で控えた内容
     pub backed_up: Option<Document>,
@@ -316,6 +327,11 @@ pub struct Tab {
     pub reveal: bool,
 }
 
+/// 見せる画面。`solo`なら`screen`だけ。
+pub fn shown(d: &Document, solo: bool, screen: Id) -> impl DoubleEndedIterator<Item = &Screen> + Clone {
+    d.screens.iter().filter(move |s| !solo || s.id == screen)
+}
+
 impl Tab {
     pub fn new(uid: u64, name: &str, doc: Document, fonts: Arc<Fonts>) -> Self {
         Tab {
@@ -327,6 +343,9 @@ impl Tab {
             doc,
             history: History::new(),
             sel: vec![],
+            solo: false,
+            seam: false,
+            framed: None,
             inside: None,
             opened: vec![],
             target: Target::Fill,
@@ -340,6 +359,8 @@ impl Tab {
             renderer: Renderer::new(fonts),
             shown: None,
             scenes: vec![],
+            drawn_times: 0,
+            fine: None,
             tiles: Tiles::default(),
             backed_up: None,
             restored: None,
@@ -440,6 +461,14 @@ impl Tab {
         }
     }
 
+    /// 今見せている画面。
+    pub fn shown(&self) -> impl DoubleEndedIterator<Item = &Screen> + Clone {
+        shown(&self.doc, self.solo, self.screen)
+    }
+    /// 作業台の座標の点にある、見えている画面。
+    pub fn screen_at(&self, p: Point) -> Option<Id> {
+        self.shown().rev().find(|s| s.rect().contains(p)).map(|s| s.id)
+    }
     pub fn one(&self) -> Option<&Layer> {
         if let [id] = self.sel[..] { self.doc.layer(id) } else { None }
     }
@@ -529,7 +558,7 @@ impl Tab {
         let mut out = vec![];
         match self.inside.and_then(|i| self.doc.layer(i)) {
             Some(l) => go(l.children(), &mut out),
-            None => self.doc.screens.iter().for_each(|s| go(&s.layers, &mut out)),
+            None => self.shown().for_each(|s| go(&s.layers, &mut out)),
         }
         out
     }
@@ -605,7 +634,7 @@ impl Tab {
             }
             None
         }
-        let s = self.doc.screens.iter().rev().find(|s| s.rect().contains(p))?;
+        let s = shown(&self.doc, self.solo, self.screen).rev().find(|s| s.rect().contains(p))?;
         go(&mut self.renderer, &self.doc, &s.layers, p - s.origin(), &touch)
     }
 
@@ -629,6 +658,7 @@ impl Tab {
             }
         }
         self.scenes = new;
+        self.drawn_times += 1;
         self.shown = Some((doc.clone(), self.renderer.ghost));
     }
     pub fn scene(&self, screen: Id) -> Option<&Scene> {
@@ -637,7 +667,7 @@ impl Tab {
     /// 作業台の座標の点の色。
     pub fn color_at(&mut self, p: Point) -> Option<Color> {
         self.refresh();
-        let s = self.doc.screens.iter().rev().find(|s| s.rect().contains(p))?;
+        let s = self.shown().rev().find(|s| s.rect().contains(p))?;
         let q = p - s.origin();
         let [r, g, b, a] = self.scene(s.id)?.pixel(q.x.floor() as i32, q.y.floor() as i32);
         (a > 12).then_some(Color([r, g, b, 255]))
@@ -813,6 +843,8 @@ pub struct Settings {
     pub brush: BrushSet,
     pub air: BrushSet,
     pub eraser: BrushSet,
+    /// ドット絵の筆の大きさ。ますの数
+    pub dot_size: u32,
     /// ブラシで「ふんわり」を選んでいるか
     pub use_air: bool,
     /// 見本帳から選んだブラシと、それを使っているか。`rub`は消しゴム
@@ -868,6 +900,7 @@ impl Default for Settings {
             brush: BrushSet::default(),
             air: BrushSet { size: 80.0, opacity: 60.0, soft: 100.0, steady: 0.0, by_size: false, by_flow: true, ..Default::default() },
             eraser: BrushSet { size: 40.0, steady: 0.0, ..Default::default() },
+            dot_size: 1,
             use_air: false,
             picked: None,
             use_picked: false,

@@ -3,6 +3,7 @@
 use gd_core::{
     kurbo::{Point, Vec2},
     stock::{FIGURES, RAMPS},
+    work::PieceKind,
     *,
 };
 
@@ -455,6 +456,91 @@ fn kit(k: &mut Kit) {
     let talk = k.text("せりふを入れます", [270.0, 842.0], 36.0, 700, solid(NAVY)).align(Align::Center);
     let bubble = k.part("ふきだし", vec![bubble, talk], false, "balloon");
     k.put([tag, bubble]);
+}
+
+// ---- UI素材の、部品1つ
+
+/// 部品1つの、始まりの形。大きさは、スマホの画面でそのまま使える画素数にする。
+pub fn piece(d: &mut Document, kind: PieceKind, font: &str) -> Id {
+    let (w, h) = match kind {
+        PieceKind::Button => (300, 120),
+        PieceKind::Frame => (400, 280),
+        PieceKind::Pattern => (240, 240),
+        PieceKind::Gauge => (360, 80),
+        PieceKind::Icon => (96, 96),
+        PieceKind::Dots => (32, 32),
+        PieceKind::Set => (1200, 1000),
+    };
+    let right = d.screens.iter().map(|s| s.rect().x1).fold(f64::MIN, f64::max);
+    let (pos, id) = if d.screens.is_empty() { ([0, 0], d.new_id()) } else { ([right as i32 + 80, d.screens[0].pos[1]], d.new_id()) };
+    let back = (kind == PieceKind::Pattern).then_some(Color::hex(0xfdf3e7));
+    // 模様は、画面の名前がそのままファイルの名前になる
+    let base = if kind == PieceKind::Pattern { kind.stem().to_owned() } else { kind.name().to_owned() };
+    let name =
+        (1..).map(|n| if kind == PieceKind::Pattern { format!("{base}_{n}") } else { format!("{base}{n}") }).find(|n| d.screens.iter().all(|s| s.name != *n)).unwrap_or_default();
+    d.screens.push(Screen {
+        piece: Some(kind),
+        wrap: kind == PieceKind::Pattern,
+        name,
+        id,
+        pos,
+        width: w,
+        height: h,
+        background: back,
+        print: None,
+        motion: None,
+        guides: Guides::default(),
+        layers: vec![],
+    });
+    let at = d.screens.len() - 1;
+    let mut k = Kit { d: std::mem::replace(d, Document::new("", 1, 1, None)), font: font.into(), at };
+    let made = match kind {
+        PieceKind::Button => {
+            let b = k.round("ボタン", [30.0, 26.0, 240.0, 64.0], 32.0, ramp("紺のボタン")).edge(0xffffff, 3.0).drop(0x0b1030, 0.4, 3.0, 5.0);
+            let light = k.round("つや", [46.0, 32.0, 208.0, 20.0], 10.0, glass(0xffffff, 0.22));
+            let t = k.center("対局開始", [150.0, 58.0], 26.0, 800, solid(0xffffff));
+            let mut b = k.part("ボタン", vec![b, light, t], true, "");
+            if let Some(p) = b.part_mut() {
+                p.slice = Some(Slice { left: 38.0, top: 30.0, right: 38.0, bottom: 30.0 });
+                // 押した時に沈む量も、小さなボタンに合わせる
+                p.states.iter_mut().for_each(|s| s.press.dy = 2.0);
+            }
+            Some(b)
+        }
+        PieceKind::Frame => {
+            let outer = k.round("外側", [20.0, 20.0, 360.0, 240.0], 18.0, grad(0x2b3470, 0x171c4a)).edge(GOLD, 3.0).drop(0x0b1030, 0.35, 4.0, 8.0);
+            let mut inner = k.round("内側の線", [30.0, 30.0, 340.0, 220.0], 11.0, solid(GOLD));
+            if let Content::Shape(s) = &mut inner.content {
+                s.line = Some(1.5);
+            }
+            let mut f = k.part("枠", vec![outer, inner.fade(0.7)], false, "");
+            f.part_mut().into_iter().for_each(|p| p.slice = Some(Slice::even(30.0)));
+            Some(f)
+        }
+        PieceKind::Pattern => {
+            let figures = ["丸い星", "泡", "きらめき"].map(String::from).to_vec();
+            let make = Make::Scatter(Scatter { figures, ways: vec![Way::Solid, Way::Line], count: 12, size: 46.0, vary: 0.6, turn: 0.1, depth: 0.0, flow: Flow::All });
+            let c = Craft { make, seed: 5, at: Xf::default(), w: w as f64, h: h as f64, colors: [0xf2b8a2, 0xf6d9a8, 0xa9cfc4].map(Color::hex).to_vec() };
+            let l = c.folder(&mut k.d, "散らした飾り", font);
+            k.put([l]);
+            None
+        }
+        PieceKind::Gauge => Some(bar(&mut k, "ゲージ", [20.0, 24.0, 320.0, 32.0], 0.7, ramp("体力の棒"), "")),
+        PieceKind::Icon => Some(k.figure("きらめき", "丸い星", [14.0, 14.0, 68.0, 68.0], ramp("金")).edge(0xffffff, 4.0).drop(0x0b1030, 0.4, 3.0, 4.0)),
+        PieceKind::Dots => {
+            let mut l = Layer::new(k.d.new_id(), Content::Paint { px: Default::default() });
+            (l.name, l.crisp) = ("ドット絵".into(), true);
+            Some(l)
+        }
+        PieceKind::Set => None,
+    };
+    if let Some(l) = made {
+        let id = l.id;
+        k.put([l]);
+        k.d.set_export_name(id, kind.stem());
+    }
+    *d = k.d;
+    id
 }
 
 // ---- SNS・Web

@@ -21,6 +21,10 @@ pub enum Kind {
 pub enum Kit {
     Picture,
     Parts,
+    /// くり返す模様。描いた絵も使う
+    Tile,
+    /// ます目に色を置く絵
+    Dots,
     Letter,
     Compose,
     Motion,
@@ -56,6 +60,13 @@ impl Kind {
             Kind::Paint | Kind::Scene => &[],
         }
     }
+    /// 手順の名前。模様は、状態の代わりにつなぎ目を確かめる。
+    pub fn step_name(self, i: usize, piece: Option<PieceKind>) -> &'static str {
+        match (self, i, piece) {
+            (Kind::Parts, 3, Some(PieceKind::Pattern)) => "つなぎ目",
+            _ => self.steps().get(i).map_or("", |s| s.0),
+        }
+    }
     /// まだ作れない作業なら、使えるようになる版。
     pub fn planned(self) -> Option<&'static str> {
         match self {
@@ -85,6 +96,14 @@ impl PieceKind {
     pub const ALL: [PieceKind; 6] = [PieceKind::Button, PieceKind::Frame, PieceKind::Pattern, PieceKind::Gauge, PieceKind::Icon, PieceKind::Dots];
     pub fn name(self) -> &'static str {
         ["ボタン", "枠・窓", "模様", "ゲージ", "アイコン", "ドット絵", "ひと揃い"][self as usize]
+    }
+    /// 使う道具の組
+    pub fn kit(self) -> Kit {
+        match self {
+            PieceKind::Pattern => Kit::Tile,
+            PieceKind::Dots => Kit::Dots,
+            _ => Kit::Parts,
+        }
     }
     /// 書き出すファイルの名前の始まり
     pub fn stem(self) -> &'static str {

@@ -252,8 +252,8 @@ impl App {
         let line = (!self.set.line_fill).then_some(self.set.line_width.max(0.5));
         let color = self.color;
         let t = &mut self.tabs[self.cur];
-        if let Some(s) = t.doc.screens.iter().rev().find(|s| s.rect().contains(first.point())) {
-            t.screen = s.id;
+        if let Some(s) = t.screen_at(first.point()) {
+            t.screen = s;
         }
         let Some(o) = t.doc.screen(t.screen).map(Screen::origin) else { return };
         let at = t.anchor();

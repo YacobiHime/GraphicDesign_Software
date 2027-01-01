@@ -5,6 +5,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use eframe::egui::{Context, OutputCommand};
 use gd_core::{
     kurbo::{Affine, Point, Rect, Vec2},
+    work::PieceKind,
     *,
 };
 use gd_render::Renderer;
@@ -144,6 +145,20 @@ pub enum Cmd {
     Slice,
     MarkExport,
     ExportGame,
+    /// UI素材の部品を1つ足す
+    AddPiece(PieceKind),
+    /// 部品を1つだけ大きく見せる・全部を並べる
+    AllPieces,
+    /// 部品を、スマホ・タブレット・PCの画面に並べて見る
+    Devices,
+    /// 今の部品だけを書き出す
+    ExportPiece,
+    /// 模様を並べて、つなぎ目を見る
+    Seam,
+    /// 絵の端を重ねて、継ぎ目をなくす
+    Seamless,
+    /// 選んだ物の柄を、くり返す1ますの部品にする
+    TilePiece,
     DuplicateScreen,
     /// 囲んだ部分だけ残す・消す・分ける
     RegionKeep,
@@ -321,6 +336,18 @@ pub const COMMANDS: &[Info] = &[
     i(Cmd::Slice, "角の形を保って伸ばせるようにする・やめる", "", "9スライス 9-slice ナインスライス 9パッチ 拡大 枠 ウィンドウ"),
     i(Cmd::MarkExport, "ゲームの素材にする・外す", "", "書き出し 画像 アセット"),
     i(Cmd::ExportGame, "ゲームの素材をまとめて書き出す…", "", "アセット PNG 倍率 @2x アトラス スプライト layout.json"),
+    i(Cmd::AddPiece(PieceKind::Button), "部品を足す：ボタン", "", "UI素材 作る 新しい 追加"),
+    i(Cmd::AddPiece(PieceKind::Frame), "部品を足す：枠・窓", "", "UI素材 作る ウィンドウ パネル 追加"),
+    i(Cmd::AddPiece(PieceKind::Pattern), "部品を足す：くり返す模様", "", "UI素材 背景 パターン タイル シームレス 追加"),
+    i(Cmd::AddPiece(PieceKind::Gauge), "部品を足す：ゲージ", "", "UI素材 体力 HP バー 追加"),
+    i(Cmd::AddPiece(PieceKind::Icon), "部品を足す：アイコン", "", "UI素材 印 マーク 追加"),
+    i(Cmd::AddPiece(PieceKind::Dots), "部品を足す：ドット絵", "", "UI素材 ピクセルアート アイコン 追加"),
+    i(Cmd::AllPieces, "部品をひと揃いで見る・1つだけ見る", "", "UI素材 並べる 全部 一覧 画面"),
+    i(Cmd::Devices, "部品を、スマホ・タブレット・PCで見る", "", "UI素材 Webゲーム レスポンシブ 画面 大きさ 機器 確認"),
+    i(Cmd::ExportPiece, "この部品だけを書き出す…", "", "UI素材 PNG SVG CSS 1つ"),
+    i(Cmd::Seam, "模様を並べて、つなぎ目を見る", "", "パターン くり返し 継ぎ目 シームレス タイル"),
+    i(Cmd::Seamless, "絵の端を重ねて、継ぎ目をなくす", "", "パターン くり返し シームレス タイル 背景"),
+    i(Cmd::TilePiece, "この柄を、くり返す模様の部品にする", "", "パターン タイル 1ます 背景"),
     i(Cmd::DuplicateScreen, "この画面を複製", "", "アートボード コピー"),
     i(Cmd::Tool(Tool::Region), "範囲選択", "M", "投げ縄 なげなわ 選択範囲 マーキー 自由選択 切り抜き トリミング"),
     i(Cmd::RegionKeep, "囲んだ部分だけ残す", "", "切り抜き トリミング クロップ マスク 抜き出す"),
@@ -542,6 +569,19 @@ pub const MENUS: &[(&str, &[Option<Cmd>])] = &[
     (
         "部品",
         &[
+            Some(Cmd::AddPiece(PieceKind::Button)),
+            Some(Cmd::AddPiece(PieceKind::Frame)),
+            Some(Cmd::AddPiece(PieceKind::Pattern)),
+            Some(Cmd::AddPiece(PieceKind::Gauge)),
+            Some(Cmd::AddPiece(PieceKind::Icon)),
+            Some(Cmd::AddPiece(PieceKind::Dots)),
+            Some(Cmd::AllPieces),
+            Some(Cmd::Devices),
+            None,
+            Some(Cmd::Seam),
+            Some(Cmd::Seamless),
+            Some(Cmd::TilePiece),
+            None,
             Some(Cmd::MakePart),
             Some(Cmd::MakeButton),
             Some(Cmd::Slot),
@@ -557,6 +597,7 @@ pub const MENUS: &[(&str, &[Option<Cmd>])] = &[
             Some(Cmd::DropStates),
             None,
             Some(Cmd::MarkExport),
+            Some(Cmd::ExportPiece),
             Some(Cmd::ExportGame),
         ],
     ),
@@ -827,6 +868,11 @@ impl App {
             }
             Cmd::Unlink => one.is_some_and(|l| !t.linked(l.id).is_empty()),
             Cmd::LeavePart => t.inside.is_some(),
+            Cmd::AllPieces => t.doc.screens.len() > 1,
+            Cmd::Devices => t.doc.screens.iter().any(|s| s.piece.is_some()),
+            Cmd::ExportPiece => t.doc.screen(t.screen).is_some_and(|s| !s.layers.is_empty()),
+            Cmd::Seam | Cmd::Seamless => t.doc.screen(t.screen).is_some_and(|s| s.wrap),
+            Cmd::TilePiece => self.tile_to_take().is_some(),
             Cmd::Slice => one.is_some() && !is_text,
             Cmd::Slot => t.slot_selected().is_some() || one.is_some_and(|l| matches!(l.content, Content::Shape(_))),
             Cmd::SlotSwap => t.slot_selected().is_some(),
@@ -973,6 +1019,7 @@ impl App {
                 return self.dialog = Some(Dialog::Export(crate::dialogs::ExportState::new(self)));
             }
             Cmd::ExportGame => return self.dialog = Some(Dialog::Export(crate::dialogs::ExportState::game())),
+            Cmd::AddPiece(_) | Cmd::AllPieces | Cmd::Devices | Cmd::ExportPiece | Cmd::Seam | Cmd::Seamless | Cmd::TilePiece => return self.run_piece(c),
             Cmd::MakePart | Cmd::MakeButton | Cmd::DropStates | Cmd::SetState(_) | Cmd::EnterPart | Cmd::LeavePart | Cmd::Slice | Cmd::MarkExport => return self.run_part(c),
             Cmd::LinkCopy | Cmd::LinkCopyTo(_) | Cmd::LinkSame | Cmd::Unlink => return self.run_link(c),
             Cmd::Join(_) | Cmd::ToShape(_) => return self.run_shapes(c),

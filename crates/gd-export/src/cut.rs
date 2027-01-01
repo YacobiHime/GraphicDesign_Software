@@ -5,6 +5,7 @@ use std::sync::Arc;
 use gd_core::{
     BlendMode, Content, Document, Effects, Id, Layer, Slice, State,
     kurbo::{Point, Rect},
+    work::PieceKind,
 };
 use gd_render::Renderer;
 use gd_text::Fonts;
@@ -177,7 +178,14 @@ pub fn cut(doc: &Document, item: &Item, scales: &[u32], fonts: &Arc<Fonts>) -> O
     if (all[2] as i64 - all[0] as i64) > LIMIT || (all[3] as i64 - all[1] as i64) > LIMIT {
         return None;
     }
-    let rect = plain.iter().filter_map(|s| trim(&s.cut(all), all)).reduce(union)?;
+    let mut rect = plain.iter().filter_map(|s| trim(&s.cut(all), all)).reduce(union)?;
+    let mut outer = outer;
+    // ドット絵は、並べた時に大きさがそろうよう、紙の余白も残す
+    let paper = [0, 0, size[0] as i32, size[1] as i32];
+    if l.crisp && union(rect, paper) == paper && doc.place(item.id).and_then(|p| doc.screen(p.screen)).is_some_and(|s| s.piece == Some(PieceKind::Dots)) {
+        rect = paper;
+        outer = Rect::new(0.0, 0.0, size[0] as f64, size[1] as f64);
+    }
     let [w, h] = [rect[2] - rect[0], rect[3] - rect[1]];
 
     let slice = l.part().and_then(|p| p.slice);

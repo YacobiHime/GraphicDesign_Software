@@ -167,7 +167,7 @@ impl App {
         }
         let t = &mut self.tabs[self.cur];
         let reach = 5.0 * t.view.ppp / t.view.zoom;
-        let s = t.doc.screens.iter().rev().find(|s| !s.guides.is_empty() && s.rect().inflate(reach, reach).contains(d))?;
+        let s = t.shown().rev().find(|s| !s.guides.is_empty() && s.rect().inflate(reach, reach).contains(d))?;
         let p = d - s.origin();
         let best = |list: &[f64], v: f64| list.iter().enumerate().map(|(i, g)| (i, (g - v).abs())).filter(|g| g.1 <= reach).min_by(|a, b| a.1.total_cmp(&b.1));
         let (x, y) = (best(&s.guides.x, p.x), best(&s.guides.y, p.y));
@@ -189,7 +189,7 @@ impl App {
         }
         let t = &self.tabs[self.cur];
         let v = &t.view;
-        for s in &t.doc.screens {
+        for s in t.shown() {
             let o = s.origin();
             let (w, h) = (s.width as f64, s.height as f64);
             let down = s.guides.x.iter().map(|&x| [Point::new(x, 0.0), Point::new(x, h)]);

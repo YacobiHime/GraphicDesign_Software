@@ -1,5 +1,6 @@
 //! キャンバス。押す・引く・選ぶ、の動きと、枠やつまみの表示。
 
+mod dots;
 mod paint;
 mod pen;
 mod region;
@@ -180,7 +181,11 @@ impl App {
             }
             (t.view.origin, t.view.size, t.view.ppp) = (rect.min, rect.size(), ctx.pixels_per_point() as f64);
             if let Some(what) = t.view.fit.take() {
-                let b = what.and_then(|i| t.doc.screen(i).map(Screen::rect)).or_else(|| t.doc.screens.iter().map(Screen::rect).reduce(|a, b| a.union(b)));
+                let b = what.and_then(|i| t.doc.screen(i).map(Screen::rect)).or_else(|| {
+                    // 模様を並べている時は、まわりの分も入れる
+                    let around = |s: &Screen| if t.seam && s.wrap && t.solo { s.rect().inflate(s.width as f64, s.height as f64) } else { s.rect() };
+                    t.shown().map(around).reduce(|a, b| a.union(b))
+                });
                 b.into_iter().for_each(|b| t.view.fit(b));
             }
         }
@@ -214,18 +219,37 @@ impl App {
         let t = &mut self.tabs[self.cur];
         t.renderer.ghost = t.one().filter(|l| back && l.mask.is_some()).map(|l| l.id);
         t.refresh();
+        t.sharpen(&self.fonts);
         let q = ui.painter_at(rect);
         {
             let t = &mut self.tabs[self.cur];
             t.tiles.begin();
-            for s in &t.doc.screens {
+            let mut fine = t.fine.take();
+            fine.iter_mut().for_each(|f| f.tiles.begin());
+            for s in crate::state::shown(&t.doc, t.solo, t.screen) {
                 if let Some((_, scene)) = t.scenes.iter().find(|(i, _)| *i == s.id) {
-                    t.tiles.draw(&ctx, &q, &t.view, s, scene);
+                    let (tiles, scene, k) = match &mut fine {
+                        Some(f) => {
+                            let k = f.k();
+                            (&mut f.tiles, &f.scene, k)
+                        }
+                        None => (&mut t.tiles, scene, 1),
+                    };
+                    if t.seam && s.wrap && (t.solo || t.doc.screens.len() == 1) {
+                        let (w, h) = (s.width as f64, s.height as f64);
+                        for (x, y) in (-1..2).flat_map(|y| (-1..2).map(move |x| (x, y))).filter(|a| *a != (0, 0)) {
+                            tiles.draw(&ctx, &q, &t.view, s, kurbo::Vec2::new(x as f64 * w, y as f64 * h), scene, k);
+                        }
+                    }
+                    tiles.draw(&ctx, &q, &t.view, s, kurbo::Vec2::ZERO, scene, k);
                 }
             }
             t.tiles.end();
+            fine.iter_mut().for_each(|f| f.tiles.end());
+            t.fine = fine;
         }
         self.work = rect;
+        self.dot_grid(&q);
         self.dim_outside(ui, &q);
         crate::slots::hints(&self.tabs[self.cur], &q);
         self.overlay(ui, &q);
@@ -535,7 +559,7 @@ impl App {
             }
             // 線は重ねて描くので、下の色ではなく、画面の色で決める。画面に色がなければ、最初の1回だけ決める
             Tool::Pen | Tool::Brush => {
-                let back = t.doc.screens.iter().rev().find(|s| s.rect().contains(d)).and_then(|s| s.background);
+                let back = t.shown().rev().find(|s| s.rect().contains(d)).and_then(|s| s.background);
                 if back.is_some() || !std::mem::replace(&mut t.drawn, true) {
                     let under = back.or_else(|| t.color_at(d));
                     self.first_color(under);
@@ -571,13 +595,13 @@ impl App {
                     return self.begin(pos, d, Kind::Guide(g));
                 }
                 let t = &mut self.tabs[self.cur];
-                let hit = t.doc.screens.iter().rev().find(|s| s.rect().contains(d)).map(|s| s.id);
+                let hit = t.shown().rev().find(|s| s.rect().contains(d)).map(|s| s.id);
                 if let Some(id) = label_at(t, pos).or(hit) {
                     t.inside = None;
                     t.select(vec![]);
                     t.screen = id;
                     let Some(box0) = t.doc.screen(id).map(Screen::rect) else { return };
-                    let others = t.doc.screens.iter().filter(|s| s.id != id).map(Screen::rect).collect();
+                    let others = t.shown().filter(|s| s.id != id).map(Screen::rect).collect();
                     self.begin(pos, d, Kind::MoveScreen { id, box0, others });
                 } else {
                     self.begin(pos, d, Kind::Screen { id: None });
@@ -629,8 +653,8 @@ impl App {
                     t.select(vec![]);
                 }
             }
-            if let Some(s) = t.doc.screens.iter().rev().find(|s| s.rect().contains(d)) {
-                t.screen = s.id;
+            if let Some(s) = t.screen_at(d) {
+                t.screen = s;
             }
             let keep = t.sel.clone();
             return self.begin(pos, d, Kind::Band { keep, else_select: None, area: None });
@@ -834,8 +858,8 @@ impl App {
                 let r = if m.shift && self.shape >= SHAPES.len() { rect_like(from, d, new.w, new.h) } else { r };
                 let (w, h) = (r.width().round().max(1.0), r.height().round().max(1.0));
                 let i = *id.get_or_insert_with(|| {
-                    if let Some(s) = t.doc.screens.iter().rev().find(|s| s.rect().contains(g.start)) {
-                        t.screen = s.id;
+                    if let Some(s) = t.screen_at(g.start) {
+                        t.screen = s;
                     }
                     let at = t.anchor();
                     let i = t.doc.new_id();
@@ -953,7 +977,7 @@ impl App {
                 let id = id.unwrap_or_else(|| {
                     // 押しただけの時は、ちょうどよい大きさで置く
                     let round = SHAPES.get(self.shape).is_some_and(|s| s.3);
-                    let s = t.doc.screens.iter().rev().find(|s| s.rect().contains(g.start)).or(t.doc.screen(t.screen)).cloned();
+                    let s = t.shown().rev().find(|s| s.rect().contains(g.start)).or(t.doc.screen(t.screen)).cloned();
                     let Some(s) = s else { return 0 };
                     t.screen = s.id;
                     let h = (s.width.min(s.height) as f64 * 0.2).round().max(8.0);
@@ -1090,7 +1114,7 @@ impl App {
                 }
                 if self.hover.is_some() { CursorIcon::Move } else { CursorIcon::Default }
             }
-            Tool::Screen if self.tabs[self.cur].doc.screens.iter().any(|s| s.rect().contains(d)) => CursorIcon::Move,
+            Tool::Screen if self.tabs[self.cur].shown().any(|s| s.rect().contains(d)) => CursorIcon::Move,
             Tool::Region if self.tabs[self.cur].region.as_ref().is_some_and(|r| kurbo::Shape::contains(&r.path, d)) => CursorIcon::Move,
             Tool::Pen if self.tabs[self.cur].drawing.is_none() && self.grab_at(pos).is_some() => CursorIcon::Move,
             _ => CursorIcon::Crosshair,
@@ -1126,6 +1150,9 @@ impl App {
     }
 
     fn fill_at(&mut self, d: Point) {
+        if self.fill_dots(d) {
+            return;
+        }
         let color = self.color;
         let t = &mut self.tabs[self.cur];
         match t.hit(d) {
@@ -1140,7 +1167,7 @@ impl App {
             }
             Some(_) => self.say("絵は塗りつぶせません。文字か図形、または画面の背景をクリックしてください".into()),
             None => {
-                if let Some(s) = t.doc.screens.iter().rev().find(|s| s.rect().contains(d)).map(|s| s.id) {
+                if let Some(s) = t.screen_at(d) {
                     t.edit("画面の背景を塗る", None, |doc| doc.screen_mut(s).into_iter().for_each(|s| s.background = Some(color)));
                     t.screen = s;
                 }
@@ -1183,7 +1210,7 @@ impl App {
         let color = self.color;
         let t = &mut self.tabs[self.cur];
         self.typing_before = Some(t.doc.clone());
-        if let Some(s) = t.doc.screens.iter().rev().find(|s| s.rect().contains(at)).map(|s| s.id) {
+        if let Some(s) = t.screen_at(at) {
             if t.sel.last().and_then(|&i| t.doc.place(i)).is_some_and(|p| p.screen != s) {
                 t.sel.clear();
             }
@@ -1348,7 +1375,7 @@ impl App {
         let t = &mut self.tabs[self.cur];
         let v = t.view;
         let line = |pts: &[Point; 4], pen: Pen| q.add(Draw::closed_line(pts.iter().map(|&p| v.to_screen(p)).collect(), pen));
-        for s in &t.doc.screens {
+        for s in crate::state::shown(&t.doc, t.solo, t.screen) {
             let on = s.id == t.screen && t.sel.is_empty();
             let r = s.rect();
             let c = [Point::new(r.x0, r.y0), Point::new(r.x1, r.y0), Point::new(r.x1, r.y1), Point::new(r.x0, r.y1)];
@@ -1360,7 +1387,22 @@ impl App {
                 let c = [Point::new(r.x0, r.y0), Point::new(r.x1, r.y0), Point::new(r.x1, r.y1), Point::new(r.x0, r.y1)];
                 line(&c, Pen::new(1.0, Color32::from_rgb(235, 80, 80)));
             }
-            let g = q.layout_no_wrap(format!("{}　{}×{}", s.name, s.width, s.height), if on { bold(13.0) } else { font(13.0) }, if on { p.acc } else { p.ink });
+            // 右隣の画面の名前に重ならない長さにする
+            let scale = v.zoom / v.ppp;
+            let near = crate::state::shown(&t.doc, t.solo, t.screen)
+                .map(Screen::rect)
+                .filter(|n| n.x0 > r.x0 && (n.y0 - r.y0).abs() * scale < 20.0)
+                .map(|n| ((n.x0 - r.x0) * scale - 8.0) as f32)
+                .fold(f32::INFINITY, f32::min);
+            let (face, ink) = if on { (bold(13.0), p.acc) } else { (font(13.0), p.ink) };
+            let full = q.layout_no_wrap(format!("{}　{}×{}", s.name, s.width, s.height), face.clone(), ink);
+            let g = if full.size().x <= near {
+                full
+            } else {
+                let mut job = egui::text::LayoutJob::single_section(s.name.clone(), egui::TextFormat::simple(face, ink));
+                job.wrap = egui::text::TextWrapping::truncate_at_width(near.max(0.0));
+                q.layout_job(job)
+            };
             let at = v.to_screen(if v.flip { c[1] } else { c[0] });
             let turn = eframe::emath::Rot2::from_angle((v.rot as f32).to_radians());
             q.add(eframe::epaint::TextShape::new(at + turn * vec2(1.0, -g.size().y - 5.0), g, p.ink).with_angle((v.rot as f32).to_radians()));
@@ -1570,7 +1612,7 @@ impl App {
         let own = SRect::from_points(&c.map(|p| t.view.to_screen(p)));
         // 一番じゃまにならない場所を選ぶ
         let mut others = vec![];
-        t.doc.screens.iter().for_each(|s| {
+        t.shown().for_each(|s| {
             s.layers.iter().for_each(|l| {
                 l.visit(&mut |l| {
                     if !l.floats() && !l.is_folder() && l.visible && !ids.contains(&l.id) {
@@ -1794,7 +1836,7 @@ impl App {
 
 /// 画面の名前を押したか。
 fn label_at(t: &crate::state::Tab, pos: Pos2) -> Option<Id> {
-    t.doc.screens.iter().find_map(|s| {
+    t.shown().find_map(|s| {
         let r = s.rect();
         let at = t.view.to_screen(if t.view.flip { Point::new(r.x1, r.y0) } else { Point::new(r.x0, r.y0) });
         let turn = eframe::emath::Rot2::from_angle((t.view.rot as f32).to_radians()).inverse();

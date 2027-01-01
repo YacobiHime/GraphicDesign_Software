@@ -9,7 +9,7 @@ use gd_core::{
     *,
 };
 
-use super::{Drag, Kind};
+use super::{Drag, Kind, dots::Dots};
 use crate::{
     App,
     commands::Cmd,
@@ -28,6 +28,8 @@ pub(super) struct Stroke {
     /// Shiftを押しながら押して、前の終わりから真っすぐつないだか
     straight: bool,
     started: bool,
+    /// ドット絵なら、色を置くますと、描く先の画素への変形
+    dots: Option<(Dots, Affine)>,
     last: Option<Tip>,
     /// 始める前に選んでいた物
     sel: Vec<Id>,
@@ -111,6 +113,7 @@ impl App {
                 (On::Mask { before: mask.hide.clone(), now: (*mask.hide).clone(), back: self.back }, m)
             }
         };
+        let crisp = l.crisp && l.paint().is_some();
         let limit = m.inverse().transform_rect_bbox(area.inflate(MARGIN, MARGIN));
         let limit = [limit.x0, limit.y0, limit.x1, limit.y1].map(|v| v.clamp(-60000.0, 60000.0) as i32);
         let mut trace = Trace::new(origin * m, b.soft / 100.0, b.steady / 100.0, limit).on_paper(b.grain / 100.0, b.size);
@@ -120,7 +123,13 @@ impl App {
         // Shiftを押しながら押すと、前に描き終えた所から真っすぐつなぐ
         let from = self.last_tip.filter(|l| shift && (l.0, l.1) == (t.uid, id)).map(|l| l.2);
         from.into_iter().for_each(|f| trace.line(f));
-        let stroke = Stroke { id, trace, on, straight: from.is_some(), started: false, last: None, sel };
+        let dots = crisp.then(|| {
+            let to = (origin * m).inverse();
+            let mut dots = Dots::default();
+            dots.start(from.map(|f| crate::pieces::cell(to * f.at)));
+            (dots, to)
+        });
+        let stroke = Stroke { id, trace, on, straight: from.is_some(), started: false, dots, last: None, sel };
         self.drag = Some(Drag { before, start: d, from: pos, moved: false, kind: Kind::Brush(Box::new(stroke)) });
     }
 
@@ -128,8 +137,7 @@ impl App {
     fn paint_target(&mut self, d: Point) -> Option<Id> {
         let t = &mut self.tabs[self.cur];
         let near = |s: &&Screen| s.rect().inflate(MARGIN, MARGIN).contains(d);
-        let screens = &t.doc.screens;
-        let under = screens.iter().rev().find(|s| s.rect().contains(d)).or(t.doc.screen(t.screen).filter(near)).or(screens.iter().rev().find(near));
+        let under = t.shown().rev().find(|s| s.rect().contains(d)).or(t.doc.screen(t.screen).filter(near)).or(t.shown().rev().find(near));
         let Some(screen) = under.map(|s| s.id) else {
             self.say("画面の中に描いてください".into());
             return None;
@@ -149,7 +157,8 @@ impl App {
             at = Place { screen, parent: None, index: usize::MAX };
         }
         let id = t.doc.new_id();
-        t.doc.insert(at, Layer::new(id, Content::Paint { px: Arc::default() }));
+        let crisp = t.doc.screen(screen).is_some_and(|s| s.piece == Some(work::PieceKind::Dots));
+        t.doc.insert(at, Layer { crisp, ..Layer::new(id, Content::Paint { px: Arc::default() }) });
         t.select(vec![id]);
         Some(id)
     }
@@ -250,6 +259,7 @@ impl App {
         let Some(started) = self.drag.as_ref().and_then(|g| if let Kind::Brush(s) = &g.kind { Some(s.started) } else { None }) else { return };
         let list = self.samples(ctx, started);
         let (b, view) = (self.brush(), self.tabs[self.cur].view);
+        let size = self.set.dot_size.clamp(1, 64) as i32;
         let Some(Drag { kind: Kind::Brush(s), moved, .. }) = &mut self.drag else { return };
         *moved = true;
         for (pos, force) in list {
@@ -259,7 +269,9 @@ impl App {
             s.started = true;
             let p = force.map_or(1.0, |f| f.clamp(0.0, 1.0) as f64);
             let tip = Tip { at: view.to_doc(pos), size: b.size * if b.by_size { p } else { 1.0 }, flow: if b.by_flow { p } else { 1.0 } };
-            if s.straight {
+            if let Some((dots, to)) = &mut s.dots {
+                dots.line_to(*to * tip.at, size);
+            } else if s.straight {
                 s.trace.line(tip)
             } else {
                 s.trace.push(tip)
@@ -287,7 +299,9 @@ impl App {
         let k = (b.opacity / 100.0) as f32;
         match (&mut s.on, &mut l.content, &mut l.mask) {
             (On::Paint { before, now }, Content::Paint { px }, _) => {
-                if erase {
+                if let Some((dots, _)) = &s.dots {
+                    dots.apply(now, (!erase).then_some(color));
+                } else if erase {
                     s.trace.apply(before, now, brush::erase(k))
                 } else {
                     s.trace.apply(before, now, brush::paint(color, k))
@@ -341,6 +355,9 @@ impl App {
             _ => None,
         };
         let Some(at) = at else { return };
+        if self.dot_ring(q, at) {
+            return;
+        }
         let v = &self.tabs[self.cur].view;
         let r = (self.brush().size * v.zoom / v.ppp / 2.0) as f32;
         if r >= 3.0 {

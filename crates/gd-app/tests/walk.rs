@@ -587,3 +587,51 @@ fn walk_with_decor() {
     s.app().book = None;
     s.shot("点線");
 }
+
+/// UI素材を、部品ごとに作る。
+#[test]
+#[ignore = "人が見るための絵を作る"]
+fn walk_with_pieces() {
+    use gd_app::hub::{Act, Place};
+    let Some((mut s, data)) = begin(vec2(1440.0, 900.0), "pieces") else { return };
+    s.app().set.work_dir = Some(data.path().join("作業"));
+    s.app().set.coach = Place::Side;
+    s.press("UI素材を作る");
+    s.shot("始め方");
+    s.press("この設定で始める");
+    s.wait("保存", |a| a.jobs.saving == 0);
+    s.shot("ボタン");
+    for k in ["枠・窓", "模様", "ゲージ", "アイコン", "ドット絵"] {
+        s.press("＋ 部品を足す");
+        if k == "枠・窓" {
+            s.shot("足す");
+        }
+        s.press(&format!("足す {k}"));
+        s.shot(k.split('・').next().unwrap());
+    }
+    s.press("部品 pattern_1");
+    s.app().heed_all(vec![Act::Next, Act::Next]);
+    s.shot("つなぎ目");
+    s.press("ひと揃いで見る");
+    s.shot("ひと揃い");
+    s.press("部品 ボタン1");
+    s.press("この見た目を、ほかにも使う");
+    s.shot("見た目を写す");
+    s.press("見た目を写す 枠・窓1");
+    s.press("部品 枠・窓1");
+    let id = s.doc().screens[1].layers[0].id;
+    s.tab().select(vec![id]);
+    s.shot("写した枠");
+    s.press("スマホ・タブレット・PCで見る");
+    s.shot("機器");
+    s.press("部品 ドット絵1");
+    s.app().color = gd_core::Color::hex(0xd94a4a);
+    for (y, x0, x1) in [(8, 8, 12), (8, 18, 22), (9, 6, 14), (9, 16, 24), (10, 5, 25), (11, 5, 25), (12, 6, 24), (13, 7, 23), (14, 9, 21), (15, 11, 19), (16, 13, 17)] {
+        let o = s.doc().screens.iter().find(|s| s.name == "ドット絵1").unwrap().origin() - s.doc().screens[0].origin();
+        s.drag([x0 as f64 + 0.5 + o.x, y as f64 + 0.5 + o.y], [x1 as f64 + 0.5 + o.x, y as f64 + 0.5 + o.y]);
+    }
+    s.shot("ドット絵を描く");
+    s.press("まとめて書き出す…");
+    s.steps(60);
+    s.shot("書き出し");
+}

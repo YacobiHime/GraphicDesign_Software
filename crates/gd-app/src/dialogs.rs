@@ -54,6 +54,8 @@ pub struct ExportState {
     pub game: bool,
     /// 書き出さない素材
     pub off: Vec<Id>,
+    /// この画面の素材だけを書き出す
+    pub only: Option<Id>,
     /// 素材の見本。中身が空ならNone
     pub pics: HashMap<Id, Option<Pic>>,
     /// 差分の組み合わせを書き出すか

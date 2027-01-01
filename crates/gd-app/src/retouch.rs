@@ -20,7 +20,9 @@ impl App {
         let sub = pal(ui).sub;
         match self.tool {
             Tool::Brush | Tool::Eraser => {
-                self.brush_choice(ui);
+                if !self.on_dots() {
+                    self.brush_choice(ui);
+                }
                 if self.tool == Tool::Brush {
                     ui.label(RichText::new("色").color(sub));
                     chip(ui, &Fill::Solid(self.color), false, "ブラシ");
@@ -114,6 +116,12 @@ impl App {
     }
 
     fn brush_bars(&mut self, ui: &mut Ui, width: f32) {
+        if self.on_dots() {
+            if let Some(v) = Bar::new("筆の大きさ", 1.0..=8.0, "ます").width(width).show(ui, self.set.dot_size as f64) {
+                self.set.dot_size = v.round().clamp(1.0, 64.0) as u32;
+            }
+            return;
+        }
         let b = self.brush();
         if let Some(v) = Bar::new("大きさ", 1.0..=if b.size > 100.0 { BRUSH_MAX } else { 120.0 }, "px").width(width).show(ui, b.size) {
             self.brush_mut().size = v.clamp(1.0, BRUSH_MAX);
@@ -142,6 +150,9 @@ impl App {
         });
         section(ui, &title, None, |ui| {
             self.brush_bars(ui, 0.0);
+            if self.on_dots() {
+                return note(ui, "1ますずつ、はっきりした色を置きます。「塗り」で、囲んだ所をまとめて塗れます。");
+            }
             let b = self.brush();
             if let Some(v) = Bar::new("手ブレを抑える", 0.0..=100.0, "%").show(ui, b.steady) {
                 self.brush_mut().steady = v.clamp(0.0, 100.0);
@@ -500,6 +511,28 @@ impl App {
             && let Some(v) = Bar::new("ぼかしの強さ", 0.5..=(b * 2.0).max(60.0).round(), "px").step(0.5).show(ui, b)
         {
             self.tabs[self.cur].edit_sel("ぼかし", Some("blur"), |l| l.effects.blur = v.clamp(0.1, 500.0));
+        }
+        let t = &mut self.tabs[self.cur];
+        if matches!(l.content, Content::Shape(_)) {
+            if check(ui, "すりガラスにする", l.effects.glass.is_some()) {
+                t.edit_sel("すりガラス", None, |l| {
+                    l.effects.glass = if l.effects.glass.is_some() { None } else { Some(16.0) };
+                    // 塗りが濃いままだと、後ろが見えない
+                    l.fill = if l.effects.glass.is_some() { l.fill.min(0.45) } else { 1.0 };
+                });
+            }
+            if let Some(g) = l.effects.glass {
+                if let Some(v) = Bar::new("後ろのぼけ", 1.0..=(g * 2.0).max(40.0).round(), "px").show(ui, g) {
+                    t.edit_sel("すりガラス", Some("glass"), |l| l.effects.glass = Some(v.clamp(0.5, 300.0)));
+                }
+                if let Some(v) = Bar::new("塗りの濃さ", 0.0..=100.0, "%").show(ui, l.fill * 100.0) {
+                    t.edit_sel("塗りの濃さ", Some("glass fill"), |l| l.fill = (v / 100.0).clamp(0.0, 1.0));
+                }
+                note(ui, "下にある絵が、ぼけて見えます。画像だけで書き出すと、後ろのぼけは入りません。Webゲームでは「CSSを付ける」で、ページの上でもぼけます。");
+            }
+        }
+        if matches!(l.content, Content::Image { .. } | Content::Paint { .. }) && check(ui, "ドット絵（角をぼかさない）", l.crisp) {
+            t.edit_sel("ドット絵", None, |l| l.crisp = !l.crisp);
         }
     }
 }

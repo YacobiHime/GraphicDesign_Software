@@ -14,7 +14,7 @@ use eframe::egui::{
     ViewportCommand, ViewportId, WindowLevel, pos2, vec2,
 };
 use gd_core::{
-    work::{Kind, Kit, Mark, Material, Work},
+    work::{Kind, Kit, Mark, Material, PieceKind, Work},
     *,
 };
 use gd_io::workspace;
@@ -26,6 +26,7 @@ use crate::{
     dialogs::{card, text_in},
     jobs::{How, Msg, file_name, stem},
     lessons::{Lesson, knack, lesson, lessons},
+    pieces::Row,
     state::{TOOLS, Tool, tool_info},
     templates::{TEMPLATES, paper},
     theme::{bold, checker, font, icon, pal},
@@ -66,6 +67,13 @@ pub enum Act {
     LineUp,
     Slim,
     Top,
+    /// 部品を選ぶ・足す・1つだけ書き出す・全部を書き出す
+    Piece(Id),
+    AddPiece(PieceKind),
+    ExportPiece(Id),
+    ExportPieces,
+    /// 今の部品の見た目を、この部品に写す
+    GiveLook(Id),
     Key(Key, Modifiers),
 }
 
@@ -87,6 +95,11 @@ pub struct Sight {
     tool: Option<Tool>,
     /// 選んでいる処理
     made: Option<Made>,
+    /// UI素材の部品と、選んでいる部品の種類
+    rows: Vec<Row>,
+    piece: Option<(Id, PieceKind)>,
+    /// 部品を1つだけ見せているか
+    solo: bool,
     /// 書き出しフォルダの中の、ファイルの数
     outs: usize,
     slim: bool,
@@ -99,6 +112,10 @@ pub struct Hub {
     sight: Sight,
     pub acts: Vec<Act>,
     query: String,
+    /// 足す部品の一覧を開いているか
+    adding: bool,
+    /// 見た目を写す相手を選んでいるか
+    giving: bool,
     /// 最後に見た、案内の窓の場所と大きさ
     seen: (Option<Pos2>, Option<egui::Vec2>),
 }
@@ -163,18 +180,26 @@ enum From {
     /// 幅と高さのmm
     Paper(f64, f64),
     Template(&'static str),
+    /// 部品1つ
+    Piece(PieceKind),
     /// 選んだ絵
     Files,
 }
 type Choice = (&'static str, &'static str, From);
 
 const PARTS: &[Choice] = &[
-    ("まっさらな所から", "背景は透明。ボタン1つ、模様1つだけを作る時にも", From::Blank(1200, 1000)),
-    ("ボタンと枠のセット", "できている物の、色や文字を変えて作ります", From::Template("ボタンと枠のセット")),
-    ("体力の棒と操作の表示", "ゲーム中の画面に重ねる部品です", From::Template("体力の棒と操作の表示")),
-    ("会話画面", "名前と文章の窓、小さなボタン", From::Template("会話画面")),
-    ("メニュー画面", "項目の一覧、持ち物のます目", From::Template("メニュー画面")),
-    ("タイトル画面", "題名とボタン、背景の絵の枠", From::Template("タイトル画面")),
+    ("ボタン", "4つの状態と、伸ばせる形", From::Piece(PieceKind::Button)),
+    ("枠・窓", "会話の窓、お知らせの枠", From::Piece(PieceKind::Frame)),
+    ("くり返す模様", "背景に敷きつめる1ます", From::Piece(PieceKind::Pattern)),
+    ("ゲージ", "体力や残り時間の棒", From::Piece(PieceKind::Gauge)),
+    ("アイコン", "印、しるし、飾り", From::Piece(PieceKind::Icon)),
+    ("ドット絵", "ます目に色を置いて描く", From::Piece(PieceKind::Dots)),
+    ("まっさらな所から", "背景は透明。自由に並べる", From::Blank(1200, 1000)),
+    ("ボタンと枠のセット", "できている物を変えて作る", From::Template("ボタンと枠のセット")),
+    ("体力の棒と操作の表示", "ゲーム中に重ねる部品", From::Template("体力の棒と操作の表示")),
+    ("会話画面", "名前と文章の窓、ボタン", From::Template("会話画面")),
+    ("メニュー画面", "一覧、持ち物のます目", From::Template("メニュー画面")),
+    ("タイトル画面", "題名とボタン、絵の枠", From::Template("タイトル画面")),
 ];
 const LOGO: &[Choice] = &[
     ("横長", "タイトル画面や、画像の上に置く時", From::Blank(1600, 800)),
@@ -230,7 +255,10 @@ impl Begin {
             (true, Some(f)) => stem(f),
             _ if self.kind == Kind::Logo && !logo.is_empty() => logo.chars().take(20).collect(),
             _ => match self.kind {
-                Kind::Parts => "UI素材",
+                Kind::Parts => match self.from() {
+                    From::Piece(k) => k.name(),
+                    _ => "UI素材",
+                },
                 Kind::Logo => "ロゴ",
                 Kind::Puppet => "立ち絵",
                 Kind::Finish => self.choices()[self.pick.min(self.choices().len() - 1)].0,
@@ -263,6 +291,8 @@ fn kit_tools(k: Kit) -> &'static [Tool] {
     match k {
         Kit::Picture => &[Select, Region, Warp, Brush, Eraser, Drop, Hand],
         Kit::Parts | Kit::Letter => &[Select, Text, Shape, Pen, Fill, Drop, Hand],
+        Kit::Tile => &[Select, Region, Text, Shape, Pen, Brush, Eraser, Fill, Drop, Hand],
+        Kit::Dots => &[Select, Region, Brush, Eraser, Fill, Drop, Hand],
         Kit::Compose => &[Select, Region, Warp, Text, Shape, Fill, Drop, Hand],
         // 動きの画面には道具がない。「編集に戻る」で描き直す時は、全部を出す
         Kit::Motion => &[],
@@ -272,6 +302,8 @@ fn kit_menus(k: Kit) -> &'static [&'static str] {
     match k {
         Kit::Picture => &["レイヤー", "選択", "効果", "画像処理"],
         Kit::Parts => &["レイヤー", "部品", "効果", "文字"],
+        Kit::Tile => &["レイヤー", "部品", "効果", "画像処理", "文字"],
+        Kit::Dots => &["レイヤー", "部品", "選択"],
         Kit::Letter => &["レイヤー", "効果", "文字"],
         Kit::Compose => &["レイヤー", "部品", "選択", "効果", "画像処理", "文字"],
         Kit::Motion => &[],
@@ -315,7 +347,8 @@ impl App {
 
     /// 今の手順の、道具の組。絞らない時はNone。
     pub fn kit_of_now(&self) -> Option<Kit> {
-        self.job()?.1.kit().filter(|k| *k != Kit::Motion)
+        let k = self.job()?.1.kit().filter(|k| *k != Kit::Motion)?;
+        Some(if k == Kit::Parts { self.piece_kind().map_or(k, PieceKind::kit) } else { k })
     }
     pub fn all_tools(&self) -> bool {
         self.job().is_none_or(|j| self.set.all_tools.contains(&j.1.kind))
@@ -370,7 +403,14 @@ impl App {
                 let d = &mut doc.screens[0];
                 (d.width, d.height, d.print, d.background) = (s.width, s.height, s.print, Some(Color::WHITE));
             }
+            From::Piece(k) => {
+                doc.screens.clear();
+                crate::templates::piece(&mut doc, k, &self.family());
+            }
             _ => {}
+        }
+        if b.kind == Kind::Parts {
+            doc.screens.iter_mut().filter(|s| s.piece.is_none()).for_each(|s| s.piece = Some(PieceKind::Set));
         }
         let mut work = work;
         let dir = match workspace::create(&base, &name, &mut work) {
@@ -444,7 +484,7 @@ impl App {
     /// 作品の場所から、作業に結び付ける。開いた時と、保存した時に呼ぶ。
     pub fn link_work(&mut self, i: usize) {
         let Some(t) = self.tabs.get_mut(i) else { return };
-        t.work = None;
+        let known = t.work.take();
         let Some((dir, file)) = t.path.as_deref().and_then(|p| Some((workspace::of(p)?, file_name(p)))) else { return };
         if !self.coach.works.contains_key(&dir) {
             match workspace::open(&dir) {
@@ -453,6 +493,9 @@ impl App {
             }
         }
         self.tabs[i].work = Some(dir.clone());
+        if known.as_ref() != Some(&dir) {
+            self.show_pieces(i);
+        }
         self.set.remember_work(&dir);
         if let Some(w) = self.coach.works.get_mut(&dir) {
             w.touch(&file);
@@ -508,6 +551,10 @@ impl App {
             }
             self.stage.iter_mut().filter(|s| s.step != step - 1).for_each(|s| s.go(step - 1));
         }
+        if kind == Kind::Parts {
+            let seam = step == 3 && self.piece_kind() == Some(PieceKind::Pattern);
+            self.tabs[self.cur].seam = seam;
+        }
         if let Some(d) = self.work_outputs() {
             self.coach.outs = count_files(&d);
         }
@@ -515,7 +562,10 @@ impl App {
     /// 進む前に足りない物。
     fn lack(&self) -> Option<&'static str> {
         let (_, w) = self.job()?;
-        let empty = self.tab()?.doc.screens.iter().all(|s| s.layers.is_empty());
+        // 何も置いていない紙は、中身に数えない
+        let bare = |l: &Layer| l.paint().is_some_and(|p| p.is_empty());
+        let t = self.tab()?;
+        let empty = t.doc.screens.iter().filter(|s| w.piece.is_none_or(|p| p == s.id)).all(|s| s.layers.iter().all(bare));
         (empty && !w.is_last()).then_some(match w.kind {
             Kind::Puppet => "先に、分けて描いたPSDを選んでください",
             Kind::Finish => "先に、絵や文字を1つ置いてください",
@@ -533,7 +583,7 @@ impl App {
             self.save(self.cur, None);
         }
     }
-    fn change_work(&mut self, f: impl FnOnce(&mut Work)) {
+    pub(crate) fn change_work(&mut self, f: impl FnOnce(&mut Work)) {
         let Some(dir) = self.job().map(|j| j.0.clone()) else { return };
         if let Some(w) = self.coach.works.get_mut(&dir) {
             f(w);
@@ -648,6 +698,11 @@ impl App {
                     ctx.send_viewport_cmd_to(guide_id(), ViewportCommand::InnerSize(self.coach.size));
                 }
                 Act::Top => self.set.coach_top = !self.set.coach_top,
+                Act::Piece(id) => self.choose_piece(id),
+                Act::AddPiece(k) => self.run(Cmd::AddPiece(k), ctx),
+                Act::ExportPiece(id) => self.export_piece(id),
+                Act::ExportPieces => self.export_pieces(),
+                Act::GiveLook(to) => self.give_look(to),
                 Act::Key(k, m) => {
                     let safe = |c: &Cmd| matches!(c, Cmd::Save | Cmd::Undo | Cmd::Redo | Cmd::NextStep | Cmd::Coach | Cmd::Tool(_));
                     if let Some(c) = self.set.keys.find(k, m).filter(safe).filter(|c| self.dialog.is_none() && self.enabled(*c)) {
@@ -736,6 +791,7 @@ impl App {
         {
             self.change_work(|w| w.go(s));
         }
+        self.follow_pieces();
         let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
         if focused && !self.coach.focused && self.dialog.is_none() {
             self.look_for_changes();
@@ -760,6 +816,9 @@ impl App {
         let made = self.made_now(&ctx);
         let now = Sight {
             made,
+            rows: self.piece_rows(),
+            piece: self.piece_kind().zip(self.tab()).map(|(k, t)| (t.screen, k)),
+            solo: self.tab().is_some_and(|t| t.solo),
             work: self.job().map(|j| j.1.clone()),
             tool: (!self.stage_on()).then_some(self.tool),
             outs: self.coach.outs,
@@ -873,6 +932,7 @@ fn coach_ui(ui: &mut Ui, h: &mut Hub) {
     let p = pal(ui);
     let s = h.sight.clone();
     let mut acts = vec![];
+    let kind = s.piece.map(|p| p.1);
     ui.spacing_mut().item_spacing.y = 5.0;
     let pad = |x, y| egui::Frame::new().inner_margin(egui::Margin::symmetric(x, y));
     egui::Panel::top("coach-head").frame(pad(10, 6).fill(p.head)).show(ui, |ui| {
@@ -911,20 +971,23 @@ fn coach_ui(ui: &mut Ui, h: &mut Hub) {
         }
     });
     if let Some(w) = &s.work {
-        egui::Panel::bottom("coach-foot").exact_size(48.0).frame(pad(10, 9).fill(p.head)).show(ui, |ui| foot(ui, w, s.slim, &mut acts));
+        egui::Panel::bottom("coach-foot").exact_size(48.0).frame(pad(10, 9).fill(p.head)).show(ui, |ui| foot(ui, w, s.piece.map(|p| p.1), s.slim, &mut acts));
     }
-    ScrollArea::vertical().id_salt(("coach", s.work.as_ref().map(|w| (w.kind, w.step)))).auto_shrink(false).show(ui, |ui| {
+    ScrollArea::vertical().id_salt(("coach", s.work.as_ref().map(|w| (w.kind, w.step)), s.piece)).auto_shrink(false).show(ui, |ui| {
         pad(12, 8).show(ui, |ui| {
             ui.set_width(ui.available_width());
             if let Some(w) = &s.work {
-                steps(ui, w, &mut acts);
+                if w.kind == Kind::Parts {
+                    pieces(ui, &s, &mut h.adding, &mut h.giving, &mut acts);
+                }
+                steps(ui, w, kind, &mut acts);
                 if !s.slim {
                     ui.add_space(4.0);
                     if w.finished() {
                         done(ui, s.outs, &mut acts);
                     }
-                    if let Some(l) = lesson(w.kind, w.step) {
-                        now(ui, l, w, s.outs, &mut acts);
+                    if let Some(l) = lesson(w.kind, w.step, kind) {
+                        now(ui, l, w, kind, s.outs, &mut acts);
                     }
                 }
             }
@@ -934,7 +997,7 @@ fn coach_ui(ui: &mut Ui, h: &mut Hub) {
                 } else if let Some(t) = s.tool {
                     about_tool(ui, t);
                 }
-                if let Some(l) = s.work.as_ref().and_then(|w| lesson(w.kind, w.step)) {
+                if let Some(l) = s.work.as_ref().and_then(|w| lesson(w.kind, w.step, kind)) {
                     folded(ui, "くわしく", l.more, true);
                     folded(ui, "困った時", l.help, false);
                 }
@@ -945,12 +1008,133 @@ fn coach_ui(ui: &mut Ui, h: &mut Hub) {
     h.acts.extend(acts);
 }
 
+/// UI素材の部品の一覧。部品ごとに、どこまで進んだかを点で見せる。
+fn pieces(ui: &mut Ui, s: &Sight, adding: &mut bool, giving: &mut bool, acts: &mut Vec<Act>) {
+    let p = pal(ui);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("作る部品").font(bold(13.0)));
+        if s.rows.len() > 1 {
+            ui.with_layout(Layout::right_to_left(Side::Center), |ui| {
+                let text = match (s.solo, s.slim) {
+                    (true, false) => "ひと揃いで見る",
+                    (true, true) => "全部",
+                    (false, false) => "1つだけ見る",
+                    (false, true) => "1つ",
+                };
+                if quiet(ui, text).clicked() {
+                    acts.push(Act::Run(Cmd::AllPieces));
+                }
+            });
+        }
+    });
+    ui.spacing_mut().item_spacing.y = 2.0;
+    for r in &s.rows {
+        let on = s.piece.is_some_and(|q| q.0 == r.id);
+        let (all, res) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+        res.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, format!("部品 {}", r.name)));
+        let out = Rect::from_min_max(pos2(all.right() - 30.0, all.top() + 2.0), all.max - vec2(3.0, 2.0));
+        let b = ui.interact(out, egui::Id::unique(("piece out", r.id)), Sense::click()).on_hover_text("この部品だけを書き出す");
+        b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("書き出す {}", r.name)));
+        let q = ui.painter();
+        let back = if on {
+            p.accbg
+        } else if res.hovered() {
+            p.hover
+        } else {
+            p.field
+        };
+        q.rect_filled(all, 5.0, back);
+        if b.hovered() {
+            q.rect_filled(out, 4.0, p.soft);
+        }
+        let ink = if on { p.accink } else { p.ink };
+        icon(q, "exp", out.center(), 15.0, ink);
+        // 終えた手順は緑、飛ばした手順は黄、これからは灰
+        for (i, m) in r.marks.iter().enumerate() {
+            let c = pos2(out.left() - 8.0 - (r.marks.len() - 1 - i) as f32 * 9.0, all.center().y);
+            q.circle_filled(
+                c,
+                3.0,
+                match m {
+                    Mark::Done => GREEN,
+                    Mark::Skipped => AMBER,
+                    Mark::Todo => p.sub.gamma_multiply(0.45),
+                },
+            );
+        }
+        let room = Rect::from_min_max(all.min + vec2(9.0, 0.0), pos2(out.left() - 12.0 - r.marks.len() as f32 * 9.0, all.bottom()));
+        let mut job = egui::text::LayoutJob::simple_singleline(r.name.clone(), if on { bold(13.0) } else { font(13.0) }, ink);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(room.width());
+        let g = q.layout_job(job);
+        q.galley(pos2(room.left(), room.center().y - g.size().y / 2.0), g, ink);
+        if b.clicked() {
+            acts.push(Act::ExportPiece(r.id));
+        } else if res.clicked() {
+            acts.push(Act::Piece(r.id));
+            *giving = false;
+        }
+    }
+    ui.add_space(3.0);
+    ui.spacing_mut().item_spacing.y = 5.0;
+    ui.horizontal_wrapped(|ui| {
+        if button(ui, if *adding { "足すのをやめる" } else { "＋ 部品を足す" }).clicked() {
+            *adding = !*adding;
+            *giving = false;
+        }
+        if s.rows.len() > 1 && button(ui, if s.slim { "全部書き出す" } else { "まとめて書き出す…" }).clicked() {
+            acts.push(Act::ExportPieces);
+        }
+        if !s.slim && s.rows.iter().any(|r| r.kind != PieceKind::Set) && button(ui, "スマホ・タブレット・PCで見る").clicked() {
+            acts.push(Act::Run(Cmd::Devices));
+        }
+    });
+    // 模様やドット絵には、写せる形がない
+    let plain = |k: PieceKind| !matches!(k, PieceKind::Pattern | PieceKind::Dots | PieceKind::Set);
+    let to: Vec<&Row> = s.rows.iter().filter(|r| plain(r.kind) && s.piece.is_some_and(|q| q.0 != r.id && plain(q.1))).collect();
+    if !to.is_empty() && !s.slim {
+        if button(ui, if *giving { "写すのをやめる" } else { "この見た目を、ほかにも使う" }).clicked() {
+            *giving = !*giving;
+            *adding = false;
+        }
+        if *giving {
+            note(ui, "写す相手を押します。色、縁取り、影と、文字の色が変わります。形は変わりません。");
+            ui.horizontal_wrapped(|ui| {
+                for r in to {
+                    let b = button(ui, &r.name);
+                    b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("見た目を写す {}", r.name)));
+                    if b.clicked() {
+                        acts.push(Act::GiveLook(r.id));
+                    }
+                }
+            });
+        }
+    }
+    if *adding {
+        ui.horizontal_wrapped(|ui| {
+            for k in PieceKind::ALL {
+                let b = button(ui, k.name());
+                b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("足す {}", k.name())));
+                if b.clicked() {
+                    acts.push(Act::AddPiece(k));
+                    *adding = false;
+                }
+            }
+        });
+    }
+    ui.add_space(3.0);
+    ui.separator();
+    if let Some(r) = s.rows.iter().find(|r| s.piece.is_some_and(|q| q.0 == r.id)).filter(|_| s.rows.len() > 1) {
+        elided(ui, RichText::new(format!("「{}」の手順", r.name)).small().color(p.sub));
+    }
+}
+
 /// 手順の一覧。押すと、いつでも戻ったり先へ行ったりできる。
-fn steps(ui: &mut Ui, w: &Work, acts: &mut Vec<Act>) {
+fn steps(ui: &mut Ui, w: &Work, kind: Option<PieceKind>, acts: &mut Vec<Act>) {
     let p = pal(ui);
     ui.spacing_mut().item_spacing.y = 0.0;
     let n = w.kind.steps().len();
-    for (i, (name, _)) in w.kind.steps().iter().enumerate() {
+    for i in 0..n {
+        let name = w.kind.step_name(i, kind);
         let (now, mark) = (i == w.step && !w.finished(), w.marks.get(i).copied().unwrap_or_default());
         let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), 27.0), Sense::click());
         let word = match mark {
@@ -980,7 +1164,7 @@ fn steps(ui: &mut Ui, w: &Work, acts: &mut Vec<Act>) {
         } else {
             q.text(c, Align2::CENTER_CENTER, format!("{}", i + 1), bold(11.5), ink);
         }
-        q.text(r.left_center() + vec2(34.0, 0.0), Align2::LEFT_CENTER, *name, if now { bold(13.0) } else { font(13.0) }, if now { p.accink } else { p.ink });
+        q.text(r.left_center() + vec2(34.0, 0.0), Align2::LEFT_CENTER, name, if now { bold(13.0) } else { font(13.0) }, if now { p.accink } else { p.ink });
         if now || mark == Mark::Skipped {
             q.text(r.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, word, font(11.0), if now { p.accink } else { p.sub });
         }
@@ -994,7 +1178,7 @@ fn steps(ui: &mut Ui, w: &Work, acts: &mut Vec<Act>) {
     ui.spacing_mut().item_spacing.y = 5.0;
 }
 
-fn foot(ui: &mut Ui, w: &Work, slim: bool, acts: &mut Vec<Act>) {
+fn foot(ui: &mut Ui, w: &Work, kind: Option<PieceKind>, slim: bool, acts: &mut Vec<Act>) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 5.0;
         if ui.add_enabled_ui(w.step > 1, |ui| button(ui, "戻る")).inner.clicked() {
@@ -1006,7 +1190,7 @@ fn foot(ui: &mut Ui, w: &Work, slim: bool, acts: &mut Vec<Act>) {
         ui.with_layout(Layout::right_to_left(Side::Center), |ui| {
             let text = match w.kind.steps().get(w.step + 1) {
                 _ if slim && !w.is_last() => "次へ".into(),
-                Some((n, _)) => format!("次へ：{n}"),
+                Some(_) => format!("次へ：{}", w.kind.step_name(w.step + 1, kind)),
                 None if w.finished() => "一覧に戻る".into(),
                 None => "できあがり".into(),
             };
@@ -1033,10 +1217,10 @@ fn done(ui: &mut Ui, outs: usize, acts: &mut Vec<Act>) {
     });
 }
 
-fn now(ui: &mut Ui, l: &Lesson, w: &Work, outs: usize, acts: &mut Vec<Act>) {
+fn now(ui: &mut Ui, l: &Lesson, w: &Work, kind: Option<PieceKind>, outs: usize, acts: &mut Vec<Act>) {
     let p = pal(ui);
     ui.add_space(6.0);
-    ui.label(RichText::new(w.kind.steps()[w.step].0).font(bold(16.0)));
+    ui.label(RichText::new(w.kind.step_name(w.step, kind)).font(bold(16.0)));
     words(ui, l.goal);
     for t in l.todo {
         egui::Frame::new().fill(p.field).corner_radius(6).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
@@ -1285,19 +1469,26 @@ impl App {
             egui::Frame::new().inner_margin(egui::Margin { left: 18, right: 18, top: 12, bottom: 14 }).show(ui, |ui| {
                 let p = pal(ui);
                 ui.label(RichText::new(b.kind.steps()[0].0).font(bold(14.0)));
-                for (n, (name, text, _)) in b.choices().iter().enumerate() {
+                let many = b.choices().len() > 8;
+                if many {
+                    egui::Grid::new("begin").num_columns(2).spacing(vec2(6.0, 5.0)).show(ui, |ui| {
+                        for (n, (name, text, _)) in b.choices().iter().enumerate() {
+                            if choice(ui, &p, vec2(259.0, 40.0), name, text, b.pick == n) {
+                                b.pick = n;
+                            }
+                            if n % 2 == 1 {
+                                ui.end_row();
+                            }
+                        }
+                    });
+                    note(ui, "部品は、後からいくつでも足せます。");
+                }
+                for (n, (name, text, _)) in b.choices().iter().enumerate().filter(|_| !many) {
                     if b.choices().len() == 1 {
                         note(ui, text);
                         continue;
                     }
-                    let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), 43.0), Sense::click());
-                    let on = b.pick == n;
-                    res.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, *name));
-                    ui.painter().rect(r, 6.0, if on { p.accbg } else { p.field }, Pen::new(1.0, if on || res.hovered() { p.acc } else { p.soft }), StrokeKind::Inside);
-                    let (ink, sub) = if on { (p.accink, p.accink) } else { (p.ink, p.sub) };
-                    ui.painter().text(r.left_top() + vec2(12.0, 5.0), Align2::LEFT_TOP, *name, bold(13.0), ink);
-                    ui.painter().text(r.left_bottom() + vec2(12.0, -4.0), Align2::LEFT_BOTTOM, *text, font(11.5), sub);
-                    if res.clicked() {
+                    if choice(ui, &p, vec2(ui.available_width(), 43.0), name, text, b.pick == n) {
                         b.pick = n;
                     }
                 }
@@ -1348,4 +1539,15 @@ impl App {
             }
         }
     }
+}
+
+/// 始め方の1つ。押したらtrue。
+fn choice(ui: &mut Ui, p: &crate::theme::Pal, size: egui::Vec2, name: &str, text: &str, on: bool) -> bool {
+    let (r, res) = ui.allocate_exact_size(size, Sense::click());
+    res.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, name));
+    ui.painter().rect(r, 6.0, if on { p.accbg } else { p.field }, Pen::new(1.0, if on || res.hovered() { p.acc } else { p.soft }), StrokeKind::Inside);
+    let (ink, sub) = if on { (p.accink, p.accink) } else { (p.ink, p.sub) };
+    ui.painter().text(r.left_top() + vec2(12.0, 4.0), Align2::LEFT_TOP, name, bold(13.0), ink);
+    ui.painter().text(r.left_bottom() + vec2(12.0, -4.0), Align2::LEFT_BOTTOM, text, font(11.5), sub);
+    res.clicked()
 }
