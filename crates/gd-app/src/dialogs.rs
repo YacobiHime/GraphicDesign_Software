@@ -34,6 +34,7 @@ pub enum Dialog {
     Resample(crate::sizes::Resample),
     Inspect(Inspect),
     Licenses(Box<crate::licenses::Licenses>),
+    Paper(Box<crate::paper::Paper>),
     Message {
         title: String,
         text: String,
@@ -261,6 +262,7 @@ impl App {
             Dialog::Settings => keep = self.settings_dialog(ctx),
             Dialog::Inspect(i) => keep = self.inspect_dialog(ctx, i),
             Dialog::Licenses(l) => keep = self.licenses_dialog(ctx, l),
+            Dialog::Paper(p) => keep = self.paper_dialog(ctx, p),
             Dialog::Message { title, text } => {
                 let mut ok = false;
                 let close = dialog(ctx, title, vec2(460.0, 400.0), |ui| {

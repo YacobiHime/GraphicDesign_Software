@@ -438,7 +438,10 @@ class Loop {
   go(on) {
     if (this.run === on) return;
     this.run = on;
-    if (!on) return this.drop(this.id);
+    if (!on) {
+      this.tell("fps", 0);
+      return this.drop(this.id);
+    }
     (this.last = this.seen = performance.now()), (this.count = 0), (this.since = this.last);
     this.id = this.next(this.turn);
   }

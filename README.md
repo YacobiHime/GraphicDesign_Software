@@ -122,10 +122,15 @@ sai2で分けて描いた立ち絵を、動かすこともできます。Live2D�
 
 - 髪や目のレイヤーに、名前から自動で役割を付ける。まばたき・呼吸・髪の揺れは、それだけで動く
 - 足りないパーツや描き足しが要る所を、絵の上に印を付けて知らせる
-- 用意した動き10種から選ぶ。時間の帯に姿勢を置いて、自分の動きも作れる
-- 動くPNG（APNG）、GIF、1コマずつのPNG、ゲーム用の並べた1枚に書き出す
+- 用意した動き12種から選ぶ。時間の帯に姿勢を置いて、自分の動きも作れる
+- 「考える」「王手をかけた」「勝ち」などの場面ごとに、動きと表情を決める。表情は、sai2で描いた差分から自動で作る
+- **Webのゲーム用**に書き出す。素のJavaScript、TypeScript、Vueから、場面の名前を呼ぶだけで動く。形勢に合わせて表情が少し変わる
+- 動くPNG（APNG）、GIF、1コマずつのPNG、並べた1枚にも書き出せる
+- 描き方の手順書を、ソフトの中で読める。印刷もできる
 
 ![動く立ち絵](docs/images/motion.jpg)
+
+![表情と場面](docs/images/scenes.jpg)
 
 使い方は[動く立ち絵](docs/02-ui-design.md#動く立ち絵)にあります。絵がなくても、「動き」→「動く立ち絵の見本を開く」で試せます。
 
@@ -185,6 +190,8 @@ cargo test --workspace
 ```
 
 部品（`Cargo.lock`）を変えたら、`python3 installer/licenses.py`で使用許諾の一覧を作り直します。忘れると検査が知らせます。
+
+動きの計算（`crates/gd-rig`、`crates/gd-figure`）を変えたら、`python3 installer/figure.py`でWebのゲームに入れる`figure.wasm`を作り直します。これも、忘れると検査が知らせます。ブラウザーでの見え方は`installer/figure-check.js`で確かめます。
 
 インストーラーは[NSIS](https://nsis.sourceforge.io/)で作ります。使い方は`installer/setup.nsi`の先頭にあります。
 

@@ -89,7 +89,84 @@ const server = http.createServer((q, r) => {
     say(two.now === "待機" && two.seen.includes("指す") && two.seen.at(-1) === "待機", "1回だけの場面は、待機に戻る");
     say(two.a.fps >= 24 && two.b.fps >= 24 && two.slowA <= 16 && two.slowB <= 16, "ふだんは30コマ、busyで15コマ");
     say(!two.wrong[0] && !two.wrong[1] && two.left === 0, "間違えた名前では止まらず、片付けると残らない");
-    // 3. 試し見のページ
+    // 3. 画面の外、大きさの変化、描く仕組みが切れた時、動きを減らす設定、重い機器
+    const odd = await page.evaluate(async () => {
+      const wait = (ms) => new Promise((d) => setTimeout(d, ms));
+      const { load } = await import("/mina/figure.js");
+      const out = {};
+      for (const worker of [true, false]) {
+        document.body.innerHTML = "<div style='height:3000px'><div id=a style='width:300px;height:400px'></div></div>";
+        const box = document.querySelector("#a");
+        const f = await load("/mina/", box, { worker });
+        await wait(600);
+        const r = (out[worker ? "worker" : "page"] = { size: f.stats.width });
+        box.style.width = "450px", (box.style.height = "600px");
+        await wait(600);
+        r.big = f.stats.width;
+        scrollTo(0, 2500);
+        await wait(1500);
+        r.away = f.stats.fps;
+        scrollTo(0, 0);
+        await wait(1500);
+        r.back = f.stats.fps;
+        f.stop();
+      }
+      // 描く仕組みが切れても、戻る
+      document.body.innerHTML = "<div id=a style='width:300px;height:400px'></div>";
+      const f = await load("/mina/", document.querySelector("#a"), { worker: false, manual: true });
+      const c = document.querySelector("#a canvas"), gl = c.getContext("webgl2");
+      const ink = () => {
+        f.tick(1 / 30);
+        const b = new Uint8Array(c.width * c.height * 4);
+        gl.readPixels(0, 0, c.width, c.height, gl.RGBA, gl.UNSIGNED_BYTE, b);
+        return b.reduce((n, v, i) => n + (i % 4 === 3 && v > 0), 0);
+      };
+      const before = ink(), lose = gl.getExtension("WEBGL_lose_context");
+      lose.loseContext();
+      await wait(200);
+      f.tick(1 / 30);
+      lose.restoreContext();
+      await wait(500);
+      out.lost = [before, ink()];
+      f.stop();
+      return out;
+    });
+    console.log(JSON.stringify(odd));
+    for (const k of ["worker", "page"]) {
+      const r = odd[k];
+      say(r.big > r.size && r.away === 0 && r.back >= 24, `${k}：大きさに合わせ、画面の外では止まり、戻ると動く`);
+    }
+    say(odd.lost[0] > 1000 && Math.abs(odd.lost[1] / odd.lost[0] - 1) < 0.1, "描く仕組みが切れても、元に戻る");
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.evaluate(async () => {
+      document.body.innerHTML = "<div id=a style='width:300px;height:400px'></div>";
+      const { load } = await import("/mina/figure.js");
+      globalThis.f = await load("/mina/", document.querySelector("#a"));
+    });
+    const shot = async () => (await page.waitForTimeout(1200), (await page.screenshot()).toString("base64"));
+    const [one, two2] = [await shot(), await shot()];
+    await page.evaluate(() => f.face("笑顔"));
+    const three = await shot();
+    await page.evaluate(() => f.stop());
+    const calm = { still: one === two2, face: two2 !== three };
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    console.log(calm);
+    say(calm.still && calm.face, "動きを減らす設定では、揺れが止まり、表情だけが変わる");
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Emulation.setCPUThrottlingRate", { rate: 20 });
+    const weak = await page.evaluate(async () => {
+      document.body.innerHTML = "<div id=a style='width:800px;height:1000px'></div>";
+      const { load } = await import("/hard/figure.js");
+      const f = await load("/hard/", document.querySelector("#a"), { worker: false });
+      await new Promise((d) => setTimeout(d, 6000));
+      const s = f.stats;
+      f.stop();
+      return s;
+    });
+    await cdp.send("Emulation.setCPUThrottlingRate", { rate: 1 });
+    console.log(weak);
+    say(weak.fps > 0 && (weak.fps <= 16 || weak.width < 800), "とても遅い機器では、コマ数か細かさを自動で下げる");
+    // 4. 試し見のページ
     for (const [w, h, n] of [[1100, 760, "pc"], [390, 780, "phone"]]) {
       await page.setViewportSize({ width: w, height: h });
       await page.goto(home + "mina/index.html");

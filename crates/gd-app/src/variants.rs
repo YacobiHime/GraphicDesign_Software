@@ -306,7 +306,7 @@ impl App {
 }
 
 /// フォルダを差分にする・やめる。
-fn set_one(d: &mut Document, id: Id, on: bool) {
+pub(crate) fn set_one(d: &mut Document, id: Id, on: bool) {
     let Some(l) = d.layer_mut(id) else { return };
     if let Content::Folder(f) = &mut l.content {
         f.one = on;

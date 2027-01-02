@@ -195,7 +195,7 @@ fn a_puppet_follows_the_guide() {
     assert!(!has(&s, "2 パーツ"));
     // 動きの画面の側で進んでも、案内が付いてくる
     s.run(Cmd::Export);
-    assert_eq!((step(&mut s), s.app().stage.as_ref().unwrap().step), (5, 4));
+    assert_eq!((step(&mut s), s.app().stage.as_ref().unwrap().step), (6, 5));
     s.press("編集に戻る");
     assert!(!s.app().stage_on());
     s.app().heed_all(vec![Act::Go(4)]);
@@ -221,7 +221,8 @@ fn every_start_works_and_every_spot_is_known() {
         }
     }
     for todo in gd_app::lessons::lessons(Kind::Puppet).iter().flat_map(|l| l.todo).filter(|t| !t.spot.is_empty()) {
-        assert!(include_str!("../src/motion.rs").contains(&format!("section(ui, \"{}\"", todo.spot)), "{}", todo.spot);
+        let source = [include_str!("../src/motion.rs"), include_str!("../src/cast.rs")].concat();
+        assert!(source.contains(&format!("section(ui, \"{}\"", todo.spot)), "{}", todo.spot);
     }
     // 「場所を見る」の名前が、本当に画面に出る物か。道具・メニュー・枠は、いつも出ている
     let mut b = Begin::new(Kind::Logo);

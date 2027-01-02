@@ -359,6 +359,9 @@ pub struct Motion {
     pub feels: Option<Vec<crate::Feel>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cues: Option<Vec<crate::Cue>>,
+    /// Webのゲームへ書き出す時の、フォルダの名前
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub folder: String,
 }
 
 /// 1コマ分の、計算し終えた動き。

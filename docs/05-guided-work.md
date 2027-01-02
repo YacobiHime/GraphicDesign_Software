@@ -236,15 +236,17 @@ sai2で保存すると気付いて知らせます。勝手に次へは進みま�
 ```
 mina/
 ├ figure.json     パーツ、動き、表情、場面の表
-├ parts.png       全部のパーツを詰めた絵
+├ parts.png       全部のパーツを詰めた絵。大きい時は、スマートフォン用のparts-small.pngも付く
 ├ figure.js       ゲームから呼ぶ入口
 ├ figure.d.ts     TypeScriptの型。場面や表情の名前の打ち間違いが、その場で分かる
 ├ LiveFigure.vue  Vueの画面に置く部品
 ├ figure.wasm     曲げ方と揺れの計算
-└ index.html      試し見のページ
+├ index.html      試し見のページ
+├ README.md       使い方と、将棋ゲームとつなぐ見本
+└ LICENSES.txt    figure.jsとfigure.wasmの使用条件
 ```
 
-Vueの画面では、次のように置きます（名前は仮）。
+Vueの画面では、次のように置きます。
 
 ```vue
 <LiveFigure src="/mina/" :scene="scene" :mood="mood" />
@@ -255,7 +257,7 @@ Vueの画面では、次のように置きます（名前は仮）。
 ```js
 import { load } from "./mina/figure.js";
 const mina = await load("./mina/", canvas);
-mina.scene("王手");            // 場面の表で決めた、動きと表情
+mina.scene("王手をかけた");    // 場面の表で決めた、動きと表情
 mina.face("笑顔");             // 表情だけを変える
 mina.mood(0.4);                // 形勢に合わせた気分。-1（苦しい）〜1（余裕）
 mina.look(x, y);               // 視線を向ける
@@ -271,10 +273,10 @@ mina.stop();                   // 見えていない間は止める
 
 | 確かめたこと | 結果 |
 |---|---|
-| 揺れと曲げ方の計算をWebの形にする | できた。38KB、gzipで縮めて16KB |
+| 揺れと曲げ方の計算をWebの形にする | できた。218KB、gzipで縮めて78KB（表情と場面の仕組み、設定の読み込みも含む） |
 | 20パーツ、合計18,360点を動かす1コマの計算 | 0.9ミリ秒（開発用のコンテナのNode.js。スマホでは未確認） |
 
-絵を重ねるのはWebGLで行います。今の計算は、点の動きと画素を作る所が1つの関数なので、2つに分けてから使います。
+絵を重ねるのはWebGLで行います。点の動きの計算は、画素を作る所と分けて、ソフトとゲームで同じ物を使います。
 
 ### やねうら王と一緒に動かす
 

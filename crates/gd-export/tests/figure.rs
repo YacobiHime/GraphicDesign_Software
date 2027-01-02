@@ -126,6 +126,13 @@ fn everything_for_a_game_is_written() {
     std::fs::write(&old, b"old").unwrap();
     export(&d, "ミナ", &dir, 20);
     assert!(!old.exists());
+    // ゲームのページがある場所には、書かない
+    let game = tmp.path().join("game");
+    std::fs::create_dir(&game).unwrap();
+    std::fs::write(game.join("index.html"), b"my game").unwrap();
+    let e = write_web(&d, d.screens[0].id, "ミナ", &game, &WebOptions::default(), &fonts(), &Progress::default()).unwrap_err();
+    assert!(e.0.contains("index.html") && std::fs::read(game.join("index.html")).unwrap() == b"my game");
+    assert_eq!(std::fs::read_dir(&game).unwrap().count(), 1);
 }
 
 #[test]

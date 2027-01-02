@@ -1,10 +1,11 @@
-//! 動く立ち絵の画面。準備、パーツ、点検、動き、書き出しの順に案内する。
+//! 動く立ち絵の画面。準備、パーツ、点検、動き、表情と場面、書き出しの順に案内する。
 
 use std::{
     collections::BTreeMap,
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
     sync::{Arc, atomic::Ordering::Relaxed},
+    time::SystemTime,
 };
 
 use eframe::egui::{
@@ -14,12 +15,12 @@ use gd_core::{
     kurbo::{self, Point},
     *,
 };
-use gd_export::{MotionFormat, Progress};
+use gd_export::{MotionFormat, Progress, WebGuess, WebMade, WebOptions};
 use gd_io::Error;
 use gd_render::{Finding, Grade, Puppet, puppet_scale};
 
 use crate::{
-    App, Ask, Dialog,
+    App, Ask, Dialog, cast,
     commands::Cmd,
     jobs::{Msg, file_name},
     theme::{bold, checker, font, icon, pal},
@@ -40,8 +41,9 @@ const TICK: f64 = 1.0 / 30.0;
 pub const PARTS: usize = 1;
 pub const CHECK: usize = 2;
 pub const MOVE: usize = 3;
-pub const OUT: usize = 4;
-const STEPS: [&str; 5] = ["準備", "パーツ", "点検", "動き", "書き出し"];
+pub const CAST: usize = 4;
+pub const OUT: usize = 5;
+const STEPS: [&str; 6] = ["準備", "パーツ", "点検", "動き", "表情と場面", "書き出し"];
 
 /// 選んでいる動き。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,7 +54,7 @@ pub enum Pick {
 
 pub struct Stage {
     pub uid: u64,
-    screen: Id,
+    pub(crate) screen: Id,
     pub step: usize,
     /// 描く仕事に貸している間は`None`
     puppet: Option<Box<Puppet>>,
@@ -97,6 +99,31 @@ pub struct Stage {
     pub chosen: Vec<Pick>,
     pub dir: Option<PathBuf>,
     progress: Option<Arc<Progress>>,
+    /// 場面に合わせて動く役者。「表情と場面」と、Webのゲーム用の書き出しで使う
+    pub actor: Option<Actor>,
+    /// 作品が変わったので、役者に表を渡し直す
+    stale: bool,
+    /// 選んでいる場面と、呼び直すか
+    pub cue: usize,
+    pub call: bool,
+    /// 直している表情
+    pub feel: Option<usize>,
+    /// 試している形勢、せりふ、服
+    pub mood: f64,
+    pub talk: bool,
+    pub wear: Worn,
+    /// 次に見せる差分と、最後に描いた差分と、ふだんの差分
+    dress: Worn,
+    pub worn: Worn,
+    plain: Worn,
+    /// Webのゲーム用の、大きさと重さの目安
+    pub guess: Option<(WebOptions, WebGuess)>,
+    /// 最後に書き出した、Webのゲーム用のフォルダ
+    pub web_done: Option<PathBuf>,
+    /// 下書きを作った時刻と、最後に調べた時と、描いて保存されたか
+    draft_time: Option<SystemTime>,
+    looked: f64,
+    pub drawn: bool,
 }
 
 /// 別の場所で進めた仕事の答え。
@@ -105,8 +132,9 @@ pub struct Back {
     screen: Id,
     puppet: Option<Box<Puppet>>,
     made: Option<Document>,
-    frame: Option<(Frame, ColorImage)>,
+    frame: Option<(Frame, ColorImage, Worn)>,
     findings: Option<(Vec<Finding>, (Goal, Vec<Role>))>,
+    guess: Option<(WebOptions, WebGuess)>,
 }
 
 /// 絵の見た目に関わる所だけを残した作品。動きや名前を変えても、焼き込み直さないようにする。
@@ -114,15 +142,15 @@ fn look_only(d: &Document, screen: Id) -> Document {
     let screens = d.screens.iter().filter(|s| s.id == screen).map(|s| Screen { motion: None, name: String::new(), pos: [0, 0], ..s.clone() }).collect();
     Document { screens, ..d.clone() }
 }
-fn motion_of(d: &Document, screen: Id) -> Motion {
+pub(crate) fn motion_of(d: &Document, screen: Id) -> Motion {
     d.screen(screen).and_then(|s| s.motion.clone()).unwrap_or_default()
 }
-fn with_motion(d: &mut Document, screen: Id, f: impl FnOnce(&mut Motion)) {
+pub(crate) fn with_motion(d: &mut Document, screen: Id, f: impl FnOnce(&mut Motion)) {
     if let Some(s) = d.screen_mut(screen) {
         f(s.motion.get_or_insert_default());
     }
 }
-fn own_mut(d: &mut Document, screen: Id, i: usize, f: impl FnOnce(&mut Take)) {
+pub(crate) fn own_mut(d: &mut Document, screen: Id, i: usize, f: impl FnOnce(&mut Take)) {
     with_motion(d, screen, |m| {
         if let Some(t) = m.takes.get_mut(i) {
             f(t)
@@ -196,12 +224,28 @@ impl Stage {
             chosen: vec![Pick::Ready(0)],
             dir: None,
             progress: None,
+            actor: None,
+            stale: true,
+            cue: 0,
+            call: false,
+            feel: None,
+            mood: 0.0,
+            talk: false,
+            wear: vec![],
+            dress: vec![],
+            worn: vec![],
+            plain: vec![],
+            guess: None,
+            web_done: None,
+            draft_time: None,
+            looked: 0.0,
+            drawn: false,
         }
     }
     pub fn go(&mut self, step: usize) {
         self.step = step.min(OUT);
         self.playing = step >= MOVE;
-        (self.focus, self.follow, self.show_joints) = (None, false, false);
+        (self.focus, self.follow, self.show_joints, self.feel) = (None, false, false, None);
         if !self.playing {
             (self.clock, self.sim) = (0.0, None);
         }
@@ -339,8 +383,11 @@ impl App {
             (s.findings, s.checked) = (Some(f), c);
             s.focus = None;
         }
-        if let Some((f, img)) = b.frame {
-            s.shown = Some(f);
+        if b.guess.is_some() {
+            s.guess = b.guess;
+        }
+        if let Some((f, img, worn)) = b.frame {
+            (s.shown, s.worn) = (Some(f), worn);
             match &mut s.tex {
                 Some(t) => t.set(img, TextureOptions::LINEAR),
                 None => s.tex = Some(self.jobs.context().load_texture("stage", img, TextureOptions::LINEAR)),
@@ -360,6 +407,10 @@ impl App {
 
     /// 時計を進め、次に見せるコマを決める。
     fn stage_frame(&self, s: &mut Stage, dt: f64) -> Frame {
+        if s.step == CAST || s.step == OUT && self.set.for_web {
+            return self.act(s, dt);
+        }
+        s.dress.clone_from(&s.plain);
         let t = self.stage_take(s);
         let tune = motion_of(&self.tabs[self.cur].doc, s.screen).tune;
         if s.step < MOVE && !s.playing {
@@ -396,12 +447,38 @@ impl App {
         f
     }
 
+    /// ゲームの中と同じように、場面に合わせて動かす。
+    fn act(&self, s: &mut Stage, dt: f64) -> Frame {
+        if s.actor.is_none() || s.stale {
+            let script = self.tabs[self.cur].doc.script(s.screen);
+            match &mut s.actor {
+                Some(a) => a.revise(script),
+                None => (s.actor, s.call) = (Some(Actor::new(script)), true),
+            }
+            s.stale = false;
+        }
+        let look = s.pointer.map(|p| [p.x as f64, p.y as f64]).filter(|_| s.follow);
+        let Some(a) = &mut s.actor else { return Frame::default() };
+        if std::mem::take(&mut s.call) {
+            a.cue(s.cue);
+        }
+        a.feel(s.feel);
+        a.mood(s.mood);
+        a.look(look);
+        a.talk(if s.talk { Talk::Auto } else { Talk::Off });
+        s.wear.iter().for_each(|w| a.wear(w.0, w.1));
+        let f = a.step(if s.playing { dt } else { 0.0 });
+        s.dress.clone_from(a.worn());
+        f
+    }
+
     /// 要る仕事があれば、1つだけ頼む。
     fn stage_tick(&mut self, s: &mut Stage, ctx: &egui::Context) {
         let doc = &self.tabs[self.cur].doc;
         if s.seen.as_ref() != Some(doc) {
             s.seen = Some(doc.clone());
-            s.broken = false;
+            (s.broken, s.stale, s.guess) = (false, true, None);
+            s.plain = doc.switches(s.screen).iter().map(|w| (w.id, w.now)).collect();
             let now = look_only(doc, s.screen);
             if s.made.as_ref() != Some(&now) {
                 s.made = None;
@@ -421,7 +498,10 @@ impl App {
         let frame = self.stage_frame(s, dt.clamp(0.0, 0.1));
         let bake = s.made.is_none();
         let check = !bake && s.findings.is_none();
-        if !(bake || check || s.used != m.joints || s.shown != Some(frame)) {
+        let opt = self.set.web.clone();
+        let weigh = s.step == OUT && self.set.for_web && !bake && s.guess.as_ref().is_none_or(|g| g.0 != opt);
+        let worn = s.dress.clone();
+        if !(bake || check || weigh || s.used != m.joints || s.shown != Some(frame) || s.worn != worn) {
             return;
         }
         s.used.clone_from(&m.joints);
@@ -429,7 +509,7 @@ impl App {
         s.away = true;
         let (uid, screen, puppet, fonts) = (s.uid, s.screen, s.puppet.take(), self.fonts.clone());
         // 重さを抑えるため、絵が変わっていない時は作品を渡さない
-        let doc = (bake || check).then(|| self.tabs[self.cur].doc.clone());
+        let doc = (bake || check || weigh).then(|| self.tabs[self.cur].doc.clone());
         self.jobs.quick(move || {
             let go = || {
                 let mut p = match puppet.filter(|_| !bake) {
@@ -440,14 +520,16 @@ impl App {
                     }
                 };
                 p.set_joints(&m.joints);
+                p.set_worn(&worn);
                 let found = check.then(|| doc.as_ref().map(|d| (p.check(d, screen), (m.goal, m.skip.clone())))).flatten();
                 let (w, h) = p.size();
                 let img = ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &p.draw(&frame));
                 let made = doc.as_ref().filter(|_| bake).map(|d| look_only(d, screen));
-                Some(Back { uid, screen, puppet: Some(p), made, frame: Some((frame, img)), findings: found })
+                let guess = doc.as_ref().filter(|_| weigh).map(|d| (opt.clone(), gd_export::web_guess(d, screen, &p, &opt)));
+                Some(Back { uid, screen, puppet: Some(p), made, frame: Some((frame, img, worn)), findings: found, guess })
             };
             let b = catch_unwind(AssertUnwindSafe(go)).ok().flatten();
-            Msg::Stage(Box::new(b.unwrap_or(Back { uid, screen, puppet: None, made: None, frame: None, findings: None })))
+            Msg::Stage(Box::new(b.unwrap_or(Back { uid, screen, puppet: None, made: None, frame: None, findings: None, guess: None })))
         });
     }
 
@@ -631,6 +713,7 @@ impl App {
                 PARTS => self.parts_step(ui, s),
                 CHECK => self.check_step(ui, s),
                 MOVE => self.move_step(ui, s),
+                CAST => self.cast_step(ui, s),
                 _ => self.out_step(ui, s),
             });
         });
@@ -641,7 +724,7 @@ impl App {
         let p = pal(ui);
         let empty = self.tabs[self.cur].doc.screen(s.screen).is_none_or(|s| s.layers.is_empty());
         let bad = if empty { 0 } else { s.findings.iter().flatten().filter(|f| f.grade < Grade::Hint).count() };
-        let w = ((ui.available_width() - 6.0) / 5.0).floor();
+        let w = ((ui.available_width() - 6.0) / STEPS.len() as f32).floor();
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             for (i, name) in STEPS.iter().enumerate() {
@@ -665,7 +748,13 @@ impl App {
                     },
                 );
                 q.text(c, Align2::CENTER_CENTER, format!("{}", i + 1), bold(12.5), if on { Color32::WHITE } else { p.ink });
-                q.text(pos2(c.x, r.top() + 29.0), Align2::CENTER_TOP, *name, if on { bold(12.0) } else { font(12.0) }, if on { p.ink } else { p.sub });
+                q.text(
+                    pos2(c.x, r.top() + 29.0),
+                    Align2::CENTER_TOP,
+                    if i == CAST { "場面" } else { name },
+                    if on { bold(12.0) } else { font(12.0) },
+                    if on { p.ink } else { p.sub },
+                );
                 if i == CHECK && bad > 0 {
                     let b = c + vec2(11.0, -8.0);
                     q.circle_filled(b, 7.5, RED);
@@ -732,6 +821,11 @@ impl App {
             }
         });
         section(ui, "まだ描いていない時は", None, |ui| {
+            note(ui, "大きさ、レイヤーの名前、隠れる所の描き方、表情の足し方を、1ページにまとめています。");
+            if wide(ui, "sai2で描く手順書を見る").clicked() {
+                self.open_paper(s);
+            }
+            ui.add_space(4.0);
             note(ui, "「前髪」「瞳」など、要るレイヤーが空で並んだPSDを作れます。一番上に薄い見本があるので、なぞる位置の目安になります。");
             let sizes = DRAFTS.map(|(n, ..)| (n, ""));
             if let Some(n) = seg(ui, &sizes, s.draft_size, None) {
@@ -743,12 +837,26 @@ impl App {
                 self.ask = Some(Ask::Draft);
             }
             if let Some(d) = s.draft.clone() {
-                note(ui, &format!("作った下書き：{}", file_name(&d)));
+                // sai2で保存したら気付く。勝手に読み込んだり、先へ進んだりはしない
+                if self.time - s.looked > 1.0 {
+                    s.looked = self.time;
+                    s.drawn = s.draft_time.is_some_and(|t| std::fs::metadata(&d).and_then(|m| m.modified()).is_ok_and(|n| n != t));
+                }
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+                if s.drawn {
+                    ui.horizontal(|ui| {
+                        dot(ui, GREEN);
+                        ui.label(format!("「{}」が、sai2で保存されました", file_name(&d)));
+                    });
+                } else {
+                    note(ui, &format!("作った下書き：{}", file_name(&d)));
+                }
                 ui.horizontal(|ui| {
                     if button(ui, "sai2で開く").clicked() {
                         self.sai_open(d.clone());
                     }
-                    if button(ui, "描き終えたので読み込む").clicked() {
+                    let hit = if s.drawn { primary(ui, "描き終えたので読み込む") } else { button(ui, "描き終えたので読み込む") };
+                    if hit.clicked() {
                         self.read_files(vec![d.clone()], crate::jobs::How::Motion);
                     }
                 });
@@ -761,13 +869,7 @@ impl App {
         let Some(s) = &self.stage else { return };
         let (_, w, h) = DRAFTS[s.draft_size];
         let goal = self.tab().map(|t| motion_of(&t.doc, s.screen).goal).unwrap_or_default();
-        let parts: Vec<Role> = Role::ALL
-            .iter()
-            .copied()
-            .filter(|r| {
-                r.need(goal) != Need::Free || matches!(r, Role::EyeShut | Role::Nose | Role::Mark | Role::HairSide) || goal == Goal::Bust && matches!(r, Role::Arm | Role::Swing)
-            })
-            .collect();
+        let parts = draft_parts(goal);
         let fonts = self.fonts.clone();
         self.say("下書きを作っています…".into());
         self.jobs.spawn(move || {
@@ -780,7 +882,8 @@ impl App {
             Ok(()) => {
                 self.say("下書きを作りました。sai2で開いて、名前の通りのレイヤーに描いてください".into());
                 self.toast.iter_mut().for_each(|t| t.folder = path.parent().map(Path::to_owned));
-                self.stage.iter_mut().for_each(|s| s.draft = Some(path.clone()));
+                let time = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+                self.stage.iter_mut().for_each(|s| (s.draft, s.draft_time, s.drawn) = (Some(path.clone()), time, false));
             }
             Err(e) => self.dialog = Some(Dialog::Message { title: "下書きを作れませんでした".into(), text: e.0 }),
         }
@@ -947,6 +1050,10 @@ impl App {
                 }
             });
         }
+        let web = gd_export::web_notes(&self.tabs[self.cur].doc, id);
+        if !web.is_empty() && self.set.for_web {
+            section(ui, "Webのゲームに書き出すと変わる所", None, |ui| web.iter().for_each(|t| note(ui, &format!("・{t}"))));
+        }
         if let Some(f) = source.filter(|_| !list.is_empty()) {
             ui.add_space(4.0);
             if wide(ui, "sai2で開いて直す").clicked() {
@@ -974,7 +1081,7 @@ impl App {
     // ---- 4 動き
 
     /// 使える用意した動き。腕のない絵には、手を振る動きを出さない。
-    fn ready_takes(&self, screen: Id) -> Vec<(usize, Take)> {
+    pub(crate) fn ready_takes(&self, screen: Id) -> Vec<(usize, Take)> {
         let arm = rows(&self.tabs[self.cur].doc, screen).iter().any(|r| r.role == Some(Role::Arm));
         presets().into_iter().enumerate().filter(|(_, t)| arm || !t.name.contains('手')).collect()
     }
@@ -1053,7 +1160,7 @@ impl App {
             let mut gone = false;
             section(ui, "動き", None, |ui| {
                 if let Some(n) = text_field(ui, ("take", i), &t.name, 236.0, "動きの名前").filter(|n| !n.trim().is_empty()) {
-                    self.tabs[self.cur].edit("動きの名前", None, |d| own_mut(d, id, i, |t| t.name = n.trim().into()));
+                    self.tabs[self.cur].edit("動きの名前", None, |d| cast::rename_take(d, id, i, n.trim()));
                 }
                 if let Some(v) = Bar::new("長さ", Take::MIN..=10.0, "秒").step(0.1).show(ui, t.secs) {
                     let v = v.clamp(Take::MIN, Take::MAX);
@@ -1069,7 +1176,7 @@ impl App {
                 gone = wide(ui, "この動きを消す").clicked();
             });
             if gone {
-                self.tabs[self.cur].edit("動きを消す", None, |d| with_motion(d, id, |m| drop(m.takes.remove(i))));
+                self.tabs[self.cur].edit("動きを消す", None, |d| cast::drop_take(d, id, i));
                 s.chosen.retain(|p| !matches!(p, Pick::Own(_)));
                 return s.select(Pick::Ready(0));
             }
@@ -1112,6 +1219,9 @@ impl App {
                 s.playing |= s.follow;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if s.step == CAST || s.step == OUT && self.set.for_web {
+                    return cast::now_playing(ui, s);
+                }
                 ui.label(RichText::new(format!("{:.1} / {:.1}秒", s.clock.min(t.secs), t.secs)).color(p.sub));
                 if !tight || own.is_none() {
                     ui.label(RichText::new(if s.follow { "マウスを追っています" } else { &t.name }).font(bold(12.5)));
@@ -1194,7 +1304,7 @@ impl App {
         res.on_hover_cursor(if near.is_some() { CursorIcon::Grab } else { CursorIcon::PointingHand });
     }
 
-    // ---- 5 書き出し
+    // ---- 6 書き出し
 
     fn motion_base(&self) -> String {
         self.tab().map_or(String::new(), |t| t.name.clone())
@@ -1204,9 +1314,13 @@ impl App {
         if let Some(d) = self.stage.as_ref().and_then(|s| s.dir.clone()) {
             return d;
         }
+        let name = self.tab().map(|t| format!("{}_動き", t.name)).unwrap_or_default();
+        self.motion_home().join(gd_export::safe_name(&name, "動き"))
+    }
+    fn motion_home(&self) -> PathBuf {
         let Some(t) = self.tab() else { return PathBuf::new() };
         let near = t.path.clone().or_else(|| gd_io::sources(&t.doc).into_iter().next()).and_then(|p| p.parent().map(Path::to_owned));
-        self.work_outputs().or(near).or_else(crate::dialogs::pictures_dir).unwrap_or_default().join(gd_export::safe_name(&format!("{}_動き", t.name), "動き"))
+        self.work_outputs().or(near).or_else(crate::dialogs::pictures_dir).unwrap_or_default()
     }
     fn chosen_takes(&self, s: &Stage) -> Vec<Take> {
         let own = motion_of(&self.tabs[self.cur].doc, s.screen).takes;
@@ -1230,6 +1344,14 @@ impl App {
                 }
             });
             return ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        let kinds = [("Webのゲーム", "場面を呼ぶと、動きと表情が変わる部品"), ("画像・動画", "動くPNG、GIF、並べた1枚")];
+        ui.add_space(4.0);
+        if let Some(n) = seg(ui, &kinds, !self.set.for_web as usize, Some(ui.available_width())) {
+            self.set.for_web = n == 0;
+        }
+        if self.set.for_web {
+            return self.web_step(ui, s);
         }
         let own = motion_of(&self.tabs[self.cur].doc, id).takes;
         let list: Vec<(Pick, Take)> =
@@ -1305,8 +1427,152 @@ impl App {
         });
     }
 
+    /// Webのゲーム用のフォルダの名前。
+    fn web_name(&self, s: &Stage) -> String {
+        let m = motion_of(&self.tabs[self.cur].doc, s.screen).folder;
+        gd_export::safe_name(if m.is_empty() { &self.tabs[self.cur].name } else { &m }, "figure")
+    }
+    pub fn web_dir(&self, s: &Stage) -> PathBuf {
+        s.dir.clone().unwrap_or_else(|| self.motion_home()).join(self.web_name(s))
+    }
+
+    fn web_step(&mut self, ui: &mut Ui, s: &mut Stage) {
+        let id = s.screen;
+        note(ui, "ゲームのページに置く部品を、1つのフォルダにまとめて書き出します。素のJavaScriptからも、Vueからも使えます。");
+        // 書き出した後に次にする事なので、一番上に出す
+        if let Some(done) = s.web_done.clone() {
+            self.web_made(ui, s, &done);
+        }
+        section(ui, "フォルダの名前", None, |ui| {
+            let now = self.web_name(s);
+            if let Some(n) = text_field(ui, "web folder", &now, 300.0, "mina").filter(|n| n.trim() != now) {
+                let n = if n.trim().is_empty() { String::new() } else { gd_export::safe_name(n.trim(), "") };
+                self.tabs[self.cur].edit("フォルダの名前", None, |d| with_motion(d, id, |m| m.folder = n));
+            }
+            if !now.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c)) {
+                note(ui, "minaのような、半角の英数字をおすすめします。どのサーバーに置いても、そのまま使えます。");
+            }
+            let home = s.dir.clone().unwrap_or_else(|| self.motion_home());
+            ui.horizontal(|ui| {
+                if button(ui, "場所を変更…").clicked() {
+                    self.ask = Some(Ask::MotionDir);
+                }
+                elided(ui, home.display().to_string());
+            });
+        });
+        section(ui, "大きさ", None, |ui| {
+            let x = &mut self.set.web;
+            if let Some(v) = Bar::new("大きさ", 10.0..=100.0, "%").step(5.0).show(ui, x.percent as f64) {
+                x.percent = v.clamp(5.0, 100.0) as u32;
+            }
+            if let Some(sc) = self.tabs[self.cur].doc.screen(id) {
+                let k = x.percent as f64 / 100.0;
+                note(ui, &format!("{:.0}×{:.0}px　ゲームで出す高さの2倍くらいが目安です。", sc.width as f64 * k, sc.height as f64 * k));
+            }
+            if check(ui, "「動かさない」絵も入れる", x.back) {
+                x.back = !x.back;
+            }
+        });
+        section(ui, "重さの目安", None, |ui| {
+            let Some((_, g)) = &s.guess else { return note(ui, "調べています…") };
+            let mb = |v: u64| (v as f64 / 1048576.0).max(0.1);
+            ui.label(format!("読み込む量　約{:.1}MB", mb(g.bytes)));
+            let [pc, phone] = g.memory.map(|v| format!("約{:.0}MB", mb(v)));
+            ui.label(if pc == phone { format!("使うメモリー　{pc}") } else { format!("使うメモリー　PC {pc}、スマートフォン {phone}") });
+            for t in &g.notes {
+                ui.horizontal_top(|ui| {
+                    dot(ui, AMBER);
+                    ui.add(egui::Label::new(RichText::new(t).small()).wrap());
+                });
+            }
+            if g.notes.is_empty() {
+                ui.horizontal(|ui| {
+                    dot(ui, GREEN);
+                    ui.label("気になる所はありません");
+                });
+            }
+        });
+    }
+
+    fn web_made(&mut self, ui: &mut Ui, s: &Stage, done: &Path) {
+        let id = s.screen;
+        section(ui, "書き出した物", None, |ui| {
+            elided(ui, done.display().to_string());
+            if wide(ui, "ブラウザーで試す").clicked() {
+                self.try_web(done);
+            }
+            note(ui, "このPCの中だけで開きます。場面や表情を押して、ゲームと同じ動きを確かめられます。");
+            ui.horizontal(|ui| {
+                if button(ui, "フォルダを開く").clicked() {
+                    crate::panels::open_folder(done);
+                }
+            });
+            let f = file_name(done);
+            let scene = self.tabs[self.cur].doc.cues(id).get(s.cue).map_or("待機".into(), |c| c.name.clone());
+            note(ui, "ゲームの側に書く文です。詳しい使い方は、README.mdにあります。");
+            ui.horizontal(|ui| {
+                if button(ui, "JavaScriptをコピー").clicked() {
+                    ui.ctx().copy_text(format!(
+                        "import {{ load }} from \"./{f}/figure.js\";\n\nconst figure = await load(\"./{f}/\", document.querySelector(\"#figure\"));\nfigure.scene(\"{scene}\");\n"
+                    ));
+                    self.say("JavaScriptをコピーしました".into());
+                }
+                if button(ui, "Vueをコピー").clicked() {
+                    ui.ctx().copy_text(format!("<LiveFigure src=\"/{f}/\" scene=\"{scene}\" />\n"));
+                    self.say("Vueの書き方をコピーしました".into());
+                }
+            });
+        });
+    }
+
+    /// 書き出した物を、ブラウザーで開く。
+    pub fn try_web(&mut self, dir: &Path) {
+        if self.serving.as_ref().is_none_or(|s| s.dir != dir) {
+            match crate::serve::Serving::start(dir) {
+                Ok(s) => self.serving = Some(s),
+                Err(e) => return self.trouble("試し見を始められませんでした", e.to_string()),
+            }
+        }
+        let Some(url) = self.serving.as_ref().map(|s| s.url()) else { return };
+        match (self.browse)(&url) {
+            Ok(()) => self.say("ブラウザーで開きました。このソフトを閉じると、試し見も終わります".into()),
+            Err(_) => self.trouble("ブラウザーを開けませんでした", format!("ブラウザーに、次の場所を貼り付けると見られます。\n{url}")),
+        }
+    }
+
+    fn export_web(&mut self, s: &mut Stage, dir: PathBuf) {
+        let p = Arc::new(Progress::default());
+        s.progress = Some(p.clone());
+        let (doc, screen, name, opt, fonts) = (self.tabs[self.cur].doc.clone(), s.screen, self.web_name(s), self.set.web.clone(), self.fonts.clone());
+        self.jobs.spawn(move || {
+            let go = || gd_export::write_web(&doc, screen, &name, &dir, &opt, &fonts, &p);
+            let result = catch_unwind(AssertUnwindSafe(go)).unwrap_or_else(|_| Err(Error("書き出しが途中で止まりました".into())));
+            Msg::Figured { dir, result }
+        });
+    }
+    pub fn figured(&mut self, dir: PathBuf, result: Result<WebMade, Error>) {
+        let stopped = self.stage.as_mut().and_then(|s| s.progress.take()).is_some_and(|p| p.stop.load(Relaxed));
+        match result {
+            Ok(m) => {
+                self.say(format!("Webのゲーム用に書き出しました（{:.1}MB）：{}", m.bytes as f64 / 1048576.0, dir.display()));
+                self.toast.iter_mut().for_each(|t| t.folder = Some(dir.clone()));
+                self.stage.iter_mut().for_each(|s| s.web_done = Some(dir.clone()));
+            }
+            Err(_) if stopped => self.say("書き出しをやめました".into()),
+            Err(e) => self.trouble("書き出せませんでした", e.0),
+        }
+    }
+
     /// 下の帯に出す、書き出しのボタン。
     fn out_button(&mut self, ui: &mut Ui, s: &mut Stage) {
+        if self.set.for_web {
+            let dir = self.web_dir(s);
+            let text = if dir.join("figure.json").exists() { "上書きして書き出す" } else { "Webのゲーム用に書き出す" };
+            if ui.add_enabled_ui(s.progress.is_none(), |ui| primary(ui, text)).inner.clicked() {
+                self.export_web(s, dir);
+            }
+            return;
+        }
         let takes = self.chosen_takes(s);
         let dir = s.dir.clone().unwrap_or_else(|| self.motion_dir());
         let files = gd_export::motion_files(&self.motion_base(), &takes, self.set.motion.format);
@@ -1342,8 +1608,19 @@ impl App {
     }
 }
 
+/// 下書きに入れるパーツ。
+pub(crate) fn draft_parts(goal: Goal) -> Vec<Role> {
+    Role::ALL
+        .iter()
+        .copied()
+        .filter(|r| {
+            r.need(goal) != Need::Free || matches!(r, Role::EyeShut | Role::Nose | Role::Mark | Role::HairSide) || goal == Goal::Bust && matches!(r, Role::Arm | Role::Swing)
+        })
+        .collect()
+}
+
 /// 下書きの大きさ。
-const DRAFTS: [(&str, u32, u32); 3] = [("小さめ", 1000, 1200), ("ふつう", 2000, 2400), ("大きめ", 3000, 3600)];
+pub(crate) const DRAFTS: [(&str, u32, u32); 3] = [("小さめ", 1000, 1200), ("ふつう", 2000, 2400), ("大きめ", 3000, 3600)];
 
 impl Stage {
     /// 画面の左上から見た、顔の場所。

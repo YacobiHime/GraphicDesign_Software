@@ -188,6 +188,36 @@ impl Actor {
         a
     }
 
+    /// 直した表に差し替える。動きを止めずに、同じ場面を続ける。
+    pub fn revise(&mut self, script: Script) {
+        let old = std::mem::replace(&mut self.script, script);
+        let s = &self.script;
+        // 名前を変えた物は、同じ順番の物とみなす
+        let same = |name: Option<&String>, list: &[&String], i: usize| name.and_then(|n| list.iter().position(|m| *m == n)).or((i < list.len()).then_some(i));
+        let feels: Vec<&String> = s.feels.iter().map(|f| &f.name).collect();
+        let feel = |i: usize| same(old.feels.get(i).map(|f| &f.name), &feels, i);
+        (self.own, self.feel) = (self.own.and_then(feel), self.feel.and_then(feel));
+        let cues: Vec<&String> = s.cues.iter().map(|c| &c.name).collect();
+        self.cue = self.cue.and_then(|i| same(old.cues.get(i).map(|c| &c.name), &cues, i));
+        let now = old.takes.get(self.take).map(|t| &t.name);
+        let cue = self.cue.and_then(|i| s.cues.get(i)).cloned();
+        let want = cue.as_ref().map(|c| &c.take).or(now);
+        let take = want.and_then(|n| s.takes.iter().position(|t| t.name == *n)).unwrap_or(0);
+        if now != s.takes.get(take).map(|t| &t.name) {
+            self.start(take);
+        }
+        self.take = take;
+        if let Some(c) = cue {
+            (self.stay, self.cast) = (c.stay, self.script.feels.iter().position(|f| f.name == c.feel));
+        } else {
+            self.cast = None;
+        }
+        let ids: Vec<u64> = self.script.switches.iter().map(|s| s.id).collect();
+        self.wear.retain(|w| ids.contains(&w.0));
+        self.turn_face();
+        self.dress();
+    }
+
     // ---- ゲームから伝えること
 
     /// 場面を始める。続く場面をもう一度呼んでも、途中から続ける。
@@ -540,5 +570,33 @@ mod tests {
         a.talk(Talk::Off);
         run(&mut a, 1.0);
         assert!(a.step(0.03).pose.mouth < 0.02);
+    }
+
+    #[test]
+    fn a_changed_table_does_not_stop_the_motion() {
+        let mut a = Actor::new(Script::default());
+        let think = a.script.cues.iter().position(|c| c.name == "考える").unwrap();
+        a.cue(think);
+        for _ in 0..40 {
+            a.step(1.0 / 30.0);
+        }
+        let clock = a.clock;
+        // 名前を変えても、強さを変えても、始めに戻らない
+        let mut s = a.script.clone();
+        s.cues[think].name = "長考".into();
+        s.tune.size = 0.5;
+        a.revise(s.clone());
+        assert!(a.now() == Some(think) && a.clock == clock);
+        // 動きを替えると、その場で替わる
+        s.cues[think].take = "喜ぶ".into();
+        a.revise(s.clone());
+        assert!(a.script.takes[a.take()].name == "喜ぶ" && a.clock == 0.0);
+        // 今の場面や表情が無くなっても、止まらない
+        a.feel(Some(4));
+        s.cues.truncate(1);
+        s.feels.clear();
+        a.revise(s);
+        assert!(a.feeling().is_none() && a.now().is_none());
+        assert!(a.step(0.03).pose.eyes.is_finite());
     }
 }

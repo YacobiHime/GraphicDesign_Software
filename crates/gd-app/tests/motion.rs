@@ -8,7 +8,7 @@ use egui_kittest::kittest::Queryable;
 use gd_app::{
     commands::Cmd,
     jobs::How,
-    motion::{CHECK, MOVE, OUT, PARTS, Pick, Stage},
+    motion::{CAST, CHECK, MOVE, OUT, PARTS, Pick, Stage},
 };
 use gd_core::*;
 use gd_export::MotionFormat;
@@ -178,6 +178,7 @@ fn exporting_and_the_draft() {
     assert_eq!(s.stage().step, OUT);
     let out = dir.path().join("動き");
     s.stage().dir = Some(out.clone());
+    s.app().set.for_web = false;
     (s.app().set.motion.percent, s.app().set.motion.fps) = (10, 12);
     s.steps(3);
     s.press("うなずく");
@@ -201,6 +202,216 @@ fn exporting_and_the_draft() {
     s.app().read_files(vec![psd], How::Motion);
     s.wait("下書きを読む", |a| a.stage.as_ref().is_some_and(|s| s.step == PARTS));
     s.settle();
+}
+
+/// 絵を描くのは別の場所の仕事なので、その場面になるまで待つ
+fn expect(s: &mut Window, scene: &str) {
+    s.wait(scene, |a| a.stage.as_ref().unwrap().actor.as_ref().is_some_and(|a| a.now().is_some_and(|i| a.script.cues[i].name == scene)));
+}
+fn pick(s: &mut Window, field: &str, name: &str) {
+    s.h.get_by_role_and_label(eframe::egui::Role::ComboBox, field).click();
+    s.steps(4);
+    s.h.get_all_by_label(name).last().unwrap().click();
+    s.steps(4);
+}
+
+#[test]
+fn scenes_and_faces_are_chosen_and_tried() {
+    let mut s = start(None);
+    s.open("人", cast());
+    s.run(Cmd::Motion);
+    s.settle();
+    s.stage().go(CAST);
+    s.steps(4);
+    expect(&mut s, "待機");
+    // 待機は、消したり名前を変えたりできない
+    assert!(s.h.query_by_label("この場面を消す").is_none());
+    s.press("場面 勝ち");
+    s.steps(3);
+    expect(&mut s, "勝ち");
+    assert!(s.motion().cues.is_none() && s.motion().feels.is_none());
+    // 場面に表情を付けると、その場で絵が変わる
+    let id = s.doc().screens[0].id;
+    let smile = s.doc().feels(id)[1].pick[0];
+    assert!(!s.stage().worn.contains(&smile));
+    pick(&mut s, "表情", "笑顔");
+    assert_eq!(s.motion().cues.unwrap()[8].feel, "笑顔");
+    s.wait("笑顔", move |a| a.stage.as_ref().unwrap().worn.contains(&smile));
+    // 表情の名前を変えると、場面も付いてくる
+    s.press("表情 笑顔");
+    s.steps(3);
+    s.h.get(egui_kittest::kittest::By::new().role(eframe::egui::Role::TextInput).value("笑顔")).click();
+    s.steps(2);
+    s.key(CTRL, K::A);
+    s.h.event(eframe::egui::Event::Text("にっこり".into()));
+    s.steps(2);
+    s.key(Modifiers::NONE, K::Enter);
+    s.steps(3);
+    let m = s.motion();
+    assert_eq!((m.feels.unwrap()[1].name.as_str(), m.cues.as_ref().unwrap()[8].feel.as_str()), ("にっこり", "にっこり"));
+    // 消すと、場面は「変えない」に戻る
+    s.press("この表情を消す");
+    let m = s.motion();
+    assert!(m.feels.unwrap().len() == 1 && m.cues.unwrap()[8].feel.is_empty());
+    s.key(CTRL, K::Z);
+    assert_eq!(s.motion().feels.unwrap().len(), 2);
+    s.press("自動で作り直す");
+    assert!(s.motion().feels.is_none());
+    // 場面を足して、消して、表を戻す
+    s.press("場面を足す");
+    assert_eq!(s.motion().cues.unwrap()[12].name, "新しい場面");
+    s.steps(3);
+    expect(&mut s, "新しい場面");
+    s.press("この場面を消す");
+    assert_eq!(s.motion().cues.unwrap().len(), 12);
+    s.press("最初の表に戻す");
+    assert!(s.motion().cues.is_none());
+    // 試すだけの物は、作品に残らない
+    let n = s.doc().clone();
+    s.stage().mood = -1.0;
+    s.press("せりふを話す");
+    pick(&mut s, "リボン", "青");
+    s.settle();
+    assert!(s.stage().wear.len() == 1 && *s.doc() == n);
+    // ほかの手順では、ふだんの姿に戻る
+    s.stage().go(MOVE);
+    s.steps(4);
+    let id = n.screens[0].id;
+    let plain: Worn = n.switches(id).iter().map(|w| (w.id, w.now)).collect();
+    s.wait("ふだんの姿", move |a| a.stage.as_ref().unwrap().worn == plain);
+}
+
+#[test]
+fn renamed_and_removed_motions_are_followed_by_scenes() {
+    let mut d = figure();
+    let id = d.screens[0].id;
+    let take = |n: &str| Take { name: n.into(), ..presets().remove(0) };
+    let m = d.screens[0].motion.get_or_insert_default();
+    m.takes = vec![take("決めポーズ"), take("別の動き")];
+    let mut list = cues();
+    list[8].take = "決めポーズ".into();
+    m.cues = Some(list);
+    gd_app::cast::rename_take(&mut d, id, 0, "勝ち名乗り");
+    assert_eq!((d.cues(id)[8].take.as_str(), d.script(id).takes[12].name.as_str()), ("勝ち名乗り", "勝ち名乗り"));
+    // もうある名前には、数字を付ける
+    gd_app::cast::rename_take(&mut d, id, 0, "喜ぶ");
+    assert_eq!(d.cues(id)[8].take, "喜ぶ2");
+    gd_app::cast::drop_take(&mut d, id, 0);
+    assert_eq!((d.cues(id)[8].take.as_str(), d.script(id).takes.len()), ("待機", 13));
+}
+
+/// 手順書の通りに、`*`を付けたフォルダで描いたPSDは、そのまま表情と服の切り替えになる。
+#[test]
+fn a_psd_with_marked_folders_gets_faces() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = cast();
+    d.screens[0].layers.iter_mut().for_each(|l| {
+        if let Content::Folder(f) = &mut l.content {
+            f.one = false;
+            f.children.iter_mut().for_each(|c| c.name = format!("*{}", c.name));
+        }
+    });
+    let file = dir.path().join("人.psd");
+    std::fs::write(&file, gd_export::psd(&d, 0, &common::test_fonts()).unwrap()).unwrap();
+    let mut s = start(None);
+    s.run(Cmd::Motion);
+    s.app().read_files(vec![file], How::Motion);
+    s.wait("PSDを分ける", |a| a.stage.as_ref().is_some_and(|s| s.step == PARTS));
+    s.settle();
+    let id = s.tab().screen;
+    let names: Vec<String> = s.doc().feels(id).into_iter().map(|f| f.name).collect();
+    assert_eq!(names, ["ふつう", "笑顔"]);
+    let switches = s.doc().switches(id);
+    assert!(switches.iter().any(|w| w.face && w.options.len() == 2) && switches.iter().any(|w| !w.face && w.options.len() == 2), "{switches:?}");
+}
+
+fn get(url: &str, path: &str, host: &str) -> (String, Vec<u8>) {
+    use std::io::{Read, Write};
+    let at = url.trim_start_matches("http://").trim_end_matches('/');
+    let mut c = std::net::TcpStream::connect(at).unwrap();
+    write!(c, "GET {path} HTTP/1.1\r\nHost: {}\r\n\r\n", if host.is_empty() { at } else { host }).unwrap();
+    let mut b = vec![];
+    let _ = c.read_to_end(&mut b);
+    let i = b.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    (String::from_utf8_lossy(&b[..i]).into_owned(), b[i + 4..].to_vec())
+}
+
+#[test]
+fn a_figure_for_the_web_is_written_and_tried() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("secret.txt"), "x").unwrap();
+    let mut s = start(None);
+    s.app().browse = |_| Ok(());
+    s.open("人", cast());
+    s.run(Cmd::Motion);
+    s.settle();
+    s.run(Cmd::Export);
+    assert_eq!((s.stage().step, s.app().set.for_web), (OUT, true));
+    s.stage().dir = Some(dir.path().into());
+    s.app().set.web.percent = 30;
+    s.wait("目安", |a| a.stage.as_ref().unwrap().guess.as_ref().is_some_and(|g| g.0.percent == 30));
+    let id = s.doc().screens[0].id;
+    s.app().tabs[0].edit("", None, |d| d.screen_mut(id).unwrap().motion.as_mut().unwrap().folder = "mina".into());
+    s.steps(3);
+    s.press("Webのゲーム用に書き出す");
+    s.wait("書き出し", |a| a.stage.as_ref().unwrap().web_done.is_some());
+    let out = dir.path().join("mina");
+    assert!(out.join("figure.js").is_file() && out.join("LiveFigure.vue").is_file());
+    s.steps(3);
+    s.h.get_by_label("上書きして書き出す");
+    // ブラウザーで試す
+    s.app().try_web(&out);
+    let url = s.app().serving.as_ref().unwrap().url();
+    let (head, body) = get(&url, "/", "");
+    assert!(head.starts_with("HTTP/1.1 200") && head.contains("require-corp") && String::from_utf8(body).unwrap().contains("mina"));
+    assert_eq!(get(&url, "/figure.wasm?1", "").1, gd_export::FIGURE_WASM);
+    // 書き出した物のほかは、渡さない
+    for p in ["/../secret.txt", "/%2e%2e/secret.txt", "/secret.txt", "//etc/passwd", "/figure.json/../../secret.txt"] {
+        assert!(get(&url, p, "").0.starts_with("HTTP/1.1 404"), "{p}");
+    }
+    assert!(get(&url, "/", "evil.example").0.starts_with("HTTP/1.1 404"));
+    // 同じ物なら、同じ場所のまま。替えると、前の配信は止まる
+    s.app().try_web(&out);
+    assert_eq!(s.app().serving.as_ref().unwrap().url(), url);
+    s.app().serving = None;
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(std::net::TcpStream::connect(url.trim_start_matches("http://").trim_end_matches('/')).is_err());
+}
+
+#[test]
+fn the_sheet_for_sai2_is_the_same_everywhere() {
+    use gd_app::paper::Paper;
+    for goal in [Goal::Face, Goal::Bust] {
+        let p = Paper { goal, size: (2000, 2400) };
+        let (text, html) = (p.text(), p.html());
+        for w in ["2000×2400px", "前髪", "*笑顔", "隠れる所"] {
+            assert!(text.contains(w) && html.contains(w), "{w}");
+        }
+        assert_eq!(text.contains("｜腕｜"), goal == Goal::Bust);
+        // 図に書いた名前は、本当に役割が決まる
+        for n in ["眉", "上まつ毛", "瞳", "白目", "開いた口", "閉じた口", "閉じた目"] {
+            assert!(text.contains(n) && Role::guess(n).is_some_and(|r| r.name() == n), "{n}");
+        }
+    }
+    // 下書きを保存すると気付く。勝手に先へは進まない
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = start(None);
+    s.run(Cmd::Motion);
+    s.steps(3);
+    s.press("sai2で描く手順書を見る");
+    s.steps(3);
+    s.h.get_by_label("3. 描く順番");
+    s.press("閉じる");
+    let psd = dir.path().join("人.psd");
+    s.app().save_draft(psd.clone());
+    s.wait("下書き", |a| a.stage.as_ref().unwrap().draft.is_some());
+    s.steps(70);
+    assert!(!s.stage().drawn);
+    let f = std::fs::File::options().write(true).open(&psd).unwrap();
+    f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(9)).unwrap();
+    drop(f);
+    s.wait("気付く", |a| a.stage.as_ref().unwrap().drawn);
+    assert_eq!(s.stage().step, 0);
 }
 
 #[test]
@@ -258,7 +469,7 @@ fn speed_of_the_page() {
     let t = std::time::Instant::now();
     s.settle();
     println!("準備と点検 {:.1?}", t.elapsed());
-    for step in [PARTS, CHECK, MOVE, OUT] {
+    for step in [PARTS, CHECK, MOVE, CAST, OUT] {
         s.stage().go(step);
         time(&mut s, &format!("{}番目", step + 1));
     }

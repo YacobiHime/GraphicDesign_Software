@@ -4,6 +4,7 @@ pub mod batch;
 mod book;
 pub mod brushes;
 mod canvas;
+pub mod cast;
 pub mod commands;
 pub mod cutout;
 pub mod decor;
@@ -24,10 +25,12 @@ mod materials;
 pub mod motion;
 pub mod packs;
 mod panels;
+pub mod paper;
 mod parts;
 pub mod pieces;
 mod retouch;
 mod sample;
+pub mod serve;
 mod shapes;
 pub mod single;
 mod sizes;
@@ -224,6 +227,10 @@ pub struct App {
     keys_ready: bool,
     /// 動く立ち絵の画面
     pub stage: Option<motion::Stage>,
+    /// 書き出した立ち絵を、ブラウザーで試している間の配信
+    pub serving: Option<serve::Serving>,
+    /// ブラウザーの開き方。検査では開かない物に替える
+    pub browse: fn(&str) -> std::io::Result<()>,
     /// 手順の記録
     pub record: Option<batch::Record>,
     /// 残した手順
@@ -324,6 +331,8 @@ impl App {
             rename: None,
             keys_ready: false,
             stage: None,
+            serving: None,
+            browse: serve::browse,
             record: None,
             shelf: Default::default(),
             coach: Default::default(),

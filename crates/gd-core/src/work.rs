@@ -52,7 +52,15 @@ impl Kind {
         match self {
             Kind::Process => &[("画像を選ぶ", None), ("処理する", Some(Picture)), ("見比べる", Some(Picture)), ("書き出し", Some(Picture))],
             Kind::Parts => &[("作る物", None), ("形", Some(Parts)), ("見た目", Some(Parts)), ("状態と伸縮", Some(Parts)), ("書き出し", Some(Parts))],
-            Kind::Puppet => &[("設定", None), ("素材", Some(Motion)), ("パーツ", Some(Motion)), ("点検", Some(Motion)), ("動き", Some(Motion)), ("書き出し", Some(Motion))],
+            Kind::Puppet => &[
+                ("設定", None),
+                ("素材", Some(Motion)),
+                ("パーツ", Some(Motion)),
+                ("点検", Some(Motion)),
+                ("動き", Some(Motion)),
+                ("表情と場面", Some(Motion)),
+                ("書き出し", Some(Motion)),
+            ],
             Kind::Logo => &[("使い道", None), ("文字", Some(Letter)), ("形", Some(Letter)), ("色と飾り", Some(Letter)), ("書き出し", Some(Letter))],
             Kind::Finish => {
                 &[("作る物", None), ("素材を集める", Some(Compose)), ("並べる", Some(Compose)), ("文字と飾り", Some(Compose)), ("点検", Some(Compose)), ("書き出し", Some(Compose))]
@@ -180,6 +188,11 @@ impl Work {
     /// 手順の数と合わない所を直す。手順を足した版で開いた時や、手で書き換えられた時のため。
     pub fn mend(&mut self) {
         let n = self.kind.steps().len();
+        // 0.13.0で「表情と場面」を足した。それより前の作業は、後ろの「書き出し」を1つずらす
+        if self.kind == Kind::Puppet && self.marks.len() == n - 1 {
+            self.marks.insert(5, Mark::Todo);
+            self.step += (self.step == 5) as usize;
+        }
         self.marks.resize(n, Mark::Todo);
         self.step = self.step.clamp(1.min(n.saturating_sub(1)), n.saturating_sub(1));
     }
@@ -303,6 +316,19 @@ mod tests {
         assert_eq!((w.piece, w.step, w.pieces.len()), (Some(8), 2, 1));
         w.choose(77);
         assert_eq!(w.piece, Some(8));
+    }
+
+    #[test]
+    fn older_puppets_get_the_new_step() {
+        let mut w = Work::new(Kind::Puppet, "人");
+        (w.step, w.marks) = (5, vec![Mark::Done, Mark::Done, Mark::Done, Mark::Skipped, Mark::Done, Mark::Done]);
+        w.mend();
+        assert_eq!((w.step, w.marks[4], w.marks[5], w.marks[6]), (6, Mark::Done, Mark::Todo, Mark::Done));
+        assert_eq!(Kind::Puppet.step_name(6, None), "書き出し");
+        // 2回目は、何も変えない
+        let b = w.clone();
+        w.mend();
+        assert_eq!(w, b);
     }
 
     #[test]

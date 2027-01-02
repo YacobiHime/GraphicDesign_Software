@@ -99,6 +99,11 @@ pub enum Msg {
         dir: PathBuf,
         result: Done<usize>,
     },
+    /// Webのゲーム用に書き出した
+    Figured {
+        dir: PathBuf,
+        result: Done<gd_export::WebMade>,
+    },
     /// 部品が思わぬ止まり方をした
     Crashed,
 }
@@ -407,6 +412,7 @@ impl App {
             Msg::Stage(b) => self.stage_back(*b),
             Msg::Drafted { path, result } => self.drafted(path, result),
             Msg::Moved { dir, result } => self.moved(dir, result),
+            Msg::Figured { dir, result } => self.figured(dir, result),
             Msg::Preview(p, pic) => drop(self.previews.insert(p, crate::Preview::Ready(pic))),
         }
     }

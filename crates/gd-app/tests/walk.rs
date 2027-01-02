@@ -420,7 +420,7 @@ fn walk_to_move() {
     s.wait("準備", |a| a.stage.as_ref().is_some_and(|s| s.settled()));
     s.shot("見本");
     s.say();
-    for n in ["次へ：点検", "次へ：動き", "次へ：書き出し"] {
+    for n in ["次へ：点検", "次へ：動き", "次へ：表情と場面", "次へ：書き出し"] {
         if s.h.query_by_label(n).is_some() {
             s.tap(n);
             s.steps(10);
@@ -431,6 +431,41 @@ fn walk_to_move() {
     s.shot("編集に戻った");
     s.say();
     let _ = data;
+}
+
+/// 動く立ち絵の、表情と場面、Webのゲーム用の書き出し、手順書
+#[test]
+#[ignore = "人が見るための絵を作る"]
+fn walk_with_scenes() {
+    use gd_app::{commands::Cmd, motion::CAST};
+    let Some((mut s, data)) = begin(NOTE, "場面") else { return };
+    s.app().browse = |_| Ok(());
+    s.open("ミナ", gd_core::cast());
+    s.run(Cmd::Motion);
+    s.wait("準備", |a| a.stage.as_ref().is_some_and(|s| s.settled()));
+    s.app().stage.as_mut().unwrap().go(CAST);
+    s.steps(20);
+    s.tap("場面 勝ち");
+    s.steps(30);
+    s.shot("場面");
+    s.tap("表情 笑顔");
+    s.steps(30);
+    s.shot("表情");
+    s.run(Cmd::Export);
+    s.wait("目安", |a| a.stage.as_ref().unwrap().guess.is_some());
+    s.app().stage.as_mut().unwrap().dir = Some(data.path().join("out"));
+    s.steps(10);
+    s.shot("Webの書き出し");
+    s.tap("Webのゲーム用に書き出す");
+    s.wait("書き出し", |a| a.stage.as_ref().unwrap().web_done.is_some());
+    s.steps(10);
+    s.shot("Webに書き出した");
+    s.app().stage.as_mut().unwrap().go(0);
+    s.steps(5);
+    s.tap("sai2で描く手順書を見る");
+    s.shot("手順書");
+    let p = gd_app::paper::Paper { goal: gd_core::Goal::Bust, size: (2000, 2400) };
+    std::fs::write(s.dir.join("paper.html"), p.html()).unwrap();
 }
 
 /// 作業を選び、案内に沿って進め、続きから再開する

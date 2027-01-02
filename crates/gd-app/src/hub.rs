@@ -459,7 +459,7 @@ impl App {
             t.doc.layer_mut(id).into_iter().for_each(|l| l.xf = Xf::at(at.x.round(), at.y.round()));
         }
     }
-    fn trouble(&mut self, title: &str, text: String) {
+    pub(crate) fn trouble(&mut self, title: &str, text: String) {
         self.dialog = Some(Dialog::Message { title: title.into(), text });
     }
 

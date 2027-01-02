@@ -227,6 +227,12 @@ pub struct WebMade {
 #[allow(clippy::too_many_arguments)]
 pub fn write_web(doc: &Document, screen: Id, name: &str, dir: &Path, opt: &WebOptions, fonts: &Arc<Fonts>, p: &Progress) -> Result<WebMade> {
     std::fs::create_dir_all(dir).map_err(|e| Error(format!("フォルダ「{}」を使えませんでした。{e}", dir.display())))?;
+    // 前に書き出した立ち絵の場所でなければ、ゲームのindex.htmlなどを消してしまわないように止める
+    if !dir.join("figure.json").exists()
+        && let Some(n) = web_files().into_iter().find(|n| dir.join(n).exists())
+    {
+        return Err(Error(format!("「{}」には、別の「{n}」があります。消してしまわないように、やめました。フォルダの名前を変えてください", dir.display())));
+    }
     p.all.store(5, std::sync::atomic::Ordering::Relaxed);
     let mut percent = opt.percent.clamp(5, 100) as f64;
     let (puppet, big) = loop {
@@ -361,6 +367,13 @@ pub fn web_guess(doc: &Document, screen: Id, puppet: &Puppet, opt: &WebOptions) 
     if parts.len() > 60 {
         out.notes.push(format!("パーツが{}枚あります。スマートフォンでは60枚くらいまでが安心です。一緒に動く物は、sai2で結合しておくと軽くなります", parts.len()));
     }
+    out.notes.extend(web_notes(doc, screen));
+    out
+}
+
+/// Webのゲームに書き出すと、見え方や重さが変わる所。
+pub fn web_notes(doc: &Document, screen: Id) -> Vec<String> {
+    let mut out = vec![];
     // 下の絵を読みながら混ぜる物は、描くのに時間がかかる
     let (mut slow, mut near, mut gone, mut pass) = (0, vec![], vec![], false);
     if let Some(s) = doc.screen(screen) {
@@ -383,7 +396,7 @@ pub fn web_guess(doc: &Document, screen: Id, puppet: &Puppet, opt: &WebOptions) 
         });
     }
     if slow > 8 {
-        out.notes.push(format!("特別な合成モードのレイヤーが{slow}枚あります。スマートフォンでは重くなります。sai2で下の絵と結合しておくと軽くなります"));
+        out.push(format!("特別な合成モードのレイヤーが{slow}枚あります。スマートフォンでは重くなります。sai2で下の絵と結合しておくと軽くなります"));
     }
     let list = |v: &mut Vec<&str>| {
         v.sort_unstable();
@@ -391,13 +404,13 @@ pub fn web_guess(doc: &Document, screen: Id, puppet: &Puppet, opt: &WebOptions) 
         v.join("、")
     };
     if !near.is_empty() {
-        out.notes.push(format!("「{}」は、パーツごとに焼き込むので、見本と少し変わることがあります", list(&mut near)));
+        out.push(format!("「{}」は、パーツごとに焼き込むので、見本と少し変わることがあります", list(&mut near)));
     }
     if !gone.is_empty() {
-        out.notes.push(format!("「{}」は、Webのゲームには入りません。ゲームの背景の側に付けてください", list(&mut gone)));
+        out.push(format!("「{}」は、Webのゲームには入りません。ゲームの背景の側に付けてください", list(&mut gone)));
     }
     if pass {
-        out.notes.push("「通過」で薄くしたフォルダは、見本と少し変わることがあります".into());
+        out.push("「通過」で薄くしたフォルダは、見本と少し変わることがあります".into());
     }
     out
 }
