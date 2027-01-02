@@ -5,6 +5,7 @@ mod book;
 pub mod brushes;
 mod canvas;
 pub mod cast;
+pub mod cg;
 mod check;
 pub mod commands;
 pub mod cutout;
@@ -92,6 +93,9 @@ pub enum Ask {
     Puppet,
     /// sai2で描くための下書きの置き場所
     Draft,
+    /// 動くイベントCGにする絵と、その下書きの置き場所
+    CgFiles,
+    CgDraft,
     MotionDir,
     ExportSelected,
     Sai {
@@ -237,6 +241,8 @@ pub struct App {
     keys_ready: bool,
     /// 動く立ち絵の画面
     pub stage: Option<motion::Stage>,
+    /// 動くイベントCGの画面
+    pub desk: Option<cg::Desk>,
     /// 書き出した立ち絵を、ブラウザーで試している間の配信
     pub serving: Option<serve::Serving>,
     /// ブラウザーの開き方。検査では開かない物に替える
@@ -344,6 +350,7 @@ impl App {
             rename: None,
             keys_ready: false,
             stage: None,
+            desk: None,
             serving: None,
             browse: serve::browse,
             record: None,
@@ -548,6 +555,16 @@ impl App {
                 let f = d.set_title("動かす絵を選ぶ").add_filter("PSDと作品", &["psd", "psb", EXTENSION]).pick_file();
                 self.read_files(f.into_iter().collect(), How::Motion);
             }
+            Ask::CgFiles => {
+                let f = d.set_title("動かす絵を選ぶ").add_filter("絵と作品", &["psd", "psb", "png", "jpg", "jpeg", "webp", "bmp", EXTENSION]).pick_files();
+                self.read_files(f.unwrap_or_default(), How::Scene);
+            }
+            Ask::CgDraft => {
+                let d = d.set_title("下書きのPSDを置く場所").add_filter("PSD", &["psd"]).set_file_name("イベントCG.psd");
+                let d = self.job().map(|j| j.0.join(gd_io::workspace::MATERIALS)).into_iter().fold(d, |d, n| d.set_directory(n));
+                let f = d.save_file();
+                f.into_iter().for_each(|p| self.save_cg_draft(p));
+            }
             Ask::Draft => {
                 let d = d.set_title("下書きのPSDを置く場所").add_filter("PSD", &["psd"]).set_file_name("立ち絵.psd");
                 let d = self.job().map(|j| j.0.join(gd_io::workspace::MATERIALS)).into_iter().fold(d, |d, n| d.set_directory(n));
@@ -560,6 +577,7 @@ impl App {
                 let near = if now.is_dir() { Some(now) } else { now.parent().map(Path::to_owned) };
                 if let Some(p) = near.into_iter().fold(d, |d, n| d.set_directory(n)).pick_folder() {
                     self.stage.iter_mut().for_each(|s| s.dir = Some(p.clone()));
+                    self.desk.iter_mut().for_each(|s| s.dir = Some(p.clone()));
                 }
             }
             Ask::ExportSelected => {
@@ -628,7 +646,13 @@ impl App {
         self.drop_to_batch(&mut dropped);
         self.drop_to_begin(&mut dropped);
         let dropped = self.take_packs(dropped);
-        let how = if self.stage_on() { How::Motion } else { self.how_to_drop() };
+        let how = if self.stage_on() {
+            How::Motion
+        } else if self.cg_on() {
+            How::Scene
+        } else {
+            self.how_to_drop()
+        };
         self.read_files(dropped, how);
 
         egui::Panel::top("menu").exact_size(38.0).frame(frame(p.bar, edge)).show(ui, |ui| self.menu_bar(ui));
@@ -642,14 +666,18 @@ impl App {
             if self.dialog.is_none() && !Popup::is_any_open(&ctx) {
                 self.home_keys(&ctx);
             }
-        } else if self.stage_on() {
+        } else if self.page_on() {
             egui::Panel::top("tabs").exact_size(30.0).frame(frame(p.head, egui::Margin::ZERO)).show(ui, |ui| self.tab_bar(ui));
-            self.stage_page(ui);
-            if self.stage_on() && self.dialog.is_none() && !Popup::is_any_open(&ctx) && !ctx.egui_wants_keyboard_input() {
+            if self.stage_on() {
+                self.stage_page(ui)
+            } else {
+                self.cg_page(ui)
+            }
+            if self.page_on() && self.dialog.is_none() && !Popup::is_any_open(&ctx) && !ctx.egui_wants_keyboard_input() {
                 self.home_keys(&ctx);
                 // ボタンを選んでいる時のスペースは、そのボタンを押すのに使う
                 if ctx.memory(|m| m.focused().is_none()) && ctx.input(|i| i.key_pressed(egui::Key::Space)) {
-                    self.play_stage();
+                    self.play_page();
                 }
             }
         } else {
@@ -694,7 +722,7 @@ impl App {
             &ctx,
             if self.home {
                 24.0
-            } else if self.stage_on() {
+            } else if self.page_on() {
                 motion::LOW
             } else {
                 46.0

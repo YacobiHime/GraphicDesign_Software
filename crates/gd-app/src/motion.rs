@@ -293,6 +293,7 @@ impl App {
         } else {
             0
         };
+        self.desk = None;
         self.stage = Some(Stage::new(uid, screen, step));
         (self.book, self.drag, self.hover) = (None, None, None);
     }
@@ -315,7 +316,8 @@ impl App {
         self.open_doc("動きの見本", figure());
         self.open_stage();
     }
-    pub fn play_stage(&mut self) {
+    pub fn play_page(&mut self) {
+        self.play_cg();
         if let Some(s) = &mut self.stage {
             (s.playing, s.sim) = (!s.playing, None);
         }
@@ -325,6 +327,7 @@ impl App {
         match c {
             Cmd::Export => {
                 self.stage.iter_mut().for_each(|s| s.go(OUT));
+                self.desk.iter_mut().for_each(|s| s.go(crate::cg::OUT));
                 return false;
             }
             Cmd::Undo
@@ -350,10 +353,17 @@ impl App {
             | Cmd::PrevTab
             | Cmd::Motion
             | Cmd::MotionSample
+            | Cmd::Scene
+            | Cmd::SceneSample
             | Cmd::Play => {}
-            _ => self.stage = None,
+            _ => (self.stage, self.desk) = (None, None),
         }
         true
+    }
+    /// 書き出しが終わった。途中でやめた時は`true`。
+    fn end_progress(&mut self) -> bool {
+        let now = self.stage.as_mut().and_then(|s| s.progress.take()).or_else(|| self.desk.as_mut().and_then(|s| s.progress.take()));
+        now.is_some_and(|p| p.stop.load(Relaxed))
     }
     /// PSDのレイヤーを分け終わった。
     pub fn stage_split(&mut self, uid: u64) {
@@ -884,6 +894,7 @@ impl App {
                 self.toast.iter_mut().for_each(|t| t.folder = path.parent().map(Path::to_owned));
                 let time = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
                 self.stage.iter_mut().for_each(|s| (s.draft, s.draft_time, s.drawn) = (Some(path.clone()), time, false));
+                self.desk.iter_mut().for_each(|s| s.draft = Some(path.clone()));
             }
             Err(e) => self.dialog = Some(Dialog::Message { title: "下書きを作れませんでした".into(), text: e.0 }),
         }
@@ -1317,7 +1328,7 @@ impl App {
         let name = self.tab().map(|t| format!("{}_動き", t.name)).unwrap_or_default();
         self.motion_home().join(gd_export::safe_name(&name, "動き"))
     }
-    fn motion_home(&self) -> PathBuf {
+    pub(crate) fn motion_home(&self) -> PathBuf {
         let Some(t) = self.tab() else { return PathBuf::new() };
         let near = t.path.clone().or_else(|| gd_io::sources(&t.doc).into_iter().next()).and_then(|p| p.parent().map(Path::to_owned));
         self.work_outputs().or(near).or_else(crate::dialogs::pictures_dir).unwrap_or_default()
@@ -1551,12 +1562,13 @@ impl App {
         });
     }
     pub fn figured(&mut self, dir: PathBuf, result: Result<WebMade, Error>) {
-        let stopped = self.stage.as_mut().and_then(|s| s.progress.take()).is_some_and(|p| p.stop.load(Relaxed));
+        let stopped = self.end_progress();
         match result {
             Ok(m) => {
                 self.say(format!("Webのゲーム用に書き出しました（{:.1}MB）：{}", m.bytes as f64 / 1048576.0, dir.display()));
                 self.toast.iter_mut().for_each(|t| t.folder = Some(dir.clone()));
                 self.stage.iter_mut().for_each(|s| s.web_done = Some(dir.clone()));
+                self.desk.iter_mut().for_each(|s| s.web_done = Some(dir.clone()));
             }
             Err(_) if stopped => self.say("書き出しをやめました".into()),
             Err(e) => self.trouble("書き出せませんでした", e.0),
@@ -1596,7 +1608,7 @@ impl App {
         });
     }
     pub fn moved(&mut self, dir: PathBuf, result: Result<usize, Error>) {
-        let stopped = self.stage.as_mut().and_then(|s| s.progress.take()).is_some_and(|p| p.stop.load(Relaxed));
+        let stopped = self.end_progress();
         match result {
             Ok(n) => {
                 self.say(format!("動きを書き出しました（ファイル{n}個）：{}", dir.display()));
@@ -1631,7 +1643,7 @@ impl Stage {
     }
 }
 
-fn dot(ui: &mut Ui, c: Color32) {
+pub(crate) fn dot(ui: &mut Ui, c: Color32) {
     let (r, _) = ui.allocate_exact_size(vec2(12.0, 18.0), Sense::hover());
     ui.painter().circle_filled(r.center(), 5.0, c);
 }

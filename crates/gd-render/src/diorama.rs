@@ -12,7 +12,7 @@ use rayon::prelude::*;
 
 use crate::{
     Renderer,
-    puppet::{Baker, Cloth as Weft, bytes, stretch},
+    puppet::{Baker, Cloth as Weft, Piece, bytes, stretch},
 };
 
 /// 層になっている絵1枚。
@@ -127,61 +127,71 @@ impl Diorama {
             web,
             out: &mut out,
         };
-        let mut layers = baker.list(&s.layers, None, &vec![]);
+        let layers = baker.list(&s.layers, None, &vec![]);
         let pieces = baker.pieces;
-        let cg = whole.scaled(scale);
+        let size = |v: u32| ((v as f64 * scale).round() as u32).max(1);
+        let sc = &mut out.screens[0];
+        (sc.width, sc.height, sc.layers) = (size(s.width), size(s.height), layers);
+        let art = [sc.width as f64, sc.height as f64];
+        let flat = |p: &Piece| Flat { layer: p.layer, at: p.part.at, w: p.part.w, h: p.part.h, ..Default::default() };
+        let sheets = pieces.into_iter().map(|p| Sheet { asset: p.asset, cloth: Cloth::new(flat(&p), &Cg::default()), px: p.px }).collect();
+        let mut d = Diorama { doc: out, sheets, drifts: vec![], cg: Cg::default(), renderer: Renderer::new(fonts), scale, art };
+        d.revise(doc, screen);
+        Some(d)
+    }
+    /// 奥行き、揺れ、舞う物などの設定だけを入れ替える。分けてあるレイヤーが同じなら、絵を用意し直さずに済む。
+    pub fn revise(&mut self, doc: &Document, screen: Id) {
+        let whole = doc.cg_of(screen);
+        let cg = whole.scaled(self.scale);
+        let lines: Vec<Vec<Id>> = self.sheets.iter().map(|s| doc.lineage(s.cloth.flat.layer)).collect();
+        let on = |line: &[Id], ids: &[u64]| ids.iter().any(|i| line.contains(i));
         // 閉じる所ごとの、一番上の絵。まつげは、目の一番上に描いてある
-        let top: Vec<Option<Id>> = cg.folds.iter().map(|f| pieces.iter().rev().find(|p| doc.lineage(p.layer).iter().any(|i| f.layers.contains(i))).map(|p| p.layer)).collect();
-        let sheets: Vec<Sheet> = pieces
-            .into_iter()
-            .map(|p| {
-                let line = doc.lineage(p.layer);
-                let on = |ids: &[u64]| ids.iter().any(|i| line.contains(i));
-                let pick = |f: &dyn Fn(usize) -> bool, n: usize| (0..n).filter(|i| f(*i)).collect::<Vec<_>>();
-                let mut flat = Flat {
-                    layer: p.layer,
-                    at: p.part.at,
-                    w: p.part.w,
-                    h: p.part.h,
-                    depth: doc.depth_of(&whole, p.layer),
-                    sways: pick(&|i| on(&cg.sways[i].layers), cg.sways.len()),
-                    folds: pick(&|i| on(&cg.folds[i].layers), cg.folds.len()),
-                    shown: cg.folds.iter().position(|f| f.show.is_some_and(|s| line.contains(&s))),
-                    ..Default::default()
-                };
-                flat.unders = flat.folds.iter().copied().filter(|i| top[*i] != Some(p.layer)).collect();
-                flat.weave(&cg);
-                Sheet { asset: p.asset, px: p.px, cloth: Cloth::new(flat, &cg) }
-            })
-            .collect();
+        let top: Vec<Option<usize>> = cg.folds.iter().map(|f| lines.iter().rposition(|l| on(l, &f.layers))).collect();
+        for (n, (s, line)) in self.sheets.iter_mut().zip(&lines).enumerate() {
+            let pick = |f: &dyn Fn(usize) -> bool, n: usize| (0..n).filter(|i| f(*i)).collect::<Vec<_>>();
+            let old = &s.cloth.flat;
+            let mut flat = Flat {
+                layer: old.layer,
+                at: old.at,
+                w: old.w,
+                h: old.h,
+                depth: doc.depth_of(&whole, old.layer),
+                sways: pick(&|i| on(line, &cg.sways[i].layers), cg.sways.len()),
+                folds: pick(&|i| on(line, &cg.folds[i].layers), cg.folds.len()),
+                shown: cg.folds.iter().position(|f| f.show.is_some_and(|s| line.contains(&s))),
+                ..Default::default()
+            };
+            flat.unders = flat.folds.iter().copied().filter(|i| top[*i] != Some(n)).collect();
+            flat.weave(&cg);
+            s.cloth = Cloth::new(flat, &cg);
+        }
+        for d in std::mem::take(&mut self.drifts) {
+            self.doc.remove(d.layer);
+            self.doc.assets.remove(&d.asset);
+        }
         // 奥の舞う物は、人物のすぐ後ろに挟む
-        let behind = s.layers.iter().filter(|l| doc.depth_of(&whole, l.id) > -0.1 && l.finish().is_none()).map(|l| l.id).next();
-        let mut drifts = vec![];
+        let people: Vec<Id> = doc.planes(screen).into_iter().filter(|i| doc.depth_of(&whole, *i) > -0.1).collect();
         for (fall, f) in cg.falls.iter().enumerate() {
             for front in [false, true] {
                 if f.many(front) == 0 {
                     continue;
                 }
-                let (layer, asset) = (out.new_id(), out.new_id());
+                let (layer, asset) = (self.doc.new_id(), self.doc.new_id());
                 let mut l = Layer::new(layer, Content::Image { asset, nine: None });
                 l.name = f.kind.name().into();
                 if f.kind.shines() {
                     l.blend = BlendMode::Screen;
                 }
-                let at = if front { layers.len() } else { behind.and_then(|b| layers.iter().position(|l| l.id == b)).unwrap_or(0) };
-                layers.insert(at, l);
-                drifts.push(Drift { layer, asset, fall, front, px: halves(f.kind, f.color) });
+                let list = &mut self.doc.screens[0].layers;
+                if front || !people.iter().any(|i| put_before(list, *i, &l)) {
+                    list.push(l);
+                }
+                // 絵がないと描く側が困るので、空の絵を入れておく
+                self.doc.assets.insert(asset, Arc::new(picture(vec![0; 4], 1, 1, [0, 0])));
+                self.drifts.push(Drift { layer, asset, fall, front, px: halves(f.kind, f.color) });
             }
         }
-        let size = |v: u32| ((v as f64 * scale).round() as u32).max(1);
-        let sc = &mut out.screens[0];
-        (sc.width, sc.height, sc.layers) = (size(s.width), size(s.height), layers);
-        let art = [sc.width as f64, sc.height as f64];
-        // 絵がないと描く側が困るので、空の絵を入れておく
-        for d in &drifts {
-            out.assets.insert(d.asset, Arc::new(picture(vec![0; 4], 1, 1, [0, 0])));
-        }
-        Some(Diorama { doc: out, sheets, drifts, cg, renderer: Renderer::new(fonts), scale, art })
+        self.cg = cg;
     }
     /// 何も描いていない絵か。
     pub fn is_empty(&self) -> bool {
@@ -259,6 +269,15 @@ impl Diorama {
         let f = CgFrame { fade: vec![0.0; self.cg.falls.len()], shut: vec![0.0; self.cg.folds.len()], ..Default::default() };
         (f, View { mid: [self.art[0] / 2.0, self.art[1] / 2.0], size: self.art })
     }
+}
+
+/// `id`のレイヤーのすぐ下に入れる。見つからなければfalse。
+fn put_before(list: &mut Vec<Layer>, id: Id, l: &Layer) -> bool {
+    if let Some(i) = list.iter().position(|o| o.id == id) {
+        list.insert(i, l.clone());
+        return true;
+    }
+    list.iter_mut().any(|o| if let Content::Folder(f) = &mut o.content { put_before(&mut f.children, id, l) } else { false })
 }
 
 fn picture(px: Vec<u8>, width: u32, height: u32, origin: [i32; 2]) -> Asset {

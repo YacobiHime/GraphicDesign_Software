@@ -85,6 +85,7 @@ pub enum Msg {
     Preview(PathBuf, Option<Picture>),
     /// 動く立ち絵の1コマなど
     Stage(Box<crate::motion::Back>),
+    Cg(Box<crate::cg::Back>),
     Drafted {
         path: PathBuf,
         result: Done<()>,
@@ -121,12 +122,24 @@ pub enum How {
     Into { uid: u64, slots: Vec<Id> },
     /// 新しく開き、レイヤーを分けて、動く立ち絵の画面を出す
     Motion,
+    /// 新しく開き、動くイベントCGの画面を出す。何枚も選んだ時は、奥から順に重ねる
+    Scene,
     /// 自分のひな形から、新しい作品を作る
     Template(String),
     /// 前回の控えから戻す
     Restore(String),
     /// 新しい作業を始め、そのフォルダに写して開く
     Begin(Box<crate::hub::Fresh>),
+}
+impl How {
+    /// 何枚もの絵を、1枚の動くCGの層として重ねるか。
+    fn stacks(&self) -> bool {
+        match self {
+            How::Scene => true,
+            How::Begin(f) => f.work.kind == work::Kind::Scene,
+            _ => false,
+        }
+    }
 }
 
 /// 突然終わった時に備えた控え。
@@ -412,6 +425,7 @@ impl App {
             Msg::WorkKept(Err(e)) => self.say(format!("作業の進み具合を残せませんでした。{}", e.0)),
             Msg::StepsKept(Err(e)) => self.dialog = Some(Dialog::Message { title: "手順を残せませんでした".into(), text: e.0 }),
             Msg::Stage(b) => self.stage_back(*b),
+            Msg::Cg(b) => self.cg_back(*b),
             Msg::Drafted { path, result } => self.drafted(path, result),
             Msg::Moved { dir, result } => self.moved(dir, result),
             Msg::Figured { dir, result } => self.figured(dir, result),
@@ -425,7 +439,11 @@ impl App {
         if paths.is_empty() {
             return;
         }
-        let mut dir = self.job().map(|j| j.0.clone()).filter(|_| matches!(how, How::Place | How::At { .. } | How::Into { .. } | How::Motion));
+        let mut dir = self.job().map(|j| j.0.clone()).filter(|_| matches!(how, How::Place | How::At { .. } | How::Into { .. } | How::Motion | How::Scene));
+        let mut paths = paths;
+        if how.stacks() {
+            paths.sort_by(|a, b| gd_core::depth_named(&stem(a)).unwrap_or(0.0).total_cmp(&gd_core::depth_named(&stem(b)).unwrap_or(0.0)));
+        }
         self.jobs.spawn(move || {
             let mut how = how;
             let mut brought = vec![];
@@ -519,7 +537,15 @@ impl App {
                 }
                 Ok(Opened::Picture(p)) => {
                     let name = stem(&path);
-                    if matches!(how, How::Open | How::Motion | How::Begin(_)) || self.tabs.is_empty() || (self.home && !new) {
+                    if how.stacks() && new {
+                        self.put_picture(&file_name(&path), Some(path.clone()), p, true);
+                        let t = &mut self.tabs[self.cur];
+                        (t.history, t.first) = (History::new(), t.doc.clone());
+                        t.sel.clear();
+                        psd = None;
+                        continue;
+                    }
+                    if matches!(how, How::Open | How::Motion | How::Scene | How::Begin(_)) || self.tabs.is_empty() || (self.home && !new) {
                         let i = self.open_doc(&name, Document::new(&name, p.width.clamp(1, 16384), p.height.clamp(1, 16384), None));
                         new = true;
                         fresh.push(self.tabs[i].uid);
@@ -578,6 +604,15 @@ impl App {
         if (how == How::Motion || puppet && matches!(how, How::Begin(_))) && (new || errors.is_empty()) {
             self.open_stage();
             if let Some(id) = psd.take() {
+                self.tabs[self.cur].select(vec![id]);
+                self.split_selected();
+            }
+            return;
+        }
+        if how.stacks() && (new || errors.is_empty()) {
+            self.open_cg();
+            let only = self.tabs[self.cur].doc.screens[0].layers.len() == 1;
+            if let Some(id) = psd.take().filter(|_| only) {
                 self.tabs[self.cur].select(vec![id]);
                 self.split_selected();
             }
@@ -850,7 +885,13 @@ impl App {
         let mut s = format!(
             "{}枚のレイヤーに分けました。{}",
             psd.layer_count(),
-            if self.stage_on() { "名前から役割を決めたので、確かめてください" } else { "レイヤーの間に文字を挟めます" }
+            if self.stage_on() {
+                "名前から役割を決めたので、確かめてください"
+            } else if self.cg_on() {
+                "名前から奥行きを決めたので、確かめてください"
+            } else {
+                "レイヤーの間に文字を挟めます"
+            }
         );
         if !psd.notes.is_empty() {
             s = format!("レイヤーに分けました。{}", psd.notes.join("。"));
@@ -1057,6 +1098,10 @@ fn guess_all(d: &mut Document) {
     let ids: Vec<Id> = d.screens.iter().filter(|s| s.motion.is_some()).map(|s| s.id).collect();
     for i in ids {
         d.guess_roles(i);
+    }
+    let ids: Vec<Id> = d.screens.iter().filter(|s| s.cg.is_some()).map(|s| s.id).collect();
+    for i in ids {
+        d.guess_depths(i);
     }
 }
 

@@ -1395,6 +1395,7 @@ name = "gd-render"
 version = "0.14.0"
 dependencies = [
  "gd-core",
+ "gd-rig",
  "gd-text",
  "image",
  "rayon",

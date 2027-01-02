@@ -835,3 +835,70 @@ fn walk_to_logo() {
     s.app().toast = None;
     s.shot("折り紙");
 }
+
+/// 動くイベントCGの画面を、手順ごとに撮る。
+#[test]
+#[ignore]
+fn walk_with_an_event_picture() {
+    use gd_app::{
+        cg::{Frames, LAYERS, MOVE, OUT, Pick, Trace},
+        commands::Cmd,
+        hub::{Act, Begin, Place},
+    };
+    let ready = |s: &mut Walk| {
+        s.steps(3);
+        s.wait("絵", |a| a.desk.as_ref().is_some_and(|d| d.settled()));
+        // 画面の形を変えた後の、新しいコマを待つ
+        for _ in 0..8 {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            s.steps(4);
+        }
+    };
+    for (size, name) in [(vec2(1360.0, 860.0), "大"), (vec2(1024.0, 700.0), "小")] {
+        let Some((mut s, data)) = begin(size, &format!("CG{name}")) else { return };
+        s.app().set.work_dir = Some(data.path().join("作業"));
+        s.app().set.coach = Place::Side;
+        let mut b = Begin::new(gd_core::work::Kind::Scene);
+        b.pick = 1;
+        s.app().begin_work(&b);
+        s.wait("保存", |a| a.jobs.saving == 0);
+        s.steps(4);
+        s.shot("始まり");
+        let d = gd_core::vista();
+        s.app().tabs[0].edit("", None, |x| *x = d);
+        for i in [1, 3, 4, 5] {
+            s.app().heed_all(vec![Act::Go(i)]);
+            s.wait("絵", |a| a.desk.as_ref().is_some_and(|d| d.settled()));
+            s.steps(25);
+            s.shot(&format!("手順{i}"));
+        }
+        s.app().set.coach = Place::Off;
+        s.app().desk.as_mut().unwrap().go(LAYERS);
+        let id = s.app().tabs[0].doc.screens[0].layers[2].id;
+        s.app().desk.as_mut().unwrap().pick = Pick::Plane(id);
+        s.steps(25);
+        s.shot("奥行き");
+        s.app().desk.as_mut().unwrap().go(MOVE);
+        for (p, n) in [(Pick::Sway(0), "揺れ"), (Pick::Fold(0), "目")] {
+            s.app().desk.as_mut().unwrap().choose(p);
+            ready(&mut s);
+            s.shot(n);
+        }
+        s.app().desk.as_mut().unwrap().choose(Pick::None);
+        s.app().desk.as_mut().unwrap().trace = Trace::Eye;
+        s.steps(6);
+        s.shot("なぞる");
+        s.run(Cmd::Scene);
+        s.run(Cmd::Scene);
+        for (f, shape, n) in [(Frames::Shot, 0, "カメラの枠"), (Frames::Shape, 2, "スマホの枠"), (Frames::Off, 2, "スマホ")] {
+            let d = s.app().desk.as_mut().unwrap();
+            (d.frames, d.shape) = (f, shape);
+            ready(&mut s);
+            s.shot(n);
+        }
+        s.app().set.for_web = false;
+        s.app().desk.as_mut().unwrap().go(OUT);
+        ready(&mut s);
+        s.shot("動画");
+    }
+}

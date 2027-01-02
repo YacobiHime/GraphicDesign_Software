@@ -850,6 +850,9 @@ pub struct Settings {
     /// 動く立ち絵を、Webのゲーム用に書き出すか。その書き出し方
     pub for_web: bool,
     pub web: gd_export::WebOptions,
+    /// 動くイベントCGの、Webのゲーム用と、動画の書き出し方
+    pub cg_web: gd_export::WebOptions,
+    pub clip: gd_export::ClipOptions,
     /// 作品ごとの、素材の書き出し先
     pub game_dirs: Vec<(PathBuf, PathBuf)>,
     pub backup_minutes: u32,
@@ -911,6 +914,8 @@ impl Default for Settings {
             motion: Default::default(),
             for_web: true,
             web: Default::default(),
+            cg_web: gd_export::WebOptions { percent: 75, ..Default::default() },
+            clip: Default::default(),
             backup_minutes: 3,
             brush: BrushSet::default(),
             air: BrushSet { size: 80.0, opacity: 60.0, soft: 100.0, steady: 0.0, by_size: false, by_flow: true, ..Default::default() },

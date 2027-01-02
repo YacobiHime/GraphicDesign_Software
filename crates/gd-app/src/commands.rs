@@ -230,6 +230,8 @@ pub enum Cmd {
     /// 動く立ち絵
     Motion,
     MotionSample,
+    Scene,
+    SceneSample,
     Play,
     /// くっきり・ふんわりを決めて、ブラシを選ぶ
     Hard,
@@ -431,6 +433,8 @@ pub const COMMANDS: &[Info] = &[
     i(Cmd::Batch, "同じ加工を、ほかの絵にもする…", "", "まとめて加工 アクション バッチ 一括処理 一括変換 自動処理 手順 繰り返し マクロ リサイズ ドロップレット"),
     i(Cmd::Record, "ここからの操作を、手順として記録する", "", "アクション 記録 録画 マクロ 自動 手順"),
     i(Cmd::Motion, "動く立ち絵を作る・編集に戻る", "", "アニメーション モーション Live2D まばたき 呼吸 揺れ 口パク 動画 GIF APNG スプライト リグ"),
+    i(Cmd::Scene, "動くイベントCGを作る・編集に戻る", "", "アニメーション 一枚絵 スチル カメラ 奥行き パララックス 視差 花びら 雪 揺れ まばたき"),
+    i(Cmd::SceneSample, "動くイベントCGの見本を開く", "", "アニメーション 一枚絵 スチル 練習"),
     i(Cmd::MotionSample, "動く立ち絵の見本を開く", "", "アニメーション モーション Live2D 練習"),
     i(Cmd::Play, "動きを再生する・止める", "", "アニメーション プレビュー"),
     i(Cmd::Group, "フォルダにまとめる", "Ctrl+G", "グループ化 レイヤーセット"),
@@ -696,7 +700,7 @@ pub const MENUS: &[(&str, &[Option<Cmd>])] = &[
             Some(Cmd::ClearBack),
         ],
     ),
-    ("動き", &[Some(Cmd::Motion), Some(Cmd::Play), None, Some(Cmd::MotionSample)]),
+    ("動き", &[Some(Cmd::Motion), Some(Cmd::Scene), Some(Cmd::Play), None, Some(Cmd::MotionSample), Some(Cmd::SceneSample)]),
     (
         "文字",
         &[
@@ -816,6 +820,8 @@ impl App {
                     | Cmd::Practice
                     | Cmd::Motion
                     | Cmd::MotionSample
+                    | Cmd::Scene
+                    | Cmd::SceneSample
                     | Cmd::Batch
             );
         };
@@ -857,7 +863,7 @@ impl App {
         match c {
             Cmd::Variant => one.is_some_and(Layer::can_vary) || t.sel.len() > 1,
             Cmd::NextVariant | Cmd::PrevVariant | Cmd::ExportVariants => t.doc.has_variants(),
-            Cmd::Play => self.stage_on(),
+            Cmd::Play => self.page_on(),
             Cmd::LineTone => one.is_some_and(|l| l.finish().is_none() && l.part().is_none()),
             Cmd::Undo => t.history.can_undo() || t.typing.is_some(),
             Cmd::Redo => t.history.can_redo(),
@@ -951,7 +957,7 @@ impl App {
             }
             return;
         }
-        if self.stage_on() && !self.stage_keeps(c) {
+        if self.page_on() && !self.stage_keeps(c) {
             return;
         }
         // 文字を打ちながら変えられる見た目の命令だけは、打つのを続けられる
@@ -1007,8 +1013,10 @@ impl App {
             Cmd::Batch => return self.open_batch(crate::batch::From::Nothing),
             Cmd::Record => return self.start_record(),
             Cmd::Motion => return self.toggle_stage(),
+            Cmd::Scene => return self.toggle_cg(),
+            Cmd::SceneSample => return self.open_vista(),
             Cmd::MotionSample => return self.open_figure(),
-            Cmd::Play => return self.play_stage(),
+            Cmd::Play => return self.play_page(),
             Cmd::Look => return self.set.dark = !self.set.dark,
             Cmd::ShowGuides => return self.set.guides.show = !self.set.guides.show,
             Cmd::Guide(l) => return self.lay_guides(l),
@@ -1186,7 +1194,7 @@ impl App {
             Cmd::DuplicateScreen => {
                 let (right, s) = (t.doc.screens.iter().map(|s| s.rect().x1).fold(0.0, f64::max), t.doc.screen(t.screen).cloned());
                 let Some(s) = s else { return };
-                let mut id = 0;
+                let (from, mut id) = (s.id, 0);
                 t.edit("画面を複製", None, |d| {
                     id = d.new_id();
                     d.screens.push(Screen { id, name: format!("{} の写し", s.name), pos: [right as i32 + 80, s.pos[1]], layers: vec![], ..s });
@@ -1195,6 +1203,7 @@ impl App {
                         let l = d.duplicate(l);
                         d.insert(Place { screen: id, parent: None, index: usize::MAX }, l);
                     }
+                    d.copy_cg(from, id);
                 });
                 t.inside = None;
                 t.select(vec![]);

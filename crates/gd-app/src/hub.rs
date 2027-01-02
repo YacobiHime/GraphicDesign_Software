@@ -224,6 +224,8 @@ const FINISH: &[Choice] = &[
 ];
 const PUPPET: &[Choice] =
     &[("分けて描いたPSDから", "髪や目などを、レイヤーに分けた絵がある時", From::Files), ("これから描く", "sai2で描くための、下書きのPSDを作れます", From::Blank(2000, 2400))];
+const SCENE: &[Choice] =
+    &[("描いた絵から", "奥・人物・手前に分けたPSDか、PNG。1枚の絵でも作れます", From::Files), ("これから描く", "sai2で描くための、下書きのPSDを作れます", From::Blank(2560, 1440))];
 const PROCESS: &[Choice] = &[("画像を選ぶ", "PSD・PNG・JPEG・WebP・BMP。何枚でも選べます", From::Files)];
 
 /// 作業を始める前の設定。
@@ -247,6 +249,7 @@ impl Begin {
             Kind::Logo => LOGO,
             Kind::Finish => FINISH,
             Kind::Puppet => PUPPET,
+            Kind::Scene => SCENE,
             _ => PROCESS,
         }
     }
@@ -269,6 +272,7 @@ impl Begin {
                 },
                 Kind::Logo => "ロゴ",
                 Kind::Puppet => "立ち絵",
+                Kind::Scene => "イベントCG",
                 Kind::Finish => self.choices()[self.pick.min(self.choices().len() - 1)].0,
                 _ => "画像",
             }
@@ -560,6 +564,9 @@ impl App {
             }
             self.stage.iter_mut().filter(|s| s.step != step - 1).for_each(|s| s.go(step - 1));
         }
+        if kind == Kind::Scene {
+            self.cg_step(step);
+        }
         if kind == Kind::Parts {
             let seam = step == 3 && self.piece_kind() == Some(PieceKind::Pattern);
             self.tabs[self.cur].seam = seam;
@@ -577,6 +584,7 @@ impl App {
         let empty = t.doc.screens.iter().filter(|s| w.piece.is_none_or(|p| p == s.id)).all(|s| s.layers.iter().all(bare));
         (empty && !w.is_last()).then_some(match w.kind {
             Kind::Puppet => "先に、分けて描いたPSDを選んでください",
+            Kind::Scene => "先に、動かす絵を選んでください",
             Kind::Finish => "先に、絵や文字を1つ置いてください",
             _ => "まだ何も描かれていません。1つ作ってから進みましょう",
         })
@@ -758,7 +766,7 @@ impl App {
 
     /// 選んでいる処理の見本。作品が変わった時だけ描き直す。
     fn made_now(&mut self, ctx: &egui::Context) -> Option<Made> {
-        let t = self.tab().filter(|_| !self.stage_on())?;
+        let t = self.tab().filter(|_| !self.page_on())?;
         let (id, kind) = t.one().and_then(|l| Some((l.id, l.finish()?.kind)))?;
         let old = self.coach.made.take();
         let t = &self.tabs[self.cur];
@@ -807,6 +815,12 @@ impl App {
         {
             self.change_work(|w| w.go(s));
         }
+        if let (Some(s), Some((_, w))) = (self.cg_work(), self.job())
+            && w.kind == Kind::Scene
+            && w.step != s
+        {
+            self.change_work(|w| w.go(s));
+        }
         self.follow_pieces();
         let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
         if focused && !self.coach.focused && self.dialog.is_none() {
@@ -836,7 +850,7 @@ impl App {
             piece: self.piece_kind().zip(self.tab()).map(|(k, t)| (t.screen, k)),
             solo: self.tab().is_some_and(|t| t.solo),
             work: self.job().map(|j| j.1.clone()),
-            tool: (!self.stage_on()).then_some(self.tool),
+            tool: (!self.page_on()).then_some(self.tool),
             outs: self.coach.outs,
             slim: self.set.coach_slim && window,
             top: self.set.coach_top,
@@ -1359,12 +1373,12 @@ impl App {
             Kind::Logo => ("text", "文字の形を変えて、色と縁取りを付けます"),
             Kind::Finish => ("image", "絵に文字や飾りを合わせて、投稿や印刷の画像にします"),
             Kind::Paint => ("brush", "塗り分けと、影の描き込み"),
-            Kind::Scene => ("play", "1枚絵の一部を、ゆっくり動かします"),
+            Kind::Scene => ("play", "1枚絵に、奥行きと揺れとカメラの動きを付けます"),
         };
         let w = (ui.available_width() - 36.0) / 4.0;
         // 作れる物を先に並べる
-        let order = [Kind::Process, Kind::Parts, Kind::Puppet, Kind::Logo, Kind::Finish];
-        let list: Vec<Option<Kind>> = order.into_iter().map(Some).chain([None, Some(Kind::Paint), Some(Kind::Scene)]).collect();
+        let order = [Kind::Process, Kind::Parts, Kind::Puppet, Kind::Scene, Kind::Logo, Kind::Finish];
+        let list: Vec<Option<Kind>> = order.into_iter().map(Some).chain([None, Some(Kind::Paint)]).collect();
         for row in list.chunks(4) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;

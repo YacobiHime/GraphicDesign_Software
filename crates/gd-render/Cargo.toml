@@ -13,5 +13,6 @@ rayon.workspace = true
 zeno.workspace = true
 
 [dev-dependencies]
+gd-rig.workspace = true
 image.workspace = true
 rayon.workspace = true

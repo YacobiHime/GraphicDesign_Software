@@ -8,7 +8,7 @@ use kurbo::{Affine, BezPath, Point, Shape as _, Vec2};
 use crate::{BlendMode, Color, Content, Document, Fill, Folder, Id, Layer, Role, Shape, Xf, figure};
 
 /// 名前から決めた奥行き。
-fn named(name: &str) -> Option<f64> {
+pub fn depth_named(name: &str) -> Option<f64> {
     let n = name.to_lowercase();
     let has = |w: &[&str]| w.iter().any(|w| n.contains(w));
     Some(match () {
@@ -19,6 +19,15 @@ fn named(name: &str) -> Option<f64> {
         _ if has(&["人物", "キャラ", "人", "chara", "顔", "髪", "体"]) => 0.0,
         _ => return None,
     })
+}
+
+/// 層になっている所。PSDを読んだ時のように、全部が1つのフォルダに入っていれば、その中を見る。
+fn planes(list: &[Layer]) -> Vec<&Layer> {
+    let real: Vec<&Layer> = list.iter().filter(|l| l.finish().is_none() && !l.clip).collect();
+    match real[..] {
+        [l] if l.part().is_none() && !l.children().is_empty() => planes(l.children()),
+        _ => real,
+    }
 }
 
 impl Document {
@@ -43,21 +52,38 @@ impl Document {
     pub fn depth_of(&self, cg: &Cg, id: Id) -> f64 {
         self.lineage(id).iter().find_map(|i| cg.depths.get(i)).copied().unwrap_or(0.0)
     }
-    /// まだ決めていない一番外側のレイヤーの奥行きを、名前と重なりの順から決める。
+    /// 奥行きを決める層。下から順に並ぶ。
+    pub fn planes(&self, screen: Id) -> Vec<Id> {
+        self.screen(screen).map_or(vec![], |s| planes(&s.layers).iter().map(|l| l.id).collect())
+    }
+    /// まだ決めていない層の奥行きを、名前と重なりの順から決める。
     pub fn guess_depths(&mut self, screen: Id) -> usize {
-        let Some(s) = self.screen_mut(screen) else { return 0 };
-        let Some(cg) = &mut s.cg else { return 0 };
-        let list: Vec<&Layer> = s.layers.iter().filter(|l| l.finish().is_none() && !l.clip).collect();
+        let list: Vec<(Id, String)> = self.planes(screen).into_iter().filter_map(|i| Some((i, self.layer_name(self.layer(i)?)))).collect();
+        let Some(cg) = self.screen_mut(screen).and_then(|s| s.cg.as_mut()) else { return 0 };
         let mut n = 0;
-        for (i, l) in list.iter().enumerate() {
-            if !cg.depths.contains_key(&l.id) {
+        for (i, (id, name)) in list.iter().enumerate() {
+            if !cg.depths.contains_key(id) {
                 // 一番下の絵は、背景であることが多い
-                let d = named(&l.name).unwrap_or(if i == 0 && list.len() > 1 { -0.8 } else { 0.0 });
-                cg.depths.insert(l.id, d);
+                let d = depth_named(name).unwrap_or(if i == 0 && list.len() > 1 { -0.8 } else { 0.0 });
+                cg.depths.insert(*id, d);
                 n += 1;
             }
         }
         n
+    }
+    /// `from`の画面を写した`to`の画面へ、動くCGの設定も写す。レイヤーの並びは同じ。
+    pub fn copy_cg(&mut self, from: Id, to: Id) {
+        let ids = |d: &Document, s: Id| {
+            let mut out = vec![];
+            d.screen(s).into_iter().flat_map(|s| &s.layers).for_each(|l| l.visit(&mut |l| out.push(l.id)));
+            out
+        };
+        let (a, b) = (ids(self, from), ids(self, to));
+        let Some(mut cg) = self.screen(from).and_then(|s| s.cg.clone()) else { return };
+        if a.len() == b.len() {
+            cg.renumber(|i| a.iter().position(|x| *x == i).map_or(i, |n| b[n]));
+            self.screen_mut(to).into_iter().for_each(|s| s.cg = Some(cg.clone()));
+        }
     }
     /// 別々の1枚にしておくレイヤー。
     pub fn apart(&self, cg: &Cg) -> BTreeSet<Id> {
@@ -200,4 +226,106 @@ pub fn vista() -> Document {
     s.layers = vec![sky, hill, person, front, light];
     s.cg = Some(cg);
     d
+}
+
+/// sai2で描き始めるための下書き。層ごとの空のレイヤーの上に、どこまで見えるかの薄い枠を重ねる。
+pub fn cg_draft(width: u32, height: u32) -> Document {
+    let mut d = Document::new("イベントCG", width, height, None);
+    let (w, h) = (width as f64, height as f64);
+    let mut list: Vec<Layer> = vec![];
+    for name in ["背景（奥）", "中景", "人物", "人物の髪（揺らす所）", "手前"] {
+        let mut l = Layer::new(d.new_id(), Content::Paint { px: Default::default() });
+        l.name = name.into();
+        list.push(l);
+    }
+    let frame = |d: &mut Document, name: &str, x: f64, y: f64, fw: f64, fh: f64, c: u32| {
+        let t = 6.0 * h / 1440.0;
+        let svg = format!("M{x} {y}h{fw}v{fh}h-{fw}ZM{} {}v{}h{}v-{}Z", x + t, y + t, fh - 2.0 * t, fw - 2.0 * t, fh - 2.0 * t);
+        let p = BezPath::from_svg(&svg).expect("枠の線は正しい");
+        let o = p.bounding_box().origin();
+        let mut l = Layer::new(d.new_id(), Content::Shape(Shape { fill: Fill::Solid(Color::hex(c)), ..Shape::from_path(&p) }));
+        (l.xf, l.name) = (Xf::at(o.x, o.y), name.into());
+        l
+    };
+    let phone = h * gd_rig::SHAPES[2];
+    let guide = vec![
+        frame(&mut d, "大事な物はこの中（外も絵の端まで描く）", w * 0.05, h * 0.05, w * 0.9, h * 0.9, 0x3a8cff),
+        frame(&mut d, "スマホの縦で見える所", (w - phone) / 2.0, 0.0, phone, h, 0xff7a30),
+    ];
+    let mut f = Layer::new(d.new_id(), Content::Folder(Folder::new(guide)));
+    (f.name, f.opacity) = ("見える範囲の目安（描き終えたら消す）".into(), 0.5);
+    list.push(f);
+    d.screens[0].layers = list;
+    d
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn named_layer(d: &mut Document, name: &str) -> Layer {
+        let mut l = Layer::new(d.new_id(), Content::Paint { px: Default::default() });
+        l.name = name.into();
+        l
+    }
+
+    #[test]
+    fn depths_come_from_the_names_and_the_order() {
+        let mut d = Document::new("", 100, 100, None);
+        let list: Vec<Layer> = ["レイヤー1", "山（中景）", "女の子", "手前の枝"].iter().map(|n| named_layer(&mut d, n)).collect();
+        let ids: Vec<Id> = list.iter().map(|l| l.id).collect();
+        // PSDのように、全部が1つのフォルダに入っていても同じ
+        let whole = Layer::new(d.new_id(), Content::Folder(Folder::new(list)));
+        let id = d.screens[0].id;
+        d.screens[0].layers = vec![whole];
+        assert_eq!(d.guess_depths(id), 0, "始めていない画面は変えない");
+        d.screens[0].cg = Some(Cg::default());
+        assert_eq!((d.planes(id), d.guess_depths(id)), (ids.clone(), 4));
+        let cg = d.cg_of(id);
+        assert_eq!(ids.iter().map(|i| d.depth_of(&cg, *i)).collect::<Vec<_>>(), [-0.8, -0.45, 0.0, 0.8]);
+        // 決めた物は変えない。足した物だけを決める
+        d.screens[0].cg.as_mut().unwrap().depths.insert(ids[2], 0.3);
+        let more = named_layer(&mut d, "前ボケ");
+        let new = more.id;
+        if let Content::Folder(f) = &mut d.screens[0].layers[0].content {
+            f.children.push(more);
+        }
+        assert_eq!(d.guess_depths(id), 1);
+        let cg = d.cg_of(id);
+        assert_eq!((d.depth_of(&cg, ids[2]), d.depth_of(&cg, new)), (0.3, 0.8));
+    }
+
+    #[test]
+    fn a_layer_takes_the_depth_of_its_folder_and_base() {
+        let d = vista();
+        let cg = d.cg_of(d.screens[0].id);
+        let branch = d.screens[0].layers[3].children()[0].id;
+        assert_eq!(d.depth_of(&cg, branch), 0.9);
+        let mut d = Document::new("", 10, 10, None);
+        let (base, mut over) = (named_layer(&mut d, "下"), named_layer(&mut d, "上"));
+        over.clip = true;
+        let (a, b) = (base.id, over.id);
+        d.screens[0].layers = vec![base, over];
+        assert_eq!(d.depth_of(&Cg { depths: [(a, -0.5)].into(), ..Default::default() }, b), -0.5);
+    }
+
+    #[test]
+    fn only_a_moving_picture_saves_the_settings() {
+        let plain = serde_json::to_string(&Document::new("", 10, 10, None)).unwrap();
+        assert!(!plain.contains("\"cg\""));
+        assert_eq!(serde_json::from_str::<Document>(&plain).unwrap().screens[0].cg, None);
+        let d = vista();
+        assert_eq!(serde_json::from_str::<Document>(&serde_json::to_string(&d).unwrap()).unwrap(), d);
+    }
+
+    #[test]
+    fn the_draft_guesses_every_depth() {
+        let mut d = cg_draft(2560, 1440);
+        let id = d.screens[0].id;
+        d.screens[0].cg = Some(Cg::default());
+        d.guess_depths(id);
+        let cg = d.cg_of(id);
+        let v: Vec<f64> = d.screens[0].layers[..5].iter().map(|l| d.depth_of(&cg, l.id)).collect();
+        assert_eq!(v, [-0.8, -0.45, 0.0, 0.0, 0.8]);
+    }
 }

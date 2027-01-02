@@ -195,6 +195,12 @@ pub struct View {
 }
 
 impl Cg {
+    /// レイヤーの番号を付け替える。画面を写した時に使う。
+    pub fn renumber(&mut self, to: impl Fn(u64) -> u64) {
+        self.depths = std::mem::take(&mut self.depths).into_iter().map(|(i, v)| (to(i), v)).collect();
+        let folds = self.folds.iter_mut().flat_map(|f| f.layers.iter_mut().chain(&mut f.show));
+        self.sways.iter_mut().flat_map(|s| &mut s.layers).chain(folds).for_each(|i| *i = to(*i));
+    }
     /// 長さと場所を`k`倍にする。
     pub fn scaled(&self, k: f64) -> Cg {
         let mut c = self.clone();
@@ -227,7 +233,8 @@ impl Cg {
         let w = art[0].min(art[1] * SHAPES[i]);
         let h = w / SHAPES[i];
         let f = if i == 2 { self.focus(art) } else { [art[0] / 2.0, art[1] / 2.0] };
-        [(f[0] - w / 2.0).clamp(0.0, art[0] - w), ((art[1] - h) / 2.0).clamp(0.0, art[1] - h), w, h]
+        // 幅がちょうど同じ時、計算の誤差で、余りがわずかに負になる
+        [(f[0] - w / 2.0).clamp(0.0, (art[0] - w).max(0.0)), ((art[1] - h) / 2.0).max(0.0), w, h]
     }
     /// 横÷縦が`aspect`の画面で見せる範囲。見せたい所を全部入れ、絵の外は見せない。
     pub fn view(&self, aspect: f64, art: [f64; 2]) -> View {
@@ -863,7 +870,10 @@ mod tests {
         let still = CgFrame::default();
         for d in [-1.0, 0.0, 1.0] {
             let (a, b) = Lens::new(&c, &still, view, ART).at(d);
-            assert!((a - 1.0).abs() < 1e-9 && b.hypot() < 1e-6);
+            // 端が透けないための、ごくわずかな拡大だけを認める。真ん中は動かない
+            let spare = (1.0 + 4.0 / ART[1]).powf(1.4);
+            assert!((1.0..=spare + 1e-9).contains(&a), "{a}");
+            assert!((800.0 * a + b.x - 800.0).abs() < 1e-6 && (450.0 * a + b.y - 450.0).abs() < 1e-6, "{b:?}");
         }
         let moved = |d: f64| {
             let at = |x: f64| Lens::new(&c, &CgFrame { cam: Some(Cam { at: [x, 450.0], zoom: 1.5 }), ..Default::default() }, view, ART).at(d);
@@ -871,6 +881,22 @@ mod tests {
             (800.0 * p.0 + p.1.x) - (800.0 * q.0 + q.1.x)
         };
         assert!(moved(-1.0) * 1.3 < moved(0.0) && moved(0.0) * 1.3 < moved(1.0));
+    }
+
+    /// どんな大きさの絵でも、見せる範囲が決まり、絵の中に収まる。
+    #[test]
+    fn any_size_of_picture_has_a_view() {
+        let c = cg();
+        for w in (1..4000).step_by(7) {
+            for h in [1, 3, 90, 333, 720, 900, 1081, 1440, 2999] {
+                let art = [w as f64, h as f64];
+                for i in 0..3 {
+                    let [x, y, a, b] = c.wanted(i, art);
+                    assert!(x >= 0.0 && y >= 0.0 && x + a <= art[0] + 1e-6 && y + b <= art[1] + 1e-6, "{art:?} {i}");
+                    c.view(SHAPES[i], art);
+                }
+            }
+        }
     }
 
     /// 縦の画面でも、見せたい所が全部入る。
@@ -918,7 +944,9 @@ mod tests {
         let most = |x: f64, y: f64| {
             let n = cloth.base.iter().enumerate().min_by(|a, b| a.1.distance(Point::new(x, y)).total_cmp(&b.1.distance(Point::new(x, y)))).unwrap().0;
             let lens = Lens::new(&Cg { follow: false, ..c.clone() }, &CgFrame::default(), view, ART);
-            (0..40).map(|t| cloth.points(&c, &c.frame(None, t as f64 * 0.1, None), &lens)[n].distance(cloth.base[n])).fold(0.0, f64::max)
+            let (a, b) = lens.at(0.0);
+            let rest = Point::new(cloth.base[n].x * a + b.x, cloth.base[n].y * a + b.y);
+            (0..40).map(|t| cloth.points(&c, &c.frame(None, t as f64 * 0.1, None), &lens)[n].distance(rest)).fold(0.0, f64::max)
         };
         assert!(most(600.0, 200.0) < 1.5);
         assert!(most(590.0, 445.0) > 15.0, "{}", most(590.0, 445.0));

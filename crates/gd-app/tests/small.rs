@@ -178,6 +178,34 @@ fn the_sample_figure_is_offered_at_once() {
     }
 }
 
+/// 動くイベントCGも、絵がなくても試せて、次へ進むボタンがいつでも見える。
+#[test]
+fn the_sample_picture_is_offered_at_once() {
+    for size in SIZES {
+        let mut s = small(size);
+        let dir = tempfile::tempdir().unwrap();
+        s.app().set.work_dir = Some(dir.path().into());
+        s.run(Cmd::Home);
+        s.steps(3);
+        s.press("動くイベントCGを作る");
+        s.press("これから描く");
+        s.shown("この設定で始める");
+        s.press("この設定で始める");
+        s.steps(5);
+        s.shown("見本の絵で試す");
+        s.press("見本の絵で試す");
+        s.wait("絵の準備", |a| a.desk.as_ref().is_some_and(|d| d.settled()));
+        for step in gd_app::cg::LAYERS..=gd_app::cg::OUT {
+            s.app().desk.as_mut().unwrap().go(step);
+            s.steps(4);
+            s.shown("止める");
+            if step == gd_app::cg::OUT {
+                s.shown("Webのゲーム用に書き出す");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_work_can_be_started_and_followed() {
     use gd_app::hub::{Begin, Place};

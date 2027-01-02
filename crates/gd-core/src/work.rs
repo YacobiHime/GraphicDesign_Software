@@ -65,7 +65,10 @@ impl Kind {
             Kind::Finish => {
                 &[("作る物", None), ("素材を集める", Some(Compose)), ("並べる", Some(Compose)), ("文字と飾り", Some(Compose)), ("点検", Some(Compose)), ("書き出し", Some(Compose))]
             }
-            Kind::Paint | Kind::Scene => &[],
+            Kind::Scene => {
+                &[("設定", None), ("素材", Some(Motion)), ("色と光", Some(Compose)), ("動かす所", Some(Motion)), ("カメラと演出", Some(Motion)), ("書き出し", Some(Motion))]
+            }
+            Kind::Paint => &[],
         }
     }
     /// 手順の名前。模様は、状態の代わりにつなぎ目を確かめる。
@@ -79,7 +82,6 @@ impl Kind {
     pub fn planned(self) -> Option<&'static str> {
         match self {
             Kind::Paint => Some("0.15.0"),
-            Kind::Scene => Some("0.14.0"),
             _ => None,
         }
     }
