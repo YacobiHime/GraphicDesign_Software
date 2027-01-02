@@ -252,6 +252,7 @@ impl App {
         self.dot_grid(&q);
         self.dim_outside(ui, &q);
         crate::slots::hints(&self.tabs[self.cur], &q);
+        self.check_marks(&q);
         self.overlay(ui, &q);
         self.typing_overlay(ui, &q, focused);
         self.context_menu(&res);
@@ -897,6 +898,7 @@ impl App {
                         guides: Default::default(),
                         wrap: false,
                         piece: None,
+                        stamp: false,
                         layers: vec![],
                     });
                     i
@@ -1386,6 +1388,13 @@ impl App {
             if let Some(r) = s.trim() {
                 let c = [Point::new(r.x0, r.y0), Point::new(r.x1, r.y0), Point::new(r.x1, r.y1), Point::new(r.x0, r.y1)];
                 line(&c, Pen::new(1.0, Color32::from_rgb(235, 80, 80)));
+            }
+            // 裏表紙と続きの表紙では、背の折り目も見せる
+            if let Some(r) = s.spine() {
+                for x in [r.x0, r.x1] {
+                    let ends = [Point::new(x, r.y0), Point::new(x, r.y1)].map(|p| v.to_screen(p));
+                    q.extend(Draw::dashed_line(&ends, Pen::new(1.0, Color32::from_rgb(70, 140, 240)), 7.0, 5.0));
+                }
             }
             // 右隣の画面の名前に重ならない長さにする
             let scale = v.zoom / v.ppp;

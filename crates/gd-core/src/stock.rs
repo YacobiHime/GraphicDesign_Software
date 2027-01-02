@@ -194,6 +194,7 @@ pub const FIGURES: &[Figure] = &[
         },
     },
     Figure { name: "ハート", group: "記号", path: || svg("M50 88C20 62 5 44 5 28C5 12 18 4 31 4C41 4 48 10 50 16C52 10 59 4 69 4C82 4 95 12 95 28C95 44 80 62 50 88Z") },
+    Figure { name: "丸", group: "記号", path: || circle(50.0, 50.0, 50.0) },
     Figure { name: "きらめき", group: "記号", path: || svg("M50 0C53 32 68 47 100 50C68 53 53 68 50 100C47 68 32 53 0 50C32 47 47 32 50 0Z") },
     Figure { name: "チェック", group: "記号", path: || svg("M12 55L38 80L88 18L76 8L38 56L24 42Z") },
     Figure { name: "バツ", group: "記号", path: || svg("M22 10L50 38L78 10L90 22L62 50L90 78L78 90L50 62L22 90L10 78L38 50L10 22Z") },
@@ -265,6 +266,7 @@ pub const FIGURES: &[Figure] = &[
             p
         },
     },
+    Figure { name: "細い光", group: "効果", path: || svg("M0 50C30 49.6 44 49.2 50 48.9C56 49.2 70 49.6 100 50C70 50.4 56 50.8 50 51.1C44 50.8 30 50.4 0 50Z") },
     Figure { name: "葉", group: "自然", path: || svg("M90 10C46 8 10 40 12 84L4 92L8 96L16 88C60 90 92 54 90 10Z") },
     Figure {
         name: "花",

@@ -570,6 +570,18 @@ impl Scene {
         let px = px.iter().flat_map(|p| if p[3] > 0.0 { [p[0] / p[3], p[1] / p[3], p[2] / p[3], p[3]].map(to_u8) } else { [0; 4] }).collect();
         (w, h, px, 1 << level)
     }
+    /// 1つのレイヤーだけを、背景なしで描いた小さな絵。返す物は`preview`と同じ。
+    pub fn alone(&self, id: Id, side: u32) -> Option<(u32, u32, Vec<u8>, u32)> {
+        fn find(list: &[Node], id: Id) -> Option<&Node> {
+            list.iter().find_map(|n| match &n.body {
+                _ if n.id == id => Some(n),
+                Body::Group(c) => find(c, id),
+                _ => None,
+            })
+        }
+        let n = Node { clip: false, visible: true, ..find(&self.nodes, id)?.clone() };
+        Some(Scene { background: None, nodes: vec![n], ..*self }.preview(&[], side))
+    }
     /// 仕上げのレイヤーを、上に重ねると同じ見た目になる1枚の絵（アルファを掛けていないRGBA8）にする。
     /// 合成モード・不透明度・マスクは、含めない。
     pub(crate) fn coat(&self, id: Id) -> Option<Vec<u8>> {

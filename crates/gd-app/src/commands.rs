@@ -43,6 +43,10 @@ pub enum Cmd {
     CloseTab,
     Export,
     ExportSelected,
+    /// 書き出す前の点検
+    Check,
+    /// 別の大きさの画面に並べ直す
+    Refit,
     Undo,
     Redo,
     Cut,
@@ -296,6 +300,8 @@ pub const COMMANDS: &[Info] = &[
     i(Cmd::Book(Page::Brush), "見本帳：ブラシ", "", "チョーク 木炭 平筆 筆ペン 鉛筆 しぶき 花びら スタンプ テクスチャ abr"),
     i(Cmd::Book(Page::Figure), "見本帳：図形", "", "シェイプ カスタムシェイプ シンボル ふきだし 矢印 ハート 集中線"),
     i(Cmd::Book(Page::Deco), "見本帳：飾り", "", "散らす 散りばめる きらめき 破片 桜 しぶき インク 網点 貼り紙 メモ 付せん 点線 帯 背景 エフェクト"),
+    i(Cmd::Book(Page::Mood), "見本帳：雰囲気", "", "背景 エフェクト 飾り セット 表紙 桜 光 キラキラ 前後"),
+    i(Cmd::Book(Page::Shelf), "見本帳：素材の棚", "", "書き出した絵 ロゴ 集める 素材 ライブラリ"),
     i(Cmd::Tool(Tool::Text), "文字を置く", "T", "テキスト もじ 文字入れ"),
     i(Cmd::EditText, "文字を書き換える", "Enter", "テキスト 編集 打ち直す"),
     i(Cmd::Vertical, "縦書き・横書き", "", "たてがき 縦組み テキスト"),
@@ -320,6 +326,8 @@ pub const COMMANDS: &[Info] = &[
     i(Cmd::Reload, "元の絵を読み直す", "", "更新 リロード PSD 反映"),
     i(Cmd::Split, "PSDのレイヤーを分ける", "", "ばらす 分解 展開 レイヤー"),
     i(Cmd::Export, "書き出し…", "Ctrl+Shift+E", "PNG JPEG 画像 出力 エクスポート 保存"),
+    i(Cmd::Check, "仕上がりを点検する", "", "確認 チェック 塗り足し 断ち落とし 解像度 はみ出し 文字切れ 入稿 プリフライト"),
+    i(Cmd::Refit, "別の大きさに並べ直す…", "", "リサイズ サイズ違い SNS 縦長 横長 正方形 展開 アートボード 画面"),
     i(Cmd::ExportSelected, "選んだものだけ書き出す…", "", "PNG SVG PSD 素材 切り出し アセット 透過"),
     i(Cmd::MakePart, "部品にする", "", "スマートオブジェクト シンボル コンポーネント まとめる"),
     i(Cmd::MakeButton, "ボタンにする（4つの状態を作る）", "", "ホバー 重ねた時 押した時 使えない時 ゲーム UI hover press disabled"),
@@ -500,6 +508,7 @@ pub const MENUS: &[(&str, &[Option<Cmd>])] = &[
             Some(Cmd::SaveTemplate),
             Some(Cmd::CloseTab),
             None,
+            Some(Cmd::Check),
             Some(Cmd::Export),
             Some(Cmd::ExportSelected),
             Some(Cmd::ExportGame),
@@ -563,6 +572,7 @@ pub const MENUS: &[(&str, &[Option<Cmd>])] = &[
             None,
             Some(Cmd::AddScreen),
             Some(Cmd::DuplicateScreen),
+            Some(Cmd::Refit),
             Some(Cmd::DeleteScreen),
         ],
     ),
@@ -1179,6 +1189,8 @@ impl App {
                 message = Some("画面を削除しました".into());
                 undoable = true;
             }
+            Cmd::Check => return self.toggle_check(),
+            Cmd::Refit => return self.start_refit(),
             Cmd::EditText => return self.start_typing(),
             Cmd::AddStroke => {
                 let k = t.one().map_or(1.0, look_scale);

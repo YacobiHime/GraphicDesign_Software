@@ -69,12 +69,13 @@ pub fn color_name(m: &Make, i: usize) -> String {
         (Make::Note(_), 0) => "紙".into(),
         (Make::Note(_), 1) => "罫線".into(),
         (Make::Note(_), 2) => "留め具".into(),
+        (Make::Mood(_), i) => MoodColor::ALL.get(i).map_or("色", |r| r.name()).into(),
         _ => format!("飾り {}", i + 1),
     }
 }
 
 /// 飾りが入る箱。レイヤーの外側の座標。
-fn room(l: &Layer) -> Rect {
+pub(crate) fn room(l: &Layer) -> Rect {
     if let Some(c) = l.craft() {
         let p = c.corners();
         return Rect::from_points(p[0], p[2]).union(Rect::from_points(p[1], p[3]));
@@ -231,7 +232,7 @@ impl App {
             let key = (!key.is_empty()).then(|| format!("craft {id} {key}"));
             t.edit("飾りを作り直す", key.as_deref(), |d| d.remake(id, |c| f(c)));
         };
-        let again = matches!(c.make, Make::Scatter(_)).then_some("並べ直す");
+        let again = matches!(c.make, Make::Scatter(_) | Make::Mood(_)).then_some("並べ直す");
         let shuffle = section(ui, c.make.name(), again, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
@@ -256,6 +257,7 @@ impl App {
                 }
             });
             match &c.make {
+                Make::Mood(_) => {}
                 Make::Scatter(s) => scatter_props(ui, t, s, [c.w, c.h], &mut set),
                 Make::Duo(d) => {
                     type Set = fn(&mut Duo, f64);
@@ -319,6 +321,9 @@ impl App {
                     }
                 }
             }
+            if matches!(c.make, Make::Mood(_)) {
+                return;
+            }
             if wide(ui, "ほかの飾りを見る").clicked() {
                 *run = Some(Cmd::Book(Page::Deco));
             }
@@ -326,6 +331,7 @@ impl App {
                 ui,
                 match c.make {
                     Make::Scatter(_) => "1つずつ動かすには、左の一覧でフォルダを開いて選びます。数字を変えると並べ直すので、動かすのは最後にします。",
+                    Make::Mood(_) => "",
                     Make::Duo(_) => "色は、上の四角を押してから変えます。",
                     Make::Note(_) => "文字や、後から入れた絵はそのまま残ります。",
                 },
@@ -333,6 +339,13 @@ impl App {
         });
         if shuffle {
             set(t, "", &mut |c| c.seed = c.seed.wrapping_add(1));
+        }
+        if let Make::Mood(m) = &c.make {
+            self.mood_props(ui, id, m);
+            if wide(ui, "ほかの雰囲気を見る").clicked() {
+                *run = Some(Cmd::Book(Page::Mood));
+            }
+            note(ui, "後ろと手前は、別々に変えられます。色は、上の四角を押してから変えます。数字を変えると並べ直すので、1つずつ動かすのは最後にします。");
         }
     }
 

@@ -974,6 +974,7 @@ pub struct Thumbs {
     pub stretched: Option<(u64, Layer, Option<eframe::egui::TextureHandle>)>,
     /// 今の絵で試した、効果の見本
     pub tries: crate::finishes::Tries,
+    pub moods: crate::moods::MoodTries,
 }
 
 /// ガイド線の引き方と、見せるかどうか。

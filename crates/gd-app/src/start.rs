@@ -169,7 +169,7 @@ impl NewDoc {
         {
             return (self.w, self.h, self.mm) = old;
         }
-        let p = Print { dpi: self.dpi, bleed: 0.0 };
+        let p = Print { dpi: self.dpi, bleed: 0.0, spine: 0.0 };
         let to = |v: f64| if mm { (p.mm(v) * 10.0).round() / 10.0 } else { p.px(v).round() }.clamp(1.0, if mm { 1000.0 } else { 16384.0 });
         (self.w, self.h, self.mm) = (to(self.w), to(self.h), mm);
         self.was = Some((from, (self.w, self.h)));

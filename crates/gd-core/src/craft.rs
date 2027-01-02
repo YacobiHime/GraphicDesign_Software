@@ -6,7 +6,7 @@ use kurbo::{Affine, BezPath, Point, Vec2};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Bevel, BlendMode, Color, Content, Dash, Document, Fill, Folder, Id, Layer, Shadow, Shape, ShapeKind, Text, Tile, Xf,
+    Bevel, BlendMode, Color, Content, Dash, Document, Fill, Folder, Id, Layer, Mood, Shadow, Shape, ShapeKind, Text, Tile, Xf,
     made::{Dice, mottle},
     stock::{figure_named, is_thin},
 };
@@ -43,22 +43,45 @@ pub enum Flow {
     Stream,
     /// 下ほど多い
     Bottom,
+    /// 人物の外側に沿わせる
+    Near,
+    /// 右の端に寄せる
+    Side,
 }
 impl Flow {
-    pub const ALL: [Flow; 5] = [Flow::All, Flow::Corners, Flow::Around, Flow::Stream, Flow::Bottom];
+    pub const ALL: [Flow; 7] = [Flow::All, Flow::Corners, Flow::Around, Flow::Stream, Flow::Bottom, Flow::Near, Flow::Side];
     pub fn name(self) -> &'static str {
-        ["全体", "2つの隅", "周り", "斜めに流す", "下に多く"][self as usize]
+        ["全体", "2つの隅", "周り", "斜めに流す", "下に多く", "人物の周り", "片側"][self as usize]
     }
     /// 場所（0〜1）での、置きやすさ。
-    fn weight(self, x: f64, y: f64) -> f64 {
+    fn weight(self, x: f64, y: f64, space: &Space) -> f64 {
         match self {
             Flow::All => 1.0,
             Flow::Corners => (1.0 - x.hypot(1.0 - y) * 1.15).max((1.0 - (1.0 - x).hypot(y) * 1.15).max(0.0)),
             Flow::Around => ((((x - 0.5) * 2.0).abs().powi(4) + ((y - 0.5) * 2.0).abs().powi(4)).powf(0.25) - 0.66).clamp(0.0, 0.34) * 3.0,
             Flow::Stream => 1.0 - ((x + y - 1.0).abs() * 2.2).min(1.0),
             Flow::Bottom => y * y,
+            Flow::Near => {
+                // 人物の形のすぐ外が、一番多い
+                let d = far_from(space.person.unwrap_or([0.5, 0.58, 0.30, 0.46]), x, y);
+                if d < 1.0 { (1.0 - (1.0 - d) * 2.6).max(0.0) } else { (1.0 - (d - 1.0) * 0.85).max(0.0) }
+            }
+            Flow::Side => ((x - 0.52) * 2.2).clamp(0.0, 1.0) * (0.75 + 0.25 * ((y - 0.5) * 2.0).abs()),
         }
     }
+}
+
+/// 置く時に気を付ける場所。箱の幅と高さを1とした、楕円の[真ん中のx, y, 横の半径, 縦の半径]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Space {
+    /// 顔。ここには何も重ねない
+    pub face: Option<[f64; 4]>,
+    /// 人物
+    pub person: Option<[f64; 4]>,
+}
+/// 楕円の真ん中からの遠さ。縁で1。
+fn far_from([cx, cy, rx, ry]: [f64; 4], x: f64, y: f64) -> f64 {
+    ((x - cx) / rx.max(1e-6)).hypot((y - cy) / ry.max(1e-6))
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -76,6 +99,12 @@ pub struct Scatter {
     /// 薄い物や、ぼけた物を混ぜる割合。0〜1
     pub depth: f64,
     pub flow: Flow,
+    /// 全部をそろえて傾ける角度（度）
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub lean: f64,
+}
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
 }
 
 /// 塗りと線をずらした組。
@@ -142,6 +171,7 @@ pub enum Make {
     Scatter(Scatter),
     Duo(Duo),
     Note(Note),
+    Mood(Mood),
 }
 
 /// 作り直せる飾りの、作り方。
@@ -157,13 +187,13 @@ pub struct Craft {
     pub colors: Vec<Color>,
 }
 
-fn clear(c: Color, k: f64) -> Color {
+pub(crate) fn clear(c: Color, k: f64) -> Color {
     Color([c.0[0], c.0[1], c.0[2], (c.0[3] as f64 * k).round() as u8])
 }
-fn mixed(a: Color, b: Color, t: f64) -> Color {
+pub(crate) fn mixed(a: Color, b: Color, t: f64) -> Color {
     Color(std::array::from_fn(|i| (a.0[i] as f64 + (b.0[i] as f64 - a.0[i] as f64) * t).round() as u8))
 }
-fn piece(name: &str, s: Shape, x: f64, y: f64) -> Layer {
+pub(crate) fn piece(name: &str, s: Shape, x: f64, y: f64) -> Layer {
     Layer { name: name.into(), xf: Xf::at(x, y), ..Layer::new(0, Content::Shape(s)) }
 }
 
@@ -221,7 +251,7 @@ impl Duo {
 }
 
 impl Scatter {
-    fn layers(&self, w: f64, h: f64, seed: u32, colors: &[Color]) -> Vec<Layer> {
+    pub(crate) fn layers(&self, w: f64, h: f64, seed: u32, colors: &[Color], space: &Space) -> Vec<Layer> {
         let mut d = Dice::new(seed);
         let shapes: Vec<(&str, Shape)> = self.figures.iter().filter_map(|n| figure_named(n)).map(|f| (f.name, f.shape())).collect();
         let n = self.count.clamp(1, 400) as usize;
@@ -253,7 +283,13 @@ impl Scatter {
                 let room = put.iter().map(|p| gap(p.0 - x * w, w).hypot(gap(p.1 - y * h, h)) - (p.2 + size) * 0.5).fold(f64::INFINITY, f64::min);
                 // まとまった所と、空いた所を作る
                 let lump = mottle(x * 3.1 + 9.0, y * 3.1 + 9.0, seed);
-                let like = self.flow.weight(x, y) * (0.55 + 0.9 * lump);
+                // 顔には、端も掛からないようにする
+                if let Some([cx, cy, rx, ry]) = space.face
+                    && far_from([cx, cy, rx + size * 0.5 / w, ry + size * 0.5 / h], x, y) < 1.0
+                {
+                    continue;
+                }
+                let like = self.flow.weight(x, y, space) * (0.55 + 0.9 * lump);
                 let free = (room / spread).clamp(-1.0, 1.5);
                 // 大きい物どうしは、重ねない
                 let score = like * pull + if free < 0.0 { free * 3.0 } else { free * 1.1 };
@@ -276,7 +312,7 @@ impl Scatter {
             let mut s = shape.clone();
             s.scale(size / s.w.max(s.h).max(1e-9));
             let c = Point::new(s.w / 2.0, s.h / 2.0);
-            let deg = (d.roll() * 2.0 - 1.0) * 180.0 * turn;
+            let deg = self.lean + (d.roll() * 2.0 - 1.0) * 180.0 * turn;
             // 大きくて薄い物は奥、小さくてはっきりした物は手前
             let far = depth * d.roll();
             let fade = if i * 5 < n { 1.0 - depth * 0.62 } else { 1.0 - far * 0.5 };
@@ -438,6 +474,7 @@ impl Make {
             Make::Scatter(_) => "散らした飾り",
             Make::Duo(_) => "ずらした組",
             Make::Note(_) => "貼り紙",
+            Make::Mood(_) => "雰囲気のセット",
         }
     }
 }
@@ -461,9 +498,10 @@ impl Craft {
     pub fn layers(&self) -> Vec<Layer> {
         let c = |i: usize, or: u32| self.colors.get(i).or(self.colors.first()).copied().unwrap_or(Color::hex(or));
         let mut out = match &self.make {
-            Make::Scatter(s) => s.layers(self.w, self.h, self.seed, &self.colors),
+            Make::Scatter(s) => s.layers(self.w, self.h, self.seed, &self.colors, &Space::default()),
             Make::Duo(d) => d.layers("形", self.w, self.h, c(0, 0x3f7be8), c(1, 0x1f2a44)),
             Make::Note(n) => n.layers(self.w, self.h, self.seed, &self.colors),
+            Make::Mood(m) => m.layers(self.w, self.h, self.seed, &self.colors),
         };
         for l in &mut out {
             self.place(l);
@@ -522,7 +560,7 @@ impl Document {
 pub fn craft_stock() -> Vec<(&'static str, &'static str, Craft)> {
     let c = |v: &[u32]| v.iter().map(|&v| Color::hex(v)).collect::<Vec<_>>();
     let scatter = |names: &[&str], ways: &[Way], count, size, [vary, turn, depth]: [f64; 3], flow| {
-        Make::Scatter(Scatter { figures: names.iter().map(|s| s.to_string()).collect(), ways: ways.to_vec(), count, size, vary, turn, depth, flow })
+        Make::Scatter(Scatter { figures: names.iter().map(|s| s.to_string()).collect(), ways: ways.to_vec(), count, size, vary, turn, depth, flow, lean: 0.0 })
     };
     let box_of = |make, seed, w, h, colors| Craft { make, seed, at: Xf::default(), w, h, colors };
     use Way::*;

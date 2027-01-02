@@ -180,6 +180,8 @@ enum From {
     /// 幅と高さのmm
     Paper(f64, f64),
     Template(&'static str),
+    /// 同人誌の表紙。本の形は、`Begin`で決める
+    Cover,
     /// 部品1つ
     Piece(PieceKind),
     /// 選んだ絵
@@ -208,12 +210,17 @@ const LOGO: &[Choice] = &[
 ];
 const FINISH: &[Choice] = &[
     ("お知らせ（正方形）", "SNSに載せる、文字入りの画像", From::Template("お知らせ（正方形）")),
-    ("はがき（年賀状など）", "100×148mm。印刷用の大きさです", From::Paper(100.0, 148.0)),
-    ("同人誌の表紙", "印刷用の大きさと、断ち落としが入っています", From::Template("同人誌の表紙")),
+    ("年賀状", "はがきの大きさ。印刷用", From::Template("年賀状")),
+    ("同人誌の表紙", "B5・A5。裏表紙と背も作れます", From::Cover),
+    ("お品書き", "即売会のお知らせに", From::Template("お品書き")),
+    ("スタンプ（8個）", "申し込みに要る大きさのひと揃い", From::Template("スタンプ（8個）")),
     ("Xのヘッダー", "プロフィールの上の、横長の画像", From::Template("Xのヘッダー")),
     ("動画の表紙", "小さくても読める、大きな文字", From::Template("動画の表紙")),
     ("ストーリー", "スマホいっぱいの、縦長の画像", From::Template("ストーリー")),
-    ("まっさらな所から", "1920×1080。大きさは後から変えられます", From::Blank(1920, 1080)),
+    ("縦長の投稿（白紙）", "1080×1350。SNSで大きく見えます", From::Blank(1080, 1350)),
+    ("はがき（白紙）", "100×148mm。印刷用", From::Paper(100.0, 148.0)),
+    ("横長の画面（白紙）", "1920×1080", From::Blank(1920, 1080)),
+    ("正方形（白紙）", "1080×1080", From::Blank(1080, 1080)),
 ];
 const PUPPET: &[Choice] =
     &[("分けて描いたPSDから", "髪や目などを、レイヤーに分けた絵がある時", From::Files), ("これから描く", "sai2で描くための、下書きのPSDを作れます", From::Blank(2000, 2400))];
@@ -228,10 +235,11 @@ pub struct Begin {
     /// ロゴの文字
     pub words: String,
     pub files: Vec<PathBuf>,
+    pub cover: crate::templates::Cover,
 }
 impl Begin {
     pub fn new(kind: Kind) -> Begin {
-        Begin { kind, name: String::new(), pick: 0, words: String::new(), files: vec![] }
+        Begin { kind, name: String::new(), pick: 0, words: String::new(), files: vec![], cover: Default::default() }
     }
     fn choices(&self) -> &'static [Choice] {
         match self.kind {
@@ -403,6 +411,7 @@ impl App {
                 let d = &mut doc.screens[0];
                 (d.width, d.height, d.print, d.background) = (s.width, s.height, s.print, Some(Color::WHITE));
             }
+            From::Cover => doc = b.cover.build(&self.family()),
             From::Piece(k) => {
                 doc.screens.clear();
                 crate::templates::piece(&mut doc, k, &self.family());
@@ -585,11 +594,18 @@ impl App {
     }
     pub(crate) fn change_work(&mut self, f: impl FnOnce(&mut Work)) {
         let Some(dir) = self.job().map(|j| j.0.clone()) else { return };
+        let mut moved = false;
         if let Some(w) = self.coach.works.get_mut(&dir) {
+            let was = w.step;
             f(w);
+            moved = w.step != was;
         }
         self.keep_work(&dir);
         self.show_step();
+        // 作業の途中で、元の絵をsai2で直していることがある
+        if moved {
+            self.look_for_changes();
+        }
     }
 
     // ---- 元の絵の変更
@@ -1465,7 +1481,7 @@ impl App {
     /// 作業を始める前の設定。続けるなら`true`。
     pub fn begin_dialog(&mut self, ctx: &Context, b: &mut Begin) -> bool {
         let mut go = false;
-        let close = dialog(ctx, b.kind.name(), vec2(560.0, 620.0), |ui| {
+        let close = dialog(ctx, b.kind.name(), vec2(560.0, 720.0), |ui| {
             egui::Frame::new().inner_margin(egui::Margin { left: 18, right: 18, top: 12, bottom: 14 }).show(ui, |ui| {
                 let p = pal(ui);
                 ui.label(RichText::new(b.kind.steps()[0].0).font(bold(14.0)));
@@ -1481,7 +1497,9 @@ impl App {
                             }
                         }
                     });
-                    note(ui, "部品は、後からいくつでも足せます。");
+                    if b.kind == Kind::Parts {
+                        note(ui, "部品は、後からいくつでも足せます。");
+                    }
                 }
                 for (n, (name, text, _)) in b.choices().iter().enumerate().filter(|_| !many) {
                     if b.choices().len() == 1 {
@@ -1501,6 +1519,9 @@ impl App {
                         elided(ui, if names.is_empty() { "ここへ引いてきても選べます".into() } else { names.join("、") });
                     });
                     note(ui, "選んだ絵は、作業のフォルダに写します。元の絵は変わりません。");
+                }
+                if matches!(b.from(), From::Cover) {
+                    cover_form(ui, &mut b.cover);
                 }
                 if b.kind == Kind::Logo {
                     ui.add_space(4.0);
@@ -1538,6 +1559,23 @@ impl App {
                 b.pick = b.choices().iter().position(|c| matches!(c.2, From::Files)).unwrap_or(b.pick);
             }
         }
+    }
+}
+
+/// 同人誌の表紙の、本の形。
+fn cover_form(ui: &mut Ui, c: &mut crate::templates::Cover) {
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        seg(ui, &[("B5", "182×257mm"), ("A5", "148×210mm")], c.a5 as usize, None).into_iter().for_each(|n| c.a5 = n == 1);
+        seg(ui, &[("表紙だけ", ""), ("裏表紙と背も続ける", "")], c.full as usize, None).into_iter().for_each(|n| c.full = n == 1);
+    });
+    if c.full {
+        ui.horizontal(|ui| {
+            seg(ui, &[("右とじ", "縦書きの漫画や小説"), ("左とじ", "横書きの本")], !c.right as usize, None).into_iter().for_each(|n| c.right = n == 0);
+            ui.label("背の幅（mm）");
+            text_field(ui, "spine", &c.spine.to_string(), 50.0, "").and_then(|s| parse_number(&s)).into_iter().for_each(|v| c.spine = v.clamp(1.0, 60.0));
+        });
+        note(ui, "背の幅は紙とページ数で変わります。印刷所の表の数字を入れます。後から変えられます。");
     }
 }
 

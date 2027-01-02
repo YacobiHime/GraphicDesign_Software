@@ -88,6 +88,9 @@ pub struct Screen {
     /// UI素材の部品なら、その種類
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub piece: Option<crate::work::PieceKind>,
+    /// 配る所の決まりに合わせて作る、スタンプの1枚
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stamp: bool,
     /// 先頭が一番下
     pub layers: Vec<Layer>,
 }
@@ -115,6 +118,12 @@ pub struct Print {
     pub dpi: f64,
     /// 塗り足し（mm）。紙を切る時のずれに備えて、仕上がりの外側に足す幅。画面の大きさに含む
     pub bleed: f64,
+    /// 本の表紙を、裏表紙と続けて作る時の、背の幅（mm）。画面の真ん中にある
+    #[serde(default, skip_serializing_if = "no_spine")]
+    pub spine: f64,
+}
+fn no_spine(v: &f64) -> bool {
+    *v == 0.0
 }
 impl Print {
     pub fn px(&self, mm: f64) -> f64 {
@@ -131,6 +140,12 @@ impl Screen {
         let p = self.print.filter(|p| p.bleed > 0.0)?;
         let r = self.rect().inset(-p.px(p.bleed));
         (r.x1 > r.x0 && r.y1 > r.y0).then_some(r)
+    }
+    /// 背の範囲。続きの表紙でなければNone。
+    pub fn spine(&self) -> Option<Rect> {
+        let p = self.print.filter(|p| p.spine > 0.0)?;
+        let (r, half) = (self.rect(), p.px(p.spine) / 2.0);
+        Some(Rect::new(r.center().x - half, r.y0, r.center().x + half, r.y1))
     }
     pub fn rect(&self) -> Rect {
         let [x, y] = self.pos.map(f64::from);
@@ -837,6 +852,7 @@ impl Document {
             guides: Default::default(),
             wrap: false,
             piece: None,
+            stamp: false,
             layers: vec![],
         };
         Document { next_id: 2, screens: vec![screen], assets: BTreeMap::new() }

@@ -32,6 +32,7 @@ pub enum Dialog {
     Keys(crate::keys::KeysState),
     Settings,
     Resample(crate::sizes::Resample),
+    Refit(crate::check::Refit),
     Inspect(Inspect),
     Licenses(Box<crate::licenses::Licenses>),
     Paper(Box<crate::paper::Paper>),
@@ -59,6 +60,8 @@ pub struct ExportState {
     pub only: Option<Id>,
     /// 素材の見本。中身が空ならNone
     pub pics: HashMap<Id, Option<Pic>>,
+    /// 点検で見つかった、気になる所の数
+    pub flaws: Option<usize>,
     /// 差分の組み合わせを書き出すか
     pub vary: bool,
     pub mix: Mix,
@@ -259,6 +262,7 @@ impl App {
             Dialog::Keys(k) => keep = self.keys_dialog(ctx, k),
             Dialog::Batch(b) => keep = self.batch_dialog(ctx, b),
             Dialog::Resample(r) => keep = self.resample_dialog(ctx, r),
+            Dialog::Refit(r) => keep = self.refit_dialog(ctx, r),
             Dialog::Settings => keep = self.settings_dialog(ctx),
             Dialog::Inspect(i) => keep = self.inspect_dialog(ctx, i),
             Dialog::Licenses(l) => keep = self.licenses_dialog(ctx, l),
@@ -339,7 +343,14 @@ impl App {
             .iter()
             .filter(|s| !skip.contains(&s.id))
             .map(|s| {
-                let base = if t.doc.screens.len() == 1 { clean(&t.name) } else { clean(&format!("{}_{}", t.name, s.name)) };
+                // スタンプは、申し込みで決められた名前のまま書き出す
+                let base = if s.stamp {
+                    clean(&s.name)
+                } else if t.doc.screens.len() == 1 {
+                    clean(&t.name)
+                } else {
+                    clean(&format!("{}_{}", t.name, s.name))
+                };
                 let mut path = dir.join(format!("{base}.{ext}"));
                 let mut n = 1;
                 // 元の絵そのものを上書きしないよう、名前を変える
@@ -376,7 +387,11 @@ impl App {
         if e.game {
             return self.game_dialog(ctx, e);
         }
-        let mut go = false;
+        let flaws = match e.flaws {
+            Some(n) => n,
+            None => *e.flaws.insert(self.find_flaws().iter().map(|l| l.1.len()).sum()),
+        };
+        let (mut go, mut check) = (false, false);
         let close = dialog(ctx, "書き出し", vec2(620.0, 600.0), |ui| {
             foot(ui, |ui| {
                 App::export_kind(ui, e, self.has_variants());
@@ -457,6 +472,13 @@ impl App {
                     });
                     ui.end_row();
                 });
+                if flaws > 0 {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("点検で、気になる所が{flaws}つありました")).color(Color32::from_rgb(230, 150, 60)));
+                        check = button(ui, "見てみる").clicked();
+                    });
+                }
                 ui.add_space(10.0);
                 let n = list.len() - list.iter().filter(|l| e.skip.contains(&l.0)).count();
                 let over = list.iter().any(|l| !e.skip.contains(&l.0) && l.1.exists());
@@ -466,7 +488,10 @@ impl App {
         if go {
             self.export_now(&e.skip);
         }
-        !(go || close)
+        if check {
+            self.check = Some(Default::default());
+        }
+        !(go || close || check)
     }
 
     fn find_dialog(&mut self, ctx: &egui::Context, query: &mut String, at: &mut usize) -> bool {

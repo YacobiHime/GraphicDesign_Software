@@ -15,7 +15,7 @@ pub struct Template {
     make: fn(&mut Kit),
 }
 
-const fn px(w: u32, h: u32) -> Screen {
+pub const fn px(w: u32, h: u32) -> Screen {
     Screen {
         id: 1,
         name: String::new(),
@@ -28,12 +28,13 @@ const fn px(w: u32, h: u32) -> Screen {
         guides: gd_core::Guides::NONE,
         wrap: false,
         piece: None,
+        stamp: false,
         layers: vec![],
     }
 }
 /// 紙の大きさ（mm、塗り足しを除く）から作る。
 pub fn paper(w: f64, h: f64, dpi: f64, bleed: f64) -> Screen {
-    let p = Print { dpi, bleed };
+    let p = Print { dpi, bleed, spine: 0.0 };
     let len = |v: f64| p.px(v + bleed * 2.0).round().clamp(1.0, 16384.0) as u32;
     Screen { print: Some(p), ..px(len(w), len(h)) }
 }
@@ -51,8 +52,12 @@ pub const TEMPLATES: &[Template] = &[
     Template { cat: "SNS・Web", name: "ストーリー", note: "縦長の画面で、絵を1枚見せます", size: || px(1080, 1920), make: story },
     Template { cat: "印刷", name: "展示のポスター", note: "A4・300dpi。大きな絵と、日時や場所", size: || paper(210.0, 297.0, 300.0, 0.0), make: poster },
     Template { cat: "印刷", name: "名刺", note: "91×55mm・350dpi・塗り足し3mm。表と裏の2枚", size: || paper(91.0, 55.0, 350.0, 3.0), make: card },
+    Template { cat: "印刷", name: "年賀状", note: "はがき・350dpi・塗り足し3mm。絵と挨拶の言葉", size: || paper(100.0, 148.0, 350.0, 3.0), make: nenga },
     Template { cat: "漫画・同人", name: "漫画のコマ割り", note: "B4・600dpi。コマに絵を入れると、枠の形で切り抜きます", size: || paper(257.0, 364.0, 600.0, 0.0), make: manga },
     Template { cat: "漫画・同人", name: "同人誌の表紙", note: "B5・350dpi・塗り足し3mm。縦書きの題名", size: || paper(182.0, 257.0, 350.0, 3.0), make: cover },
+    Template { cat: "漫画・同人", name: "同人誌の表紙（裏表紙つき）", note: "B5・右とじ・背5mm。裏表紙と背も続けて作ります", size: || paper(182.0 * 2.0 + 5.0, 257.0, 350.0, 3.0), make: cover_full },
+    Template { cat: "漫画・同人", name: "お品書き", note: "即売会のお知らせに。絵の枠と値段を4つ並べます", size: || px(1448, 2048), make: goods },
+    Template { cat: "SNS・Web", name: "スタンプ（8個）", note: "370×320pxの8枚と、メイン・タブの画像。背景は透明", size: || Screen { background: None, ..px(370, 320) }, make: stamps },
     Template { cat: "アイコン", name: "アプリのアイコン", note: "小さくしても見える、単純な形", size: || Screen { background: None, ..px(1024, 1024) }, make: app_icon },
     Template { cat: "スライド", name: "発表のスライド", note: "表紙・箇条書き・絵と説明の3枚", size: || px(1920, 1080), make: slides },
 ];
@@ -292,6 +297,15 @@ fn person(k: &mut Kit, x: f64, y: f64, s: f64, c: u32) -> Layer {
     k.part("立ち絵の見本（消して、絵を置きます）", vec![hair, neck, body, face, bangs], false, "")
 }
 
+/// 絵がまだない時に、見本で使う人の形。
+pub fn stand_in(d: &mut Document, w: f64, h: f64) -> Option<Layer> {
+    let mut k = Kit { d: std::mem::replace(d, Document::new("", 1, 1, None)), font: String::new(), at: 0 };
+    let s = (h / 1000.0).min(w / 560.0);
+    let l = person(&mut k, w / 2.0, h - 850.0 * s, s, 0x8b93a8);
+    *d = k.d;
+    Some(l)
+}
+
 fn talk(k: &mut Kit) {
     let back = k.slot("背景の絵", [0.0, 0.0, 1920.0, 1080.0], 0.0, sky([(0.0, 0x8fc7f2), (0.6, 0xd8eefb), (1.0, 0xf6e7d2)]));
     let who = person(k, 960.0, 130.0, 1.0, 0x6f5a9e);
@@ -487,6 +501,7 @@ pub fn piece(d: &mut Document, kind: PieceKind, font: &str) -> Id {
         width: w,
         height: h,
         background: back,
+        stamp: false,
         print: None,
         motion: None,
         guides: Guides::default(),
@@ -519,7 +534,7 @@ pub fn piece(d: &mut Document, kind: PieceKind, font: &str) -> Id {
         }
         PieceKind::Pattern => {
             let figures = ["丸い星", "泡", "きらめき"].map(String::from).to_vec();
-            let make = Make::Scatter(Scatter { figures, ways: vec![Way::Solid, Way::Line], count: 12, size: 46.0, vary: 0.6, turn: 0.1, depth: 0.0, flow: Flow::All });
+            let make = Make::Scatter(Scatter { figures, ways: vec![Way::Solid, Way::Line], count: 12, size: 46.0, vary: 0.6, turn: 0.1, depth: 0.0, flow: Flow::All, lean: 0.0 });
             let c = Craft { make, seed: 5, at: Xf::default(), w: w as f64, h: h as f64, colors: [0xf2b8a2, 0xf6d9a8, 0xa9cfc4].map(Color::hex).to_vec() };
             let l = c.folder(&mut k.d, "散らした飾り", font);
             k.put([l]);
@@ -568,6 +583,119 @@ fn header(k: &mut Kit) {
     let name = k.text("あなたの名前", [70.0, 96.0], 80.0, 900, solid(0xffffff)).edge(0x5a4a9c, 8.0);
     let job = k.text("絵を描いています　お仕事受付中", [76.0, 222.0], 32.0, 700, solid(0x4a3a86));
     k.put([name, job]);
+}
+
+/// 次に出す年賀状の年。夏を過ぎたら、次の年にする。
+fn new_year() -> i64 {
+    let today = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64 / 86_400);
+    year_of(today + 180)
+}
+/// 1970年1月1日からの日数が、何年か。
+fn year_of(mut day: i64) -> i64 {
+    let mut y = 1970;
+    loop {
+        let n = if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 { 366 } else { 365 };
+        if day < n || y > 9000 {
+            return y;
+        }
+        day -= n;
+        y += 1;
+    }
+}
+#[test]
+fn days_become_years() {
+    assert_eq!([0, 364, 365, 20_818, 20_819].map(year_of), [1970, 1970, 1971, 2026, 2027]);
+}
+
+fn nenga(k: &mut Kit) {
+    const RED: u32 = 0xc2302e;
+    let m = 350.0 / 25.4;
+    let (w, h) = (106.0 * m, 154.0 * m);
+    let at = |x: f64, y: f64| [(x + 3.0) * m, (y + 3.0) * m];
+    let year = new_year();
+    let beast = ["子", "丑", "寅", "卯", "辰", "巳", "午", "未", "申", "酉", "戌", "亥"][(year - 4).rem_euclid(12) as usize];
+    let kanji: String = year.to_string().chars().map(|c| ['〇', '一', '二', '三', '四', '五', '六', '七', '八', '九'][c as usize - '0' as usize]).collect();
+    k.d.screens[0].background = Some(Color::hex(0xfbf5e9));
+    let back = k.rect("背景の柄", [0.0, 0.0, w, h], dots(Tile::Scales, 0xf0d9b0, 0xfbf5e9, 9.0 * m)).lock().fade(0.7);
+    let pic = k.slot("年賀状の絵", [0.0, 0.0, w, 114.0 * m], 0.0, sky([(0.0, 0xf7c873), (0.5, 0xf3a07a), (1.0, 0xfbe3c4)]));
+    let gold = k.rect("金の線", [0.0, 113.2 * m, w, 0.9 * m], ramp("金"));
+    let [px0, py0] = at(76.0, 7.0);
+    let plate = k.round("題字の札", [px0, py0, 17.0 * m, 66.0 * m], 1.5 * m, glass(0xffffff, 0.93)).edge(RED, 0.5 * m);
+    let head = k.vertical("謹賀新年", at(84.5 + 9.1, 10.5), 13.0 * m, 900, solid(RED));
+    let side = k.vertical(&format!("{kanji}年　{beast}"), at(70.0, 11.0), 4.2 * m, 700, solid(0xffffff)).edge(RED, 0.7 * m);
+    let words = k.text("旧年中は大変お世話になりました\n本年もどうぞよろしくお願いいたします", at(8.0, 117.0), 4.0 * m, 500, solid(0x3c2a20)).lines(1.6);
+    let day = k.text("元旦", at(8.0, 133.0), 4.4 * m, 700, solid(RED));
+    let name = k.text("あなたの名前", at(92.0, 133.0), 4.4 * m, 700, solid(0x3c2a20)).align(Align::End);
+    k.put([back, pic, gold, plate, head, side, words, day, name]);
+}
+
+fn goods(k: &mut Kit) {
+    const INK: u32 = 0x2b3350;
+    const ACC: u32 = 0xe3577c;
+    let back = k.rect("背景の柄", [0.0, 0.0, 1448.0, 2048.0], dots(Tile::Dots, 0xffe0ea, 0xfff7fa, 64.0)).lock();
+    let top = k.rect("上の帯", [0.0, 0.0, 1448.0, 330.0], solid(INK)).lock();
+    let line = k.rect("上の帯の線", [0.0, 330.0, 1448.0, 14.0], solid(ACC)).lock();
+    let head = k.text("お品書き", [80.0, 70.0], 150.0, 900, solid(0xffffff)).lines(1.2);
+    let event = k.text("イベントの名前　1日目", [1368.0, 84.0], 46.0, 700, solid(0xffffff)).align(Align::End);
+    let place = k.text("東 A-00a", [1368.0, 158.0], 92.0, 900, solid(0xffd978)).align(Align::End).lines(1.2);
+    k.put([back, top, line, head, event, place]);
+    for (i, (tag, name, about, price)) in [
+        ("新刊", "本の題名を入れます", "B5 / 24ページ / 全年齢", "500円"),
+        ("既刊", "前に出した本の題名", "A5 / 36ページ / 全年齢", "700円"),
+        ("グッズ", "アクリルキーホルダー", "6cm / 2種類", "800円"),
+        ("グッズ", "ステッカーの組", "3枚入り", "300円"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (x, y) = (64.0 + (i % 2) as f64 * 676.0, 404.0 + (i / 2) as f64 * 770.0);
+        let card = k.round("板", [x, y, 644.0, 730.0], 26.0, solid(0xffffff)).drop(0x7a3050, 0.2, 8.0, 18.0);
+        let pic = k.slot(
+            &format!("品物の絵{}", i + 1),
+            [x + 28.0, y + 28.0, 588.0, 470.0],
+            14.0,
+            [grad(0xcfd9ff, 0xf3d9e8), grad(0xffe9c9, 0xffc4cf), grad(0xc9f0ea, 0xcfd9ff), grad(0xf7e0ff, 0xffe3d0)][i].to_owned(),
+        );
+        let wide = tag.chars().count() as f64 * 44.0 + 50.0;
+        let chip = k.round("札", [x + 10.0, y + 10.0, wide, 72.0], 36.0, solid(if tag == "新刊" { ACC } else { INK })).edge(0xffffff, 6.0);
+        let chip_t = k.center(tag, [x + 10.0 + wide / 2.0, y + 46.0], 42.0, 900, solid(0xffffff));
+        let name = k.text(name, [x + 32.0, y + 516.0], 46.0, 900, solid(INK));
+        let about = k.text(about, [x + 32.0, y + 594.0], 32.0, 500, solid(0x66708c));
+        let price = k.text(price, [x + 612.0, y + 632.0], 60.0, 900, solid(ACC)).align(Align::End).lines(1.2);
+        k.put([card, pic, chip, chip_t, name, about, price]);
+    }
+    let foot = k.center("サークル名　／　@your_name", [724.0, 1984.0], 44.0, 700, solid(INK));
+    k.put([foot]);
+}
+
+/// 申し込みに要る画像を、ひと揃い並べる。
+fn stamps(k: &mut Kit) {
+    const WORDS: [(&str, u32); 8] = [
+        ("おはよう", 0xff8a3c),
+        ("ありがとう", 0xec4f86),
+        ("了解！", 0x2f7fd6),
+        ("おつかれさま", 0x35a06a),
+        ("ごめんね", 0x7a6bd6),
+        ("わーい！", 0xe8a200),
+        ("えっ！？", 0xd8402f),
+        ("おやすみ", 0x3c5aa8),
+    ];
+    let first = Screen { layers: vec![], ..k.d.screens[0].clone() };
+    k.d.screens.clear();
+    let add = |k: &mut Kit, name: String, pos: [i32; 2], w: u32, h: u32| {
+        let id = k.d.new_id();
+        k.d.screens.push(Screen { id, name, pos, width: w, height: h, stamp: true, background: None, ..first.clone() });
+        k.at = k.d.screens.len() - 1;
+    };
+    for (i, (s, c)) in WORDS.into_iter().enumerate() {
+        add(k, format!("{:02}", i + 1), [(i % 4) as i32 * 440, (i / 4) as i32 * 400], 370, 320);
+        let size = (320.0 / s.chars().count() as f64).min(64.0);
+        let t = k.center(s, [185.0, 268.0], size, 900, solid(c)).edge(0xffffff, 7.0);
+        k.put([t]);
+    }
+    add(k, "main".into(), [0, 800], 240, 240);
+    add(k, "tab".into(), [320, 800], 96, 74);
+    k.at = 0;
 }
 
 fn thumb(k: &mut Kit) {
@@ -697,19 +825,118 @@ fn manga(k: &mut Kit) {
     k.put([sound, lines]);
 }
 
+/// 同人誌の表紙の形。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cover {
+    pub a5: bool,
+    /// 裏表紙と背も、続けて作る
+    pub full: bool,
+    /// 背の幅（mm）
+    pub spine: f64,
+    /// 右とじ（縦書きの漫画や小説）か
+    pub right: bool,
+}
+impl Default for Cover {
+    fn default() -> Self {
+        Cover { a5: false, full: false, spine: 5.0, right: true }
+    }
+}
+impl Cover {
+    /// 仕上がりの幅と高さ（mm）
+    fn size(self) -> [f64; 2] {
+        if self.a5 { [148.0, 210.0] } else { [182.0, 257.0] }
+    }
+    pub fn build(self, font: &str) -> Document {
+        let [w, h] = self.size();
+        let mut s = paper(if self.full { w * 2.0 + self.spine } else { w }, h, 350.0, 3.0);
+        if self.full {
+            s.print.iter_mut().for_each(|p| p.spine = self.spine);
+        }
+        let mut d = Document::new("同人誌の表紙", s.width, s.height, s.background);
+        d.screens[0].print = s.print;
+        let mut k = Kit { d, font: font.into(), at: 0 };
+        self.make(&mut k);
+        k.d
+    }
+    fn make(self, k: &mut Kit) {
+        let [w, h] = self.size();
+        if !self.full {
+            return front(k, [-3.0, 0.0, w, w + 3.0], h);
+        }
+        // 右とじの本は、広げて外から見ると、表紙が左になる
+        let (far, sp) = (w + self.spine, self.spine);
+        let (face, back) = if self.right { ([-3.0, 0.0, w, w], [far, far, far + w, far + w + 3.0]) } else { ([far, far, far + w, far + w + 3.0], [-3.0, 0.0, w, w]) };
+        front(k, face, h);
+        rear(k, back, h);
+        let m = 350.0 / 25.4;
+        let band = k.rect("背", [(w + 3.0) * m, 0.0, sp * m, (h + 6.0) * m], solid(0x33276b));
+        k.put([band]);
+        if sp >= 4.0 {
+            let size = (sp * 0.6).min(7.0);
+            let t = k.vertical("題名を縦書きで　作者の名前", [(w + 3.0 + sp / 2.0 + size * 0.7) * m, 20.0 * m], size * m, 700, solid(0xffffff));
+            k.put([t]);
+        }
+    }
+}
+/// 背の幅を変え、右側にある物をずらす。
+pub fn change_spine(d: &mut Document, screen: Id, mm: f64) {
+    let Some(s) = d.screen_mut(screen) else { return };
+    let (Some(p), Some(r)) = (s.print, s.spine().map(|r| r - s.origin())) else { return };
+    let by = (p.px(mm) - p.px(p.spine)).round();
+    s.print = Some(Print { spine: mm, ..p });
+    s.width = (s.width as f64 + by).clamp(1.0, 16384.0) as u32;
+    for l in &mut s.layers {
+        let b = crate::decor::room(l);
+        let x = if matches!(l.content, Content::Text(_)) { l.xf.x } else { b.center().x };
+        if let Content::Shape(a) = &mut l.content
+            && (b.x0 - r.x0).abs() < 2.0
+            && (b.x1 - r.x1).abs() < 2.0
+        {
+            a.w = (a.w + by / l.xf.sx.abs().max(1e-6)).max(1.0);
+        } else if x >= r.x1 - 2.0 {
+            l.translate(Vec2::new(by, 0.0));
+        } else if x > r.x0 {
+            l.translate(Vec2::new((by / 2.0).round(), 0.0));
+        }
+    }
+}
+
 fn cover(k: &mut Kit) {
+    Cover::default().make(k);
+}
+fn cover_full(k: &mut Kit) {
+    k.d.screens[0].print.iter_mut().for_each(|p| p.spine = 5.0);
+    Cover { full: true, ..Default::default() }.make(k);
+}
+/// 表紙の面。`x`は、絵の左端・仕上がりの左右・絵の右端（mm）。
+fn front(k: &mut Kit, [x0, a, b, x1]: [f64; 4], height: f64) {
     let m = 350.0 / 25.4;
-    let (w, h) = (188.0 * m, 263.0 * m);
-    let at = |x: f64, y: f64, w: f64, h: f64| [(x + 3.0) * m, (y + 3.0) * m, w * m, h * m];
-    let pic = k.slot("表紙の絵", [0.0, 0.0, w, h], 0.0, sky([(0.0, 0x33276b), (0.5, 0xb55b98), (1.0, 0xffc59a)]));
-    let dark = k.rect("文字を読みやすくする影", [0.0, h * 0.7, w, h * 0.3], shade(0x33276b, 0.6)).lock();
-    let band = k.rect("題名の帯", at(140.0, -3.0, 34.0, 176.0), glass(0xffffff, 0.92));
-    let head = k.vertical("題名を縦書きで", [(140.0 + 34.0 / 2.0 + 3.0 + 12.6) * m, 17.0 * m], 18.0 * m, 900, solid(0x33276b));
-    let sub = k.vertical("― 副題を入れます ―", [130.0 * m + 9.0 * m, 20.0 * m], 6.5 * m, 700, solid(0xffffff));
-    let name = k.text("作者の名前", [16.0 * m, 230.0 * m], 11.0 * m, 900, solid(0xffffff));
-    let circle = k.text("サークル名", [16.0 * m, 246.0 * m], 6.0 * m, 500, solid(0xffffff));
-    let no = k.center("vol.1", [160.0 * m, 187.0 * m], 9.0 * m, 700, solid(0xffffff));
+    // 文字の場所と大きさは、B5での数字を、本の大きさに合わせて縮める
+    let s = (b - a) / 182.0;
+    let h = (height + 6.0) * m;
+    let at = |x: f64, y: f64| [(a + 3.0 + x * s) * m, (3.0 + y * s) * m];
+    let pt = |v: f64| v * s * m;
+    let (left, wide) = ((x0 + 3.0) * m, (x1 - x0) * m);
+    let pic = k.slot("表紙の絵", [left, 0.0, wide, h], 0.0, sky([(0.0, 0x33276b), (0.5, 0xb55b98), (1.0, 0xffc59a)]));
+    let dark = k.rect("文字を読みやすくする影", [left, h * 0.7, wide, h * 0.3], shade(0x33276b, 0.6)).lock();
+    let [bx, _] = at(140.0, 0.0);
+    let band = k.rect("題名の帯", [bx, 0.0, pt(34.0), pt(176.0)], glass(0xffffff, 0.92));
+    let head = k.vertical("題名を縦書きで", at(140.0 + 17.0 + 12.6, 14.0), pt(18.0), 900, solid(0x33276b));
+    let sub = k.vertical("― 副題を入れます ―", at(136.0, 17.0), pt(6.5), 700, solid(0xffffff));
+    let name = k.text("作者の名前", at(13.0, 227.0), pt(11.0), 900, solid(0xffffff));
+    let circle = k.text("サークル名", at(13.0, 242.0), pt(6.0), 500, solid(0xffffff));
+    let no = k.center("vol.1", at(157.0, 184.0), pt(9.0), 700, solid(0xffffff));
     k.put([pic, dark, band, head, sub, name, circle, no]);
+}
+/// 裏表紙の面。
+fn rear(k: &mut Kit, [x0, a, b, x1]: [f64; 4], height: f64) {
+    let m = 350.0 / 25.4;
+    let s = (b - a) / 182.0;
+    let mid = (a + b) / 2.0 + 3.0;
+    let pic = k.slot("裏表紙の絵", [(x0 + 3.0) * m, 0.0, (x1 - x0) * m, (height + 6.0) * m], 0.0, grad(0x4a3a86, 0xb55b98));
+    let small = k.slot("小さな絵", [(mid - 30.0 * s) * m, 80.0 * s * m, 60.0 * s * m, 60.0 * s * m], 30.0 * s * m, grad(0xffd9c0, 0xffb0c8)).edge(0xffffff, 1.2 * s * m);
+    let name = k.center("サークル名", [mid * m, 168.0 * s * m], 7.0 * s * m, 700, solid(0xffffff));
+    k.put([pic, small, name]);
 }
 
 // ---- アイコン・スライド

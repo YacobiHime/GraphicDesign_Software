@@ -115,6 +115,8 @@ pub enum How {
     Open,
     /// 今の作品に置く（開いていなければ新しく開く）
     Place,
+    /// 今の作品の、作業台のこの点に置く
+    At { uid: u64, at: [f64; 2] },
     /// 今の作品の枠に、順番に入れる。枠より多い絵は、今の画面に置く
     Into { uid: u64, slots: Vec<Id> },
     /// 新しく開き、レイヤーを分けて、動く立ち絵の画面を出す
@@ -423,7 +425,7 @@ impl App {
         if paths.is_empty() {
             return;
         }
-        let mut dir = self.job().map(|j| j.0.clone()).filter(|_| matches!(how, How::Place | How::Into { .. } | How::Motion));
+        let mut dir = self.job().map(|j| j.0.clone()).filter(|_| matches!(how, How::Place | How::At { .. } | How::Into { .. } | How::Motion));
         self.jobs.spawn(move || {
             let mut how = how;
             let mut brought = vec![];
@@ -472,6 +474,7 @@ impl App {
         }
         let mut errors = vec![];
         let (mut psd, mut new, mut placed) = (None, false, false);
+        let (stamps, mut nth) = (self.stamps_from(&how), 0);
         let first = if let How::Into { slots, .. } = &how { slots.first().copied() } else { None };
         let mut slots = match &how {
             How::Into { uid, slots } if self.tab().is_some_and(|t| t.uid == *uid) && !self.home => slots.clone(),
@@ -536,8 +539,23 @@ impl App {
                         let source = Some(Source { path: path.clone(), layer: None });
                         self.put_in_slot(slot, Asset { name: file_name(&path), width: p.width, height: p.height, cut: None, warp: None, origin: [0, 0], source, pixels: p.pixels });
                         continue;
+                    } else if let Some(&s) = stamps.get(nth) {
+                        nth += 1;
+                        self.put_stamp(s, &file_name(&path), Some(path.clone()), p);
                     } else {
+                        if let How::At { at, .. } = &how
+                            && let Some(s) = self.tabs[self.cur].screen_at(Point::new(at[0], at[1]))
+                        {
+                            self.tabs[self.cur].screen = s;
+                            self.tabs[self.cur].sel.clear();
+                        }
                         self.put_picture(&file_name(&path), Some(path.clone()), p, false);
+                        if let How::At { at, .. } = &how {
+                            // 何枚も落とした時は、少しずつずらす
+                            let by = nth as f64 * 40.0;
+                            nth += 1;
+                            self.move_to(Point::new(at[0] + by, at[1] + by));
+                        }
                     }
                     placed |= !new;
                     if gd_io::is_picture(&path) && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("psd") || e.eq_ignore_ascii_case("psb")) {
@@ -625,6 +643,61 @@ impl App {
         });
         self.tool = Tool::Select;
         self.home = false;
+    }
+    /// 置いたばかりの絵の真ん中を、作業台の点`to`に合わせる。
+    fn move_to(&mut self, to: Point) {
+        let t = &mut self.tabs[self.cur];
+        let Some(q) = t.sel.clone().first().and_then(|&i| Some((i, t.quad(&[i])?))) else { return };
+        let (id, c) = (q.0, q.1[0].midpoint(q.1[2]));
+        if t.doc.screen(t.screen).is_some_and(|s| s.rect().contains(to)) {
+            t.doc.layer_mut(id).into_iter().for_each(|l| l.translate((to - c).round()));
+        }
+    }
+    /// 絵を1枚ずつ入れるスタンプの画面。今の画面から順に、まだ絵のない画面。
+    fn stamps_from(&self, how: &How) -> Vec<Id> {
+        let Some(t) = self.tab().filter(|_| !self.home) else { return vec![] };
+        let from = match how {
+            How::Place => t.screen,
+            How::At { at, .. } => t.screen_at(Point::new(at[0], at[1])).unwrap_or(t.screen),
+            _ => return vec![],
+        };
+        let Some(i) = t.doc.screens.iter().position(|s| s.id == from && s.stamp) else { return vec![] };
+        let bare = |s: &Screen| {
+            let mut any = false;
+            s.layers.iter().for_each(|l| l.visit(&mut |l| any |= matches!(l.content, Content::Image { .. })));
+            !any
+        };
+        t.doc.screens[i..].iter().filter(|s| s.stamp && (s.id == from || bare(s))).map(|s| s.id).collect()
+    }
+    /// スタンプの画面に、余白を空けて、文字の下に絵を入れる。
+    fn put_stamp(&mut self, screen: Id, name: &str, source: Option<PathBuf>, p: Picture) {
+        let t = &mut self.tabs[self.cur];
+        let Some(s) = t.doc.screen(screen) else { return };
+        let gap = if s.width > 240 { 20.0 } else { 0.0 };
+        let (sw, sh, w, h) = (s.width as f64, s.height as f64, p.width as f64, p.height as f64);
+        let k = ((sw - gap) / w).min((sh - gap) / h);
+        let asset = Asset {
+            name: name.into(),
+            width: p.width,
+            height: p.height,
+            cut: None,
+            warp: None,
+            origin: [0, 0],
+            source: source.map(|path| Source { path, layer: None }),
+            pixels: p.pixels,
+        };
+        let mut id = 0;
+        t.edit("スタンプに絵を入れる", None, |d| {
+            let a = d.new_id();
+            d.assets.insert(a, Arc::new(asset));
+            id = d.new_id();
+            let mut l = Layer::new(id, Content::Image { asset: a, nine: None });
+            l.xf = Xf { sx: k, sy: k, ..Xf::at(((sw - w * k) / 2.0).round(), ((sh - h * k) / 2.0).round()) };
+            d.insert(Place { screen, parent: None, index: 0 }, l);
+        });
+        t.inside = None;
+        t.select(vec![id]);
+        self.tool = Tool::Select;
     }
     pub fn place_picture(&mut self, name: &str, source: Option<PathBuf>, w: u32, h: u32, pixels: Arc<Vec<u8>>) {
         if w == 0 || h == 0 || pixels.len() != w as usize * h as usize * 4 {

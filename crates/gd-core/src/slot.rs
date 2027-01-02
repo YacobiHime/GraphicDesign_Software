@@ -13,7 +13,7 @@ impl Layer {
     /// 枠に入れた絵。PSDのレイヤーを分けて、フォルダになっていることもある。
     pub fn slot_picture(&self) -> Option<&Layer> {
         let (shape, _) = self.slot()?;
-        self.children().iter().skip_while(|l| l.id != shape.id).find(|l| l.clip && matches!(l.content, Content::Image { .. } | Content::Folder(_)))
+        self.children().iter().skip_while(|l| l.id != shape.id).find(|l| l.clip && l.craft().is_none() && matches!(l.content, Content::Image { .. } | Content::Folder(_)))
     }
     /// 枠の形に重ねてある「枠の線」。
     fn slot_edge(&self) -> Option<&Layer> {
@@ -115,7 +115,9 @@ impl Document {
                 let id = self.new_id();
                 let shape = self.layer(slot)?.slot()?.0.id;
                 let Content::Folder(f) = &mut self.layer_mut(slot)?.content else { return None };
-                let at = f.children.iter().position(|l| l.id == shape)? + 1;
+                let mut at = f.children.iter().position(|l| l.id == shape)? + 1;
+                // 枠の中に敷いた飾りより、手前に入れる
+                at += f.children[at..].iter().take_while(|l| l.clip && l.craft().is_some()).count();
                 f.children.insert(at, Layer { clip: true, ..Layer::new(id, Content::Image { asset, nine: None }) });
                 id
             }

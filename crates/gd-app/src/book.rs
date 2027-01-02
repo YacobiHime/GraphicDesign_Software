@@ -60,15 +60,21 @@ impl App {
                 });
                 let names: Vec<_> = Page::ALL.iter().map(|p| (p.1, p.2)).collect();
                 let now = Page::ALL.iter().position(|p| p.0 == b.page).unwrap_or(0);
-                if let Some(n) = seg(ui, &names, now, Some(ui.available_width())) {
-                    b.page = Page::ALL[n].0;
+                // 1段に並べると字が詰まるので、2段にする
+                for (i, row) in names.chunks(5).enumerate() {
+                    if let Some(n) = seg(ui, row, now.wrapping_sub(i * 5), Some(ui.available_width())) {
+                        b.page = Page::ALL[i * 5 + n].0;
+                    }
                 }
                 ui.add(TextEdit::singleline(&mut b.query).hint_text("名前で探す").desired_width(f32::INFINITY));
                 self.book_note(ui, b.page);
                 if b.page == Page::Deco {
                     self.deco_ways(ui);
                 }
-                let foot = 68.0;
+                if b.page == Page::Mood {
+                    self.mood_ways(ui);
+                }
+                let foot = if b.page == Page::Shelf { 34.0 } else { 68.0 };
                 let list = Rect::from_min_max(ui.cursor().min, pos2(ui.max_rect().right(), ui.max_rect().bottom() - foot));
                 ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
                     ScrollArea::vertical().id_salt(("book", b.page)).auto_shrink(false).show(ui, |ui| {
@@ -77,6 +83,14 @@ impl App {
                     });
                 });
                 ui.scope_builder(egui::UiBuilder::new().max_rect(list.with_min_y(list.bottom() + 6.0).with_max_y(ui.max_rect().bottom())), |ui| {
+                    if b.page == Page::Shelf {
+                        ui.horizontal(|ui| {
+                            if button(ui, "ほかの絵を置く…").clicked() {
+                                self.run(Cmd::Place, ctx);
+                            }
+                        });
+                        return;
+                    }
                     ui.horizontal(|ui| {
                         let what = match b.page {
                             Page::Color => "今の色を保存",
@@ -85,6 +99,8 @@ impl App {
                             Page::Style => "今の見た目を保存",
                             Page::Figure => "選んだ図形を保存",
                             Page::Deco => "選んだ飾りを保存",
+                            Page::Mood => "今の雰囲気を保存",
+                            Page::Shelf => "",
                             Page::Brush => "今のブラシを保存",
                             Page::Finish => "選んだ効果を保存",
                         };
@@ -121,6 +137,8 @@ impl App {
         let s = match page {
             Page::Figure => "押して選び、キャンバスで引くと描けます。".into(),
             Page::Deco => "押すと、画面に置きます。色は、今の2つの色です。".into(),
+            Page::Mood => "押すと、絵の後ろと手前に飾りを置きます。続けて押すと入れ替わります。".into(),
+            Page::Shelf => "押すか、引いて持っていくと、画面に置きます。".into(),
             Page::Finish => return self.finish_note(ui),
             Page::Brush if self.tool == Tool::Eraser => "押すと、その形の消しゴムになります。".into(),
             Page::Brush => "押すと、そのブラシに持ち替えます。".into(),
@@ -141,6 +159,9 @@ impl App {
     fn book_list(&mut self, ui: &mut Ui, b: &mut Book) {
         let q = fold(&b.query);
         let page = b.page;
+        if page == Page::Shelf {
+            return self.rack_list(ui, &b.query);
+        }
         if page == Page::Finish {
             self.start_tries(ui, self.pile);
         }
@@ -209,7 +230,8 @@ impl App {
             Page::Deco => (4, 54.0, true),
             Page::Figure => (5, 50.0, true),
             Page::Brush => (2, 46.0, true),
-            Page::Finish => (3, 62.0, true),
+            Page::Finish | Page::Shelf => (3, 62.0, true),
+            Page::Mood => (3, 112.0, true),
         };
         let gap = if label { 6.0 } else { 4.0 };
         let w = ((ui.available_width() - gap * (cols - 1) as f32) / cols as f32).floor();
@@ -235,6 +257,10 @@ impl App {
                         Item::Finish(c) => {
                             ui.painter().rect_filled(r, 4.0, p.field);
                             self.finish_sample(ui, e.id, c, r);
+                        }
+                        Item::Mood(c) => {
+                            ui.painter().rect_filled(r, 4.0, p.field);
+                            self.mood_sample(ui, e.id, c, r);
                         }
                         item => {
                             let clear = matches!(item, Item::Fill(f) if !f.is_solid()) || page == Page::Deco;
@@ -366,7 +392,7 @@ impl App {
                 Some(l) => fit_in(l, fw, fh),
                 None => return ColorImage::filled([1, 1], Color32::TRANSPARENT),
             },
-            Item::Color(_) | Item::Curves(_) | Item::Brush(_) | Item::Finish(_) => return ColorImage::filled([1, 1], Color32::TRANSPARENT),
+            Item::Color(_) | Item::Curves(_) | Item::Brush(_) | Item::Finish(_) | Item::Mood(_) => return ColorImage::filled([1, 1], Color32::TRANSPARENT),
         };
         d.screens[0].layers.push(l);
         let s = Renderer::new(self.fonts.clone()).scenes(&d).remove(0);
@@ -387,6 +413,7 @@ impl App {
                 self.say(format!("「{}」を選びました。キャンバスで引くと、その大きさで描けます", e.name));
             }
             Item::Deco(_) | Item::Piece(_) | Item::Craft(_) => self.put_deco(&e.name, &e.item),
+            Item::Mood(c) => self.put_mood(&e.name, c),
             Item::Curves(_) => {}
             Item::Brush(b) => self.pick_brush(&e.name, *b),
             Item::Finish(c) => self.put_finish(&e.name, c),
@@ -433,6 +460,8 @@ impl App {
                 _ => Err("図形か、ペンで描いた線を、1つ選んでください"),
             },
             Page::Deco => self.kept_deco().ok_or("散らした飾り、貼り紙、しぶき、点線のどれかを、1つ選んでください"),
+            Page::Mood => self.kept_mood().ok_or("先に、雰囲気のセットを画面に置いてください"),
+            Page::Shelf => return,
             Page::Brush => Ok(Item::Brush(self.brush())),
             Page::Finish => self.kept_finish().map(Item::Finish).ok_or("効果のレイヤーか、効果だけをまとめたフォルダを選んでください"),
         };

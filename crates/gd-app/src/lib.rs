@@ -5,6 +5,7 @@ mod book;
 pub mod brushes;
 mod canvas;
 pub mod cast;
+mod check;
 pub mod commands;
 pub mod cutout;
 pub mod decor;
@@ -22,12 +23,14 @@ mod letters;
 pub mod library;
 pub mod licenses;
 mod materials;
+mod moods;
 pub mod motion;
 pub mod packs;
 mod panels;
 pub mod paper;
 mod parts;
 pub mod pieces;
+pub mod racks;
 mod retouch;
 mod sample;
 pub mod serve;
@@ -140,6 +143,12 @@ pub struct App {
     /// 飾りの見せ方と、見本に使った見せ方と色
     pub deco: gd_core::Way,
     deco_drawn: Option<(gd_core::Way, Color, Color)>,
+    /// 雰囲気のセットの置き方
+    pub mood: moods::MoodWay,
+    /// 素材の棚
+    racks: racks::Racks,
+    /// 開いている点検
+    pub check: Option<check::Check>,
     /// 絵から作ったブラシの先端
     nibs: std::cell::RefCell<Vec<(gd_core::Id, std::sync::Arc<gd_core::brush::Mask>)>>,
     /// 描いた筆の数。ばらつきを、筆ごとに変えるため
@@ -278,6 +287,9 @@ impl App {
             pile: false,
             deco: Default::default(),
             deco_drawn: None,
+            mood: Default::default(),
+            racks: Default::default(),
+            check: None,
             tilt: None,
             book: None,
             book_area: egui::Rect::NOTHING,
@@ -668,6 +680,9 @@ impl App {
             }
             if editing(self) {
                 egui::CentralPanel::no_frame().show(ui, |ui| self.canvas(ui));
+            }
+            if editing(self) {
+                self.check_view(&ctx);
             }
             if editing(self) {
                 self.book(&ctx);

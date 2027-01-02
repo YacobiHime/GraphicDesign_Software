@@ -714,3 +714,63 @@ fn walk_with_glass_and_pop() {
     s.press("すりガラスにする");
     s.shot("すりガラス");
 }
+
+/// 絵とロゴを棚から置いて、雰囲気を足し、点検して、年賀状にする
+#[test]
+#[ignore = "人が見るための絵を作る"]
+fn walk_to_finish() {
+    use gd_app::{commands::Cmd, hub::Place, library::Page};
+    use gd_core::work::{Kind, Work};
+    use gd_io::workspace;
+    let Some((mut s, data)) = begin(vec2(1440.0, 860.0), "完成") else { return };
+    let base = data.path().join("作業");
+    for (kind, name, file) in [(Kind::Process, "新年の絵", "人物.png"), (Kind::Logo, "題字", "ロゴ.png")] {
+        let mut w = Work::new(kind, name);
+        let dir = workspace::create(&base, name, &mut w).unwrap();
+        let mut d = gd_core::Document::new("", 900, 1200, None);
+        d.screens[0].layers =
+            if kind == Kind::Logo { vec![text(1, 120.0, 400.0, 300.0, "迎春")] } else { gd_app::templates::stand_in(&mut d, 900.0, 1200.0).into_iter().collect() };
+        let c = gd_render::Renderer::new(Arc::new(Fonts::system())).scenes(&d).remove(0);
+        gd_io::write_png(&dir.join(workspace::OUTPUTS).join(file), 900, 1200, &c.flatten()).unwrap();
+    }
+    s.app().set.work_dir = Some(base.clone());
+    s.app().set.coach = Place::Side;
+    s.steps(3);
+    s.tap("完成品に仕上げる");
+    s.shot("始め方");
+    s.tap("同人誌の表紙");
+    s.tap("裏表紙と背も続ける");
+    s.shot("表紙の形");
+    s.tap("年賀状");
+    s.tap("この設定で始める");
+    s.wait("保存", |a| a.jobs.saving == 0 && a.jobs.busy == 0);
+    s.shot("年賀状");
+    s.tap("素材の棚を開く");
+    s.wait("見本", |a| a.jobs.busy == 0);
+    s.shot("素材の棚");
+    s.tap("素材 人物");
+    s.wait("配置", |a| a.jobs.busy == 0 && !a.tabs[a.cur].doc.assets.is_empty());
+    s.shot("棚から置いた");
+    s.app().toggle_book(Some(Page::Mood));
+    s.shot("雰囲気");
+    s.app().book.as_mut().unwrap().query = "桜ふぶき".into();
+    s.tap("雰囲気 桜ふぶき");
+    s.shot("桜ふぶき");
+    s.say();
+    s.app().book = None;
+    s.app().toast = None;
+    s.tab().select(vec![]);
+    s.run(Cmd::Check);
+    s.shot("点検");
+    s.app().check = None;
+    s.run(Cmd::Refit);
+    s.tap("縦長の投稿");
+    s.tap("横長");
+    s.shot("別の大きさ");
+    s.tap("2つの画面を作る");
+    s.shot("並べ直した");
+    let font = Fonts::system().default_family().to_owned();
+    let d = gd_app::templates::Cover { full: true, spine: 9.0, ..Default::default() }.build(&font);
+    s.open("表紙", d);
+    s.shot("表紙の続き");
+}

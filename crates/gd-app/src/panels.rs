@@ -1109,10 +1109,20 @@ impl App {
                     let dpi = number(ui, "細かさ（dpi）", p.dpi, 1.0..=2400.0);
                     let bleed = number(ui, "塗り足し（mm）", p.bleed, 0.0..=50.0);
                     if dpi.or(bleed).is_some() {
-                        let to = Print { dpi: dpi.unwrap_or(p.dpi), bleed: bleed.unwrap_or(p.bleed) };
+                        let to = Print { dpi: dpi.unwrap_or(p.dpi), bleed: bleed.unwrap_or(p.bleed), ..p };
                         t.edit("印刷の設定", None, |d| d.screen_mut(s.id).into_iter().for_each(|s| s.print = Some(to)));
                     }
                 });
+                if p.spine > 0.0 {
+                    ui.horizontal(|ui| {
+                        ui.label("背の幅（mm）");
+                        let v = text_field(ui, ("spine", s.id), &p.spine.to_string(), 56.0, "").and_then(|v| parse_number(&v)).map(|v| v.clamp(1.0, 60.0));
+                        if let Some(v) = v.filter(|v| *v != p.spine) {
+                            t.edit("背の幅", None, |d| crate::templates::change_spine(d, s.id, v));
+                        }
+                    });
+                    note(ui, "青い点線が、背の折り目です。幅は、印刷所の表にある、紙とページ数の数字を使います。");
+                }
                 note(ui, "画素の数はそのままで、紙での大きさが変わります。赤い線は紙を切る位置で、書き出す絵には入りません。");
             });
         }

@@ -5,6 +5,7 @@
 //!
 //! 色はsRGBの値のまま混ぜる。sai2とPhotoshopの標準の見え方に合わせるため。
 
+mod arrange;
 mod blend;
 mod effects;
 mod finish;
@@ -29,6 +30,7 @@ use gd_core::{
 use gd_text::{Fonts, Layout};
 use rayon::prelude::*;
 
+pub use arrange::{Flaw, FlawKind};
 use finish::{Glow, Ready, Source};
 use leaf::Veil;
 pub use leaf::{Tone, nine_patch};

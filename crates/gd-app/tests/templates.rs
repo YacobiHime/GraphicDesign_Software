@@ -41,7 +41,8 @@ fn every_template_is_sound() {
         assert!(gd_app::start::CATS.contains(&t.cat), "{}", t.name);
         let mut ids = vec![];
         for s in &d.screens {
-            assert!(!s.layers.is_empty(), "{}", t.name);
+            // スタンプの「main」と「tab」は、絵だけを入れる
+            assert!(!s.layers.is_empty() || s.stamp, "{}", t.name);
             s.layers.iter().for_each(|l| {
                 l.visit(&mut |l| {
                     ids.push(l.id);
@@ -77,7 +78,7 @@ fn a_new_work_from_a_size() {
     s.press("白紙 A4");
     s.press("この大きさで作る");
     let d = s.doc();
-    assert_eq!((d.screens[0].width, d.screens[0].height, d.screens[0].print), (2480, 3508, Some(Print { dpi: 300.0, bleed: 0.0 })));
+    assert_eq!((d.screens[0].width, d.screens[0].height, d.screens[0].print), (2480, 3508, Some(Print { dpi: 300.0, bleed: 0.0, spine: 0.0 })));
     assert_eq!(s.tab().name, "A4");
     // 塗り足しは、紙の外側に足す
     s.app().open_new("印刷");
@@ -273,7 +274,7 @@ fn a_full_background_slot_lets_pictures_on_top() {
 fn print_settings_can_be_changed() {
     let mut s = start(None);
     let mut d = page(vec![]);
-    d.screens[0].print = Some(Print { dpi: 254.0, bleed: 0.0 });
+    d.screens[0].print = Some(Print { dpi: 254.0, bleed: 0.0, spine: 0.0 });
     s.open("a", d);
     assert!(s.h.query_by_label_contains("紙では 80 × 60 mm").is_some());
     let _ = Recent { name: String::new(), w: 1, h: 1, clear: false, print: None, from: None };

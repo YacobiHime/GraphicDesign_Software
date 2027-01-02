@@ -24,20 +24,26 @@ pub enum Page {
     Style,
     Figure,
     Deco,
+    /// 人物の前後に置く、飾りのセット
+    Mood,
     Brush,
     Finish,
+    /// 集めた素材と、書き出した物
+    Shelf,
 }
 impl Page {
     /// `(ページ, 見出し, 読み上げの名前, 中身の呼び名)`
-    pub const ALL: [(Page, &'static str, &'static str, &'static str); 8] = [
+    pub const ALL: [(Page, &'static str, &'static str, &'static str); 10] = [
         (Page::Color, "色", "色の見本", "色"),
         (Page::Ramp, "グラデ", "グラデーションの見本", "グラデーション"),
         (Page::Tile, "柄", "柄の見本", "柄"),
         (Page::Style, "スタイル", "スタイルの見本", "スタイル"),
         (Page::Figure, "図形", "図形の見本", "図形"),
         (Page::Deco, "飾り", "飾りの見本", "飾り"),
+        (Page::Mood, "雰囲気", "雰囲気の見本", "雰囲気"),
         (Page::Brush, "ブラシ", "ブラシの見本", "ブラシ"),
         (Page::Finish, "効果", "効果の見本", "効果"),
+        (Page::Shelf, "素材の棚", "素材の棚", "素材"),
     ];
 }
 
@@ -57,6 +63,8 @@ pub enum Item {
     Piece(Shape),
     /// 作り直せる飾り。大きさは`Piece`と同じ
     Craft(Box<Craft>),
+    /// 雰囲気のセット。後ろと手前
+    Mood(Vec<Craft>),
     Curves(Curves),
     Brush(BrushSet),
     /// 絵の効果。長さは、短い辺が1000pxの画面に合わせた時の物
@@ -71,6 +79,7 @@ impl Item {
             Item::Style { .. } => Page::Style,
             Item::Figure(_) => Page::Figure,
             Item::Deco(_) | Item::Piece(_) | Item::Craft(_) => Page::Deco,
+            Item::Mood(_) => Page::Mood,
             Item::Brush(_) => Page::Brush,
             Item::Finish(_) => Page::Finish,
             Item::Curves(_) => return None,
@@ -122,6 +131,7 @@ pub fn stock() -> &'static [Entry] {
         out.extend(stock::FIGURES.iter().map(|f| (f.name.into(), f.group, Item::Figure(f.shape()))));
         out.extend(crate::brushes::stock().into_iter().map(|(name, group, b)| (name.into(), group, Item::Brush(b))));
         out.extend(crate::decor::stock());
+        out.extend(crate::moods::stock());
         out.extend(gd_core::recipes().into_iter().map(|r| (r.name.into(), r.group, Item::Finish(r.coats))));
         out.into_iter().enumerate().map(|(i, (name, group, item))| Entry { id: i as u64, name, group: group.into(), item, from: None }).collect()
     })
@@ -345,6 +355,8 @@ impl Library {
             Page::Style => "スタイル",
             Page::Figure => "図形",
             Page::Deco => "飾り",
+            Page::Mood => "雰囲気",
+            Page::Shelf => "素材",
             Page::Brush => "ブラシ",
             Page::Finish => "効果",
         };

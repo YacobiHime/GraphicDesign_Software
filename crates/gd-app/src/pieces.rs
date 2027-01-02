@@ -359,6 +359,7 @@ impl App {
                     guides: Guides::default(),
                     wrap: false,
                     piece: None,
+                    stamp: false,
                     layers: vec![],
                 };
                 t.doc.screens.push(s);

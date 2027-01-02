@@ -137,7 +137,9 @@ fn every_figure_can_be_drawn() {
     for (i, f) in stock::FIGURES.iter().enumerate() {
         let (x0, y0) = (i % 8 * 110, i / 8 * 110);
         let ink = (0..110).flat_map(|y| (0..110).map(move |x| (x, y))).filter(|(x, y)| at(&px, w as usize, x0 + x, y0 + y)[0] < 128).count();
-        assert!((600..9900).contains(&ink), "{} {ink}", f.name);
+        // 「細い光」は、髪の毛ほどの線
+        let least = if f.name == "細い光" { 40 } else { 600 };
+        assert!((least..9900).contains(&ink), "{} {ink}", f.name);
     }
     // くり抜いた所は、下が見える
     let ring = stock::FIGURES.iter().position(|f| f.name == "丸枠").unwrap();

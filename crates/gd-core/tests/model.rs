@@ -403,9 +403,9 @@ fn a_picture_fills_its_slot() {
 #[test]
 fn print_size_and_bleed() {
     let mut d = Document::new("a", 100, 100, None);
-    d.screens[0].print = Some(Print { dpi: 254.0, bleed: 1.0 });
+    d.screens[0].print = Some(Print { dpi: 254.0, bleed: 1.0, spine: 0.0 });
     assert_eq!(d.screens[0].trim(), Some(kurbo::Rect::new(10.0, 10.0, 90.0, 90.0)));
-    d.screens[0].print = Some(Print { dpi: 254.0, bleed: 9.0 });
+    d.screens[0].print = Some(Print { dpi: 254.0, bleed: 9.0, spine: 0.0 });
     assert_eq!(d.screens[0].trim(), None);
 }
 

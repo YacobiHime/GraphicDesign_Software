@@ -17,7 +17,7 @@ use crate::{Error, Picture, Result, file_error, picture, psd, workspace};
 /// 仮の拡張子。名前が決まったら変える
 pub const EXTENSION: &str = "gda";
 /// 2から、描いた絵とマスクが入る。4から、曲げた文字、内側の影、仕上げ、差分が入る。7から、画像処理が入る。8から、作り直せる飾り、点線、くり返す画面、部品の一覧が入る。9から、動く立ち絵の表情と場面が入る
-const VERSION: u32 = 9;
+const VERSION: u32 = 10;
 
 #[derive(Serialize, Deserialize)]
 struct Header {

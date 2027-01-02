@@ -41,6 +41,17 @@ impl Tab {
         let full = |id: Id| self.slot_quad(id).is_some_and(|q| (q[1] - q[0]).hypot() >= s.width as f64 * FULL && (q[3] - q[0]).hypot() >= s.height as f64 * FULL);
         self.doc.slots(s.id).into_iter().filter(|&i| !self.is_hidden(i) && inside(i)).find(|&i| !(self.slot_is_full(i) && full(i)))
     }
+    /// 何も選んでいない時に埋めていく枠。今の画面の空の枠を、大きい順に、同じ大きさなら作った順に並べる。
+    fn open_slots(&self) -> Vec<Id> {
+        if !self.sel.is_empty() {
+            return vec![];
+        }
+        let area = |id: Id| self.doc.layer(id).and_then(|l| Some(l.xf.affine().transform_rect_bbox(l.slot()?.1.rect()).area())).unwrap_or(0.0);
+        let mut list: Vec<(Id, i64)> =
+            self.doc.slots(self.screen).into_iter().rev().filter(|&i| !self.slot_is_full(i) && !self.is_hidden(i)).map(|i| (i, area(i).max(1.0).log(1.1).round() as i64)).collect();
+        list.sort_by_key(|l| -l.1);
+        list.into_iter().map(|l| l.0).collect()
+    }
     /// 何枚も絵を入れる時の、入れる順番。`first`の後は、空いている枠を手前から。
     fn slots_from(&self, first: Id) -> Vec<Id> {
         let screen = self.doc.place(first).map_or(self.screen, |p| p.screen);
@@ -60,11 +71,14 @@ impl App {
         let t = self.tab()?;
         t.slot_selected().filter(|&i| swap || !t.slot_is_full(i))
     }
-    /// 選んだ絵を置く先。
+    /// 選んだ絵を置く先。何も選んでいなければ、空いている枠を先に埋める。
     pub fn how_to_place(&self, swap: bool) -> How {
         match self.tab().and_then(|t| Some((t, self.slot_to_fill(swap)?))) {
             Some((t, id)) => How::Into { uid: t.uid, slots: t.slots_from(id) },
-            None => How::Place,
+            None => match self.tab().map(|t| (t.uid, t.open_slots())) {
+                Some((uid, slots)) if !slots.is_empty() => How::Into { uid, slots },
+                _ => How::Place,
+            },
         }
     }
     /// 絵のファイルを、`self.over`の場所に落とした時の置き先。
@@ -72,7 +86,13 @@ impl App {
         let slot = self.over.and_then(|p| self.tab().filter(|_| !self.home).and_then(|t| Some((t, t.slot_at(t.view.to_doc(p))?))));
         match slot {
             Some((t, id)) => How::Into { uid: t.uid, slots: t.slots_from(id) },
-            None => How::Place,
+            None => match (self.over.filter(|p| !self.home && self.work.contains(*p)), self.tab()) {
+                (Some(p), Some(t)) => {
+                    let d = t.view.to_doc(p);
+                    How::At { uid: t.uid, at: [d.x, d.y] }
+                }
+                _ => How::Place,
+            },
         }
     }
 
