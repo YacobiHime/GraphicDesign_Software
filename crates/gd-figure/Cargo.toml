@@ -1,0 +1,15 @@
+[package]
+name = "gd-figure"
+description = "Webのゲームに入れる、動く立ち絵の計算（figure.wasm）。画面や絵のことは何も知らない"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+gd-rig.workspace = true
+serde.workspace = true
+serde_json.workspace = true

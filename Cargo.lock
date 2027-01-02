@@ -1327,6 +1327,7 @@ name = "gd-core"
 version = "0.12.0"
 dependencies = [
  "base64",
+ "gd-rig",
  "kurbo",
  "linesweeper",
  "rayon",
@@ -1353,6 +1354,15 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "gd-figure"
+version = "0.12.0"
+dependencies = [
+ "gd-rig",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1389,6 +1399,14 @@ dependencies = [
  "image",
  "rayon",
  "zeno",
+]
+
+[[package]]
+name = "gd-rig"
+version = "0.12.0"
+dependencies = [
+ "kurbo",
+ "serde",
 ]
 
 [[package]]

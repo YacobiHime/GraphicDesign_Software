@@ -13,6 +13,7 @@ mod motion;
 mod psd;
 mod svg;
 mod variants;
+mod web;
 
 use std::{
     collections::BTreeMap,
@@ -33,6 +34,7 @@ pub use motion::{MotionFormat, MotionOptions, Progress, SHEET_MAX, columns, draf
 pub use psd::psd;
 pub use svg::{Svg, svg};
 pub use variants::{VARIANT_MAX, VariantOptions, variant_files, variant_list, write_variants};
+pub use web::{FIGURE_WASM, WebGuess, WebMade, WebOptions, web_files, web_guess, write_web};
 
 /// 書き出し方の設定。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]

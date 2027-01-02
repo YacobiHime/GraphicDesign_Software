@@ -15,39 +15,15 @@ use crate::Renderer;
 struct Piece {
     layer: Id,
     asset: Id,
-    role: Role,
     /// アルファを掛けたRGBA。まわりに1画素の余白がある
     px: Vec<[f32; 4]>,
-    w: usize,
-    h: usize,
-    /// 余白も含めた左上
-    at: [i32; 2],
-    /// 絵のある範囲
-    ink: Rect,
-    /// 髪の束ごとに、揺れる時をずらす
-    phase: f64,
-    /// 土台の絵の形で切り抜かれるか
-    clip: bool,
+    part: Skin,
 }
-
-/// 動かすための目印。縮めた後の座標で持つ。
-#[derive(Clone, Debug)]
-pub struct Anchors {
-    /// 顔の中心と、半分の幅と高さ
-    pub head: Point,
-    pub rx: f64,
-    pub ry: f64,
-    pub neck: Point,
-    /// 体の一番下の真ん中と、頭の上までの高さ
-    pub root: Point,
-    pub tall: f64,
-    pub shoulders: [Point; 2],
-    /// 左右の目
-    pub eyes: [Option<Rect>; 2],
-    /// 画面の下の端
-    pub floor: f64,
-    /// 足まで描いてあり、体ごと跳べる
-    pub free: bool,
+impl std::ops::Deref for Piece {
+    type Target = Skin;
+    fn deref(&self) -> &Skin {
+        &self.part
+    }
 }
 
 /// 動かせる状態にした立ち絵。
@@ -61,13 +37,20 @@ pub struct Puppet {
     renderer: Renderer,
     /// 元の画面に対する大きさ
     pub scale: f64,
-    has: Has,
+    /// 差分ごとに見せる物
+    worn: Worn,
+    /// 初めに見せる物
+    first: Worn,
+    /// 背景など、動かない絵も出すか
+    still: bool,
 }
-#[derive(Clone, Copy, Default)]
-struct Has {
-    shut: bool,
-    open: bool,
-    mouth: bool,
+
+/// 書き出しに使う、パーツ1枚の絵。
+pub struct Sprite<'a> {
+    pub layer: Id,
+    pub part: &'a Skin,
+    /// アルファを掛けたRGBA
+    pub px: &'a [[f32; 4]],
 }
 
 /// 点検で見つけたこと。
@@ -92,33 +75,46 @@ pub enum Grade {
     Hint,
 }
 
-fn smooth(t: f64) -> f64 {
-    let t = t.clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-fn turn(p: Point, c: Point, deg: f64) -> Point {
-    let (s, k) = deg.to_radians().sin_cos();
-    let d = p - c;
-    Point::new(c.x + d.x * k - d.y * s, c.y + d.x * s + d.y * k)
-}
-
 impl Puppet {
     /// `screen`の立ち絵を、縦横`scale`倍（1以下）で用意する。
     pub fn new(doc: &Document, screen: Id, scale: f64, fonts: Arc<Fonts>) -> Option<Puppet> {
+        Self::make(doc, screen, scale, fonts, false)
+    }
+    /// Webのゲームへ書き出すための物。絵の全体に掛ける仕上げは、パーツごとに焼き込む。
+    pub fn for_web(doc: &Document, screen: Id, scale: f64, fonts: Arc<Fonts>) -> Option<Puppet> {
+        Self::make(doc, screen, scale, fonts, true)
+    }
+    fn make(doc: &Document, screen: Id, scale: f64, fonts: Arc<Fonts>, web: bool) -> Option<Puppet> {
         let scale = scale.clamp(0.01, 1.0);
         let s = doc.screen(screen)?;
         let mut out = Document { next_id: doc.next_id, screens: vec![Screen { pos: [0, 0], layers: vec![], print: None, ..s.clone() }], assets: Default::default() };
-        let mut baker = Baker { doc, renderer: Renderer::new(fonts.clone()), scale, size: [s.width as i32, s.height as i32], pieces: vec![], out: &mut out };
-        let layers = baker.list(&s.layers, None);
+        let mut baker = Baker { doc, renderer: Renderer::new(fonts.clone()), scale, size: [s.width as i32, s.height as i32], pieces: vec![], over: vec![], web, out: &mut out };
+        let layers = baker.list(&s.layers, None, &vec![]);
         let mut pieces = baker.pieces;
         let size = |v: u32| ((v as f64 * scale).round() as u32).max(1);
         let sc = &mut out.screens[0];
         (sc.width, sc.height, sc.layers) = (size(s.width), size(s.height), layers);
-        pieces.iter_mut().enumerate().for_each(|(i, p)| p.phase = i as f64 * 0.9);
-        let is = |r: Role| pieces.iter().any(|p| p.role == r);
-        let has = Has { shut: is(Role::EyeShut), open: is(Role::MouthOpen), mouth: is(Role::Mouth) };
-        let auto = Anchors::find(&pieces, [sc.width as f64, sc.height as f64]);
-        let mut p = Puppet { doc: out, pieces, anchors: auto.clone(), auto, renderer: Renderer::new(fonts), scale, has };
+        pieces.iter_mut().enumerate().for_each(|(i, p)| p.part.phase = i as f64 * 0.9);
+        let worn: Worn = doc.switches(screen).iter().map(|s| (s.id, s.now)).collect();
+        let auto = {
+            // 大きさや中心は、初めに見せる物から決める
+            let seen: Vec<&Piece> = pieces.iter().filter(|p| p.shown(&worn)).collect();
+            let all: Vec<&Piece> = pieces.iter().collect();
+            find(if seen.iter().any(|p| p.role != Role::Still) { &seen } else { &all }, [sc.width as f64, sc.height as f64])
+        };
+        // 表情ごとに描いた目は、その目の高さで閉じる
+        let eyes: Vec<_> = pieces
+            .iter()
+            .map(|p| {
+                let same: Vec<&Piece> = pieces.iter().filter(|q| q.when == p.when).collect();
+                let drawn = |r: &[Role]| same.iter().any(|q| r.contains(&q.role));
+                let whole = !p.when.is_empty() && (drawn(&[Role::White, Role::Eye]) || (drawn(&[Role::EyeShut]) && !drawn(&[Role::Iris, Role::Lash])));
+                whole.then(|| [true, false].map(|l| eye(&same, auto.head, l)))
+            })
+            .collect();
+        let step = auto.step();
+        pieces.iter_mut().zip(eyes).for_each(|(p, e)| (p.part.eyes, p.part.step) = (e, step));
+        let mut p = Puppet { doc: out, pieces, anchors: auto.clone(), auto, renderer: Renderer::new(fonts), scale, first: worn.clone(), worn, still: true };
         p.set_joints(&s.motion.as_ref().map(|m| m.joints.clone()).unwrap_or_default());
         Some(p)
     }
@@ -148,45 +144,52 @@ impl Puppet {
     }
     /// 動かない絵を隠す。
     pub fn hide_still(&mut self) {
-        let ids: Vec<Id> = self.pieces.iter().filter(|p| p.role == Role::Still).map(|p| p.layer).collect();
-        ids.into_iter().for_each(|i| self.doc.layer_mut(i).into_iter().for_each(|l| l.visible = false));
+        self.still = false;
+    }
+    /// 差分ごとに見せる物を替える。
+    pub fn set_worn(&mut self, w: &Worn) {
+        self.worn.clone_from(w);
+    }
+    /// パーツの絵。下から順に並ぶ。
+    pub fn sprites(&self) -> impl Iterator<Item = Sprite<'_>> {
+        self.pieces.iter().filter(|p| self.still || p.role != Role::Still).map(|p| Sprite { layer: p.layer, part: &p.part, px: &p.px })
+    }
+    /// パーツに置き換えた後の、レイヤーの重なり方。
+    pub fn layers(&self) -> &[Layer] {
+        &self.doc.screens[0].layers
+    }
+    /// 今見えているパーツに、どれがあるか。
+    fn has(&self) -> Has {
+        Has::of(self.pieces.iter().map(|p| &p.part), &self.worn)
+    }
+    fn seen(&self) -> impl Iterator<Item = &Piece> {
+        self.pieces.iter().filter(|p| p.shown(&self.worn))
     }
 
     /// 押した所の、一番上のパーツのレイヤー。座標は縮めた後の画面の物。
     pub fn pick(&self, p: Point) -> Option<Id> {
+        let has = self.has();
         self.pieces
             .iter()
             .rev()
+            .filter(|c| c.shown(&self.worn) && !has.hides(c.role, &Pose::default()))
             .find(|c| {
                 let (x, y) = (p.x.floor() as i64 - c.at[0] as i64, p.y.floor() as i64 - c.at[1] as i64);
-                x >= 0 && y >= 0 && (x as usize) < c.w && (y as usize) < c.h && c.px[y as usize * c.w + x as usize][3] > 0.2 && !self.hidden(c.role, &Pose::default())
+                x >= 0 && y >= 0 && (x as usize) < c.w && (y as usize) < c.h && c.px[y as usize * c.w + x as usize][3] > 0.2
             })
             .map(|c| c.layer)
     }
 
-    fn hidden(&self, r: Role, p: &Pose) -> bool {
-        let shut = self.has.shut && p.eyes < 0.2;
-        let open = self.has.open && (p.mouth > 0.1 || !self.has.mouth);
-        match r {
-            Role::EyeShut => !shut,
-            Role::White | Role::Iris | Role::Lash | Role::Eye => shut,
-            Role::MouthOpen => !open,
-            Role::Mouth => open,
-            _ => false,
-        }
-    }
-
     /// 1コマを描く。アルファを掛けていないRGBA。
     pub fn draw(&mut self, f: &Frame) -> Vec<u8> {
-        let a = &self.anchors;
-        let size = self.size();
-        let done: Vec<Option<(Vec<u8>, u32, u32, [i32; 2])>> =
-            self.pieces.par_iter().map(|p| if self.hidden(p.role, &f.pose) || p.role == Role::Still { None } else { Some(warp(p, a, f, self.has, size)) }).collect();
+        let (a, size, has) = (&self.anchors, self.size(), self.has());
+        let done: Vec<Option<(Vec<u8>, u32, u32, [i32; 2])>> = self
+            .pieces
+            .par_iter()
+            .map(|p| if p.role == Role::Still || !p.shown(&self.worn) || has.hides(p.role, &f.pose) { None } else { Some(warp(p, a, f, has, size)) })
+            .collect();
         for (p, d) in self.pieces.iter().zip(done) {
-            if p.role == Role::Still {
-                continue;
-            }
-            let show = d.is_some();
+            let show = if p.role == Role::Still { self.still && p.shown(&self.worn) } else { d.is_some() };
             if let Some((px, width, height, origin)) = d {
                 self.doc.assets.insert(p.asset, Arc::new(Asset { name: String::new(), width, height, origin, source: None, cut: None, warp: None, pixels: Arc::new(px) }));
             }
@@ -198,6 +201,7 @@ impl Puppet {
     /// 足りない物や、動かすと困る所を調べる。
     pub fn check(&mut self, doc: &Document, screen: Id) -> Vec<Finding> {
         let mut out = vec![];
+        let worn = std::mem::replace(&mut self.worn, self.first.clone());
         let m = doc.screen(screen).and_then(|s| s.motion.clone()).unwrap_or_default();
         let k = 1.0 / self.scale;
         let up = |r: Rect| Some(Rect::new(r.x0 * k, r.y0 * k, r.x1 * k, r.y1 * k));
@@ -241,7 +245,7 @@ impl Puppet {
             });
         }
         // 隠れた所の描き足し
-        let cover = |r: &[Role]| Cover::of(self.pieces.iter().filter(|p| r.contains(&p.role)), self.size());
+        let cover = |r: &[Role]| Cover::of(self.seen().filter(|p| r.contains(&p.role)), self.size());
         let face = cover(&[Role::Face]);
         if has(Role::Face) {
             for (r, name) in [(Role::White, "目"), (Role::Eye, "目"), (Role::Iris, "瞳"), (Role::Mouth, "口"), (Role::Brow, "眉"), (Role::Nose, "鼻")] {
@@ -284,7 +288,7 @@ impl Puppet {
                     area: up(b),
                 });
             }
-            let free: Vec<&Piece> = self.pieces.iter().filter(|p| p.role == Role::Iris && !p.clip).collect();
+            let free: Vec<&Piece> = self.seen().filter(|p| p.role == Role::Iris && !p.clip).collect();
             if !free.is_empty() {
                 out.push(Finding {
                     grade: Grade::Hint,
@@ -326,12 +330,13 @@ impl Puppet {
                 area: up(b),
             }));
         }
+        self.worn = worn;
         out.sort_by_key(|f| f.grade);
         out
     }
 
     fn ink(&self, r: Role) -> Option<Rect> {
-        self.pieces.iter().filter(|p| p.role == r).map(|p| p.ink).reduce(|a, b| a.union(b))
+        self.seen().filter(|p| p.role == r).map(|p| p.ink).reduce(|a, b| a.union(b))
     }
 
     /// 顔の幅の真ん中あたりで、前髪の下の端より上に、顔が十分に伸びているか。
@@ -358,8 +363,7 @@ impl Puppet {
     /// 端まで動かした時に、絵の中に空く穴。
     fn holes(&mut self) -> Option<Rect> {
         let back = self.doc.screens[0].background.take();
-        let still: Vec<Id> = self.pieces.iter().filter(|p| p.role == Role::Still).map(|p| p.layer).collect();
-        still.iter().for_each(|&i| self.doc.layer_mut(i).into_iter().for_each(|l| l.visible = false));
+        let still = std::mem::replace(&mut self.still, false);
         let (w, h) = self.size();
         let (w, h) = (w as usize, h as usize);
         let rest = inner_gaps(&self.draw(&Frame::default()), w, h);
@@ -387,7 +391,7 @@ impl Puppet {
             }
         }
         self.doc.screens[0].background = back;
-        still.iter().for_each(|&i| self.doc.layer_mut(i).into_iter().for_each(|l| l.visible = true));
+        self.still = still;
         let least = (self.anchors.rx * self.anchors.ry * 0.0015).max(6.0) as usize;
         found.filter(|f| f.0 >= least).map(|f| f.1.inflate(3.0, 3.0))
     }
@@ -513,20 +517,30 @@ struct Baker<'a> {
     scale: f64,
     size: [i32; 2],
     pieces: Vec<Piece>,
+    /// 今見ているレイヤーの上に掛かる仕上げ。Web用の時だけ集める
+    over: Vec<Layer>,
+    web: bool,
     out: &'a mut Document,
 }
 impl Baker<'_> {
-    fn list(&mut self, list: &[Layer], above: Option<Role>) -> Vec<Layer> {
+    fn list(&mut self, list: &[Layer], above: Option<Role>, when: &Worn) -> Vec<Layer> {
+        self.kids(list, above, when, None)
+    }
+    /// `switch`は、中身を切り替えるフォルダなら、その番号。
+    fn kids(&mut self, list: &[Layer], above: Option<Role>, when: &Worn, switch: Option<Id>) -> Vec<Layer> {
         let mut out = vec![];
-        let mut base = above;
-        for l in list {
-            let role = l.role.or(if l.clip { base } else { above });
+        let mut base = (above, when.clone(), None);
+        for (i, l) in list.iter().enumerate() {
+            let role = l.role.or(if l.clip { base.0 } else { above });
+            let option = switch.filter(|_| l.is_option());
+            let mut need = if l.clip { base.1.clone() } else { when.clone() };
+            need.extend(option.map(|f| (f, Some(l.id))));
             if !l.clip {
-                base = role;
+                base = (role, need.clone(), Some(i));
             }
             // 閉じた目や開いた口は、隠してあっても使う
             let wanted = l.role.is_some_and(Role::hides);
-            if !l.visible && !wanted {
+            if !l.visible && !wanted && option.is_none() {
                 continue;
             }
             let mut l = l.clone();
@@ -534,44 +548,63 @@ impl Baker<'_> {
             if let Content::Finish(f) = &mut l.content {
                 f.scale(self.scale);
                 l.mask = None;
-                out.push(l);
+                if !self.web {
+                    out.push(l);
+                }
                 continue;
             }
-            if let Some(kids) = self.open(&l, role) {
-                let children = self.list(&kids, role);
+            let held = self.over.len();
+            if self.web {
+                // 近い物から順に掛かるよう、内側の仕上げを先に置く
+                let near: Vec<Layer> = list[i + 1..]
+                    .iter()
+                    .enumerate()
+                    .filter(|(n, o)| {
+                        o.visible && o.finish().is_some_and(|f| f.kind.on_web() != OnWeb::Gone) && (!o.clip || list[..i + 1 + n].iter().rposition(|b| !b.clip) == base.2)
+                    })
+                    .map(|(_, o)| o.clone())
+                    .collect();
+                self.over.extend(near.into_iter().rev());
+            }
+            if let Some((kids, one)) = self.open(&l, role) {
+                let children = self.kids(&kids, role, &need, one.then_some(l.id));
                 if let Content::Folder(f) = &mut l.content {
                     (f.children, f.one) = (children, false);
                 }
                 out.push(l);
-                continue;
+            } else {
+                out.extend(self.piece(l, role.unwrap_or(Role::Still), need));
             }
-            out.extend(self.piece(l, role.unwrap_or(Role::Still)));
+            self.over.truncate(held);
         }
         out
     }
     /// 中身を別々に動かすフォルダなら、その中身。
-    fn open(&self, l: &Layer, role: Option<Role>) -> Option<Vec<Layer>> {
+    fn open(&self, l: &Layer, role: Option<Role>) -> Option<(Vec<Layer>, bool)> {
         let Content::Folder(f) = &l.content else { return None };
         if f.part.is_some() || l.mask.is_some() || l.effects != Effects::default() {
             return None;
         }
-        let mut mixed = false;
+        // 切り替える物は、1枚にまとめない
+        let mut mixed = l.can_vary() && f.one;
         f.children.iter().for_each(|c| {
             c.visit(&mut |c| {
-                mixed |= c.role.is_some() && c.role != role;
+                mixed |= (c.role.is_some() && c.role != role) || (c.is_variant() && c.visible);
                 // 外の絵と混ざる塗り方は、1枚にまとめると見た目が変わる
                 mixed |= l.blend == BlendMode::PassThrough && !c.is_folder() && c.visible && (c.finish().is_some() || (c.blend != BlendMode::Normal && !c.clip));
             })
         });
-        mixed.then(|| f.children.clone())
+        mixed.then(|| (f.children.clone(), f.one))
     }
 
-    fn piece(&mut self, mut l: Layer, role: Role) -> Option<Layer> {
+    fn piece(&mut self, mut l: Layer, role: Role, when: Worn) -> Option<Layer> {
         let mut alone = l.clone();
         (alone.opacity, alone.fill, alone.clip, alone.blend) = (1.0, 1.0, false, BlendMode::Normal);
         let mut d = Document::new("", self.size[0] as u32, self.size[1] as u32, None);
         d.assets.clone_from(&self.doc.assets);
         d.screens[0].layers.push(alone);
+        // パーツの形は変えずに、色だけを変える
+        d.screens[0].layers.extend(self.over.iter().rev().map(|o| Layer { clip: true, ..o.clone() }));
         let scene = self.renderer.scenes(&d).remove(0);
         let b = scene.bounds()?;
         // 画面の外へはみ出した絵も、動いて見えてくる分は残す
@@ -594,7 +627,7 @@ impl Baker<'_> {
             asset,
             Arc::new(Asset { name: String::new(), width: w as u32, height: h as u32, origin: at, source: None, cut: None, warp: None, pixels: Arc::new(bytes(&px)) }),
         );
-        self.pieces.push(Piece { layer: l.id, asset, role, px, w, h, at, ink, phase: 0.0, clip: l.clip });
+        self.pieces.push(Piece { layer: l.id, asset, px, part: Skin { role, at, w, h, step: 4, ink, phase: 0.0, clip: l.clip, when, eyes: None } });
         l.content = Content::Image { asset, nine: None };
         (l.xf, l.mask, l.effects) = (Xf::default(), None, Effects::default());
         if l.blend == BlendMode::PassThrough {
@@ -611,6 +644,12 @@ fn bytes(px: &[[f32; 4]]) -> Vec<u8> {
             [(c[0] * k + 0.5) as u8, (c[1] * k + 0.5) as u8, (c[2] * k + 0.5) as u8, (c[3] * 255.0 + 0.5) as u8]
         })
         .collect()
+}
+
+/// パーツの絵を、さらに縮める。まわりに1画素の余白が付く。
+pub fn shrink_sprite(px: &[[f32; 4]], w: usize, h: usize, k: f64) -> (Vec<[f32; 4]>, usize, usize) {
+    let (out, w, h, _) = shrink(&bytes(px), [0, 0, w as i32, h as i32], k);
+    (out, w, h)
 }
 
 /// 面積の平均で縮め、まわりに1画素の余白を付ける。
@@ -653,220 +692,74 @@ fn shrink(px: &[u8], b: [i32; 4], k: f64) -> (Vec<[f32; 4]>, usize, usize, [i32;
     (out, w, h, [x0, y0])
 }
 
-impl Anchors {
-    fn find(pieces: &[Piece], size: [f64; 2]) -> Anchors {
-        let ink = |r: &[Role]| pieces.iter().filter(|p| r.contains(&p.role)).map(|p| p.ink).reduce(|a, b| a.union(b));
-        let live = pieces.iter().filter(|p| p.role != Role::Still).map(|p| p.ink).reduce(|a, b| a.union(b));
-        let all = live.unwrap_or(Rect::new(0.0, 0.0, size[0], size[1]));
-        const EYES: [Role; 5] = [Role::White, Role::Eye, Role::Iris, Role::Lash, Role::EyeShut];
-        let eyes = ink(&EYES);
-        let hair = ink(&[Role::HairFront]);
-        let face = match (ink(&[Role::Face]), eyes) {
-            // 顔のレイヤーに体まで入っていたら、目から顔の大きさを決める
-            (Some(f), Some(e)) if f.height() > e.width() * 2.6 => {
-                let w = e.width() * 1.25;
-                Rect::from_center_size((e.center().x, e.center().y - w * 0.02), (w, w * 1.2)).intersect(f)
-            }
-            (Some(f), _) => f,
-            (None, Some(e)) => Rect::from_center_size(e.center(), (e.width() * 1.25, e.width() * 1.5)),
-            (None, None) => hair.unwrap_or(Rect::new(all.x0, all.y0, all.x1, all.y0 + all.height() * 0.35)),
-        };
-        let head = face.center();
-        let (rx, ry) = ((face.width() / 2.0).max(1.0), (face.height() / 2.0).max(1.0));
-        let body = ink(&[Role::Body]).or(ink(&[Role::Neck]));
-        let neck = Point::new(head.x, face.y1 - ry * 0.06);
-        let low = body.map_or(all.y1, |b| b.y1.max(all.y1.min(b.y1 + ry)));
-        let root = Point::new(body.map_or(head.x, |b| b.center().x), low.max(neck.y + 1.0));
-        let arms = |left: bool| {
-            let mid = root.x;
-            let r = pieces.iter().filter(|p| p.role == Role::Arm && (p.ink.center().x < mid) == left).map(|p| p.ink).reduce(|a, b| a.union(b));
-            match r {
-                Some(r) => Point::new(if left { r.x1 - r.width() * 0.3 } else { r.x0 + r.width() * 0.3 }, r.y0 + r.height() * 0.12),
-                None => Point::new(mid + if left { -rx } else { rx }, neck.y + ry * 0.6),
-            }
-        };
-        // 左右の目を1枚に描いた絵も多いので、顔の真ん中で分けて数える
-        let eye = |left: bool| {
-            let part = |roles: &[Role]| {
-                let mut out: Option<Rect> = None;
-                for p in pieces.iter().filter(|p| roles.contains(&p.role)) {
-                    for (i, _) in p.px.iter().enumerate().filter(|(_, c)| c[3] > 0.3) {
-                        let (x, y) = ((i % p.w) as f64 + p.at[0] as f64, (i / p.w) as f64 + p.at[1] as f64);
-                        if (x + 0.5 < head.x) == left {
-                            let r = Rect::new(x, y, x + 1.0, y + 1.0);
-                            out = Some(out.map_or(r, |b| b.union(r)));
-                        }
-                    }
-                }
-                out
-            };
-            part(&[Role::White, Role::Eye]).or_else(|| part(&[Role::Iris, Role::Lash])).or_else(|| part(&[Role::EyeShut]))
-        };
-        Anchors {
-            head,
-            rx,
-            ry,
-            neck,
-            root,
-            tall: (root.y - all.y0).max(1.0),
-            shoulders: [arms(true), arms(false)],
-            eyes: [eye(true), eye(false)],
-            floor: size[1],
-            free: low < size[1] * 0.985,
-        }
-    }
-
-    pub fn joint(&self, j: Joint) -> Point {
-        match j {
-            Joint::Neck => self.neck,
-            Joint::ArmL => self.shoulders[0],
-            Joint::ArmR => self.shoulders[1],
-        }
-    }
-    fn joint_mut(&mut self, j: Joint) -> &mut Point {
-        match j {
-            Joint::Neck => &mut self.neck,
-            Joint::ArmL => &mut self.shoulders[0],
-            Joint::ArmR => &mut self.shoulders[1],
-        }
-    }
-
-    /// 頭の向きによる動き。球の表面に貼った絵のように、中心に近い所ほど大きく動く。
-    fn face(&self, p: Point, role: Role, f: &Frame) -> Point {
-        let r = self.rx.max(self.ry * 0.8) * 1.15;
-        let (u, v) = ((p.x - self.head.x) / r, (p.y - self.head.y) / r);
-        let s = (1.0 - 0.75 * u * u - 0.35 * v * v).max(0.0);
-        let z = match role {
-            Role::Face => s * 0.85,
-            Role::Nose => s + 0.22,
-            Role::Glasses => s + 0.10,
-            Role::HairFront => s + 0.16,
-            Role::HairPin => s * 0.9 + 0.12,
-            Role::HairSide => s * 0.7 + 0.24,
-            Role::Ear => s * 0.2,
-            Role::HairBack => -0.20,
-            _ => s + 0.02,
-        };
-        let (sx, cx) = (f.pose.turn * 18f64.to_radians()).sin_cos();
-        let (sy, cy) = (f.pose.nod * 16f64.to_radians()).sin_cos();
-        // 後ろ髪は、幅が縮むと顔の横にすき間ができるので、そのままの幅にする
-        let cx = if role == Role::HairBack { 1.0 } else { cx };
-        let cy = if role == Role::HairBack { 1.0 } else { cy };
-        let q = Point::new(self.head.x + r * (u * cx + z * sx), self.head.y + r * (v * cy - z * sy));
-        turn(q, self.neck, f.pose.tilt * 11.0)
-    }
-
-    /// 体全体の、しなりと息。足元は動かない。
-    fn bend(&self, p: Point, f: &Frame) -> Point {
-        let h = ((self.root.y - p.y) / self.tall).max(0.0);
-        let lean = f.pose.lean + f.pose.turn * 0.12 + f.pose.tilt * 0.08;
-        let c = smooth(h / 0.55);
-        let up = f.breath * 0.010 * self.tall * c + f.pose.jump * self.tall * if self.free { 0.05 } else { 0.022 * c };
-        Point::new(p.x + lean * 0.10 * self.tall * h.powf(1.6), p.y - up + lean.abs() * 0.008 * self.tall * h * h)
-    }
-}
-
-/// 遅れて付いてくる揺れ。根元は動かず、先ほど大きく動く。
-fn swing(p: Point, q: Point, root: f64, len: f64, lag: f64, f: &Frame, phase: f64) -> Point {
-    let t = ((p.y - root) / len.max(1.0)).clamp(0.0, 1.3);
-    let wave = (std::f64::consts::TAU * f.wave + phase - t * 1.6).sin();
-    let dx = (lag * 0.20 + f.wind * 0.030 * wave) * len * t * t;
-    Point::new(q.x + dx, q.y - dx * dx / (2.0 * len.max(1.0)))
-}
-
-/// 1点の行き先。
-fn go(c: &Piece, a: &Anchors, f: &Frame, has: Has, p: Point) -> Point {
-    let mut q = p;
-    let pose = &f.pose;
-    let left = p.x < a.head.x;
-    let eye = a.eyes[if left { 0 } else { 1 }].or(a.eyes[if left { 1 } else { 0 }]);
-    let e = pose.eyes;
-    if let Some(b) = eye {
-        // まぶたが閉じる高さ
-        let line = b.y0 + b.height() * 0.76;
-        match c.role {
-            Role::White => q.y = line + (q.y - line) * (0.05 + 0.95 * e),
-            Role::Eye => q.y = line + (q.y - line) * (0.12 + 0.88 * e),
-            Role::Iris => {
-                q.x += pose.look_x * 0.15 * b.width();
-                q.y -= pose.look_y * 0.12 * b.height();
-                if !c.clip {
-                    q.y = line + (q.y - line) * (0.05 + 0.95 * e);
+/// 左右の目の範囲。左右を1枚に描いた絵も多いので、顔の真ん中で分けて数える。
+fn eye(pieces: &[&Piece], head: Point, left: bool) -> Option<Rect> {
+    let part = |roles: &[Role]| {
+        let mut out: Option<Rect> = None;
+        for p in pieces.iter().filter(|p| roles.contains(&p.role)) {
+            for (i, _) in p.px.iter().enumerate().filter(|(_, c)| c[3] > 0.3) {
+                let (x, y) = ((i % p.w) as f64 + p.at[0] as f64, (i / p.w) as f64 + p.at[1] as f64);
+                if (x + 0.5 < head.x) == left {
+                    let r = Rect::new(x, y, x + 1.0, y + 1.0);
+                    out = Some(out.map_or(r, |b| b.union(r)));
                 }
             }
-            Role::Lash => {
-                let n = ((p.x - b.center().x) / (b.width() / 2.0).max(1.0)).clamp(-1.2, 1.2);
-                // 弓なりの線を、下がりながら平らにする
-                q.y += (1.0 - e) * ((line - b.y0) * 0.80 + b.height() * 0.16 * (1.0 - n * n));
-            }
-            _ => {}
         }
-    }
-    match c.role {
-        Role::Brow => {
-            let inner = 1.0 - ((p.x - a.head.x).abs() / a.rx).min(1.0);
-            q.y += (-pose.brow * 0.075 + (-pose.brow).max(0.0) * 0.05 * inner + (1.0 - e) * 0.02) * a.ry * 2.0 * 0.6;
-        }
-        Role::MouthOpen => {
-            let m = if has.mouth { 0.25 + 0.75 * pose.mouth } else { 0.1 + 0.9 * pose.mouth };
-            q.y = c.ink.y0 + (q.y - c.ink.y0) * m;
-            q.x = c.ink.center().x + (q.x - c.ink.center().x) * (0.88 + 0.12 * pose.mouth);
-        }
-        Role::Mouth if !has.open => q.y = c.ink.y0 + (q.y - c.ink.y0) * (1.0 + 1.6 * pose.mouth),
-        _ => {}
-    }
-    q = match c.role {
-        Role::Still => return p,
-        Role::HairFront => {
-            let root = a.head.y - a.ry * 0.75;
-            swing(p, a.face(q, c.role, f), root, (c.ink.y1 - root).max(a.ry * 0.3), f.lag[0] * 0.7, f, c.phase)
-        }
-        Role::HairSide => {
-            let root = a.head.y - a.ry * 0.5;
-            swing(p, a.face(q, c.role, f), root, (c.ink.y1 - root).max(a.ry * 0.3), f.lag[1], f, c.phase)
-        }
-        Role::HairBack => {
-            let root = a.head.y - a.ry * 0.2;
-            swing(p, a.face(q, c.role, f), root, (c.ink.y1 - root).max(a.ry * 0.3), f.lag[2], f, c.phase)
-        }
-        Role::Neck => {
-            // 上は顔に、下は体に付いていく
-            let k = smooth((c.ink.y1 - p.y) / (c.ink.y1 - c.ink.y0).max(1.0) * 1.15 - 0.1);
-            let h = Point::new(q.x + pose.turn * a.rx * 0.13, q.y - pose.nod * a.ry * 0.10);
-            q + (turn(h, a.neck, pose.tilt * 11.0) - q) * k
-        }
-        Role::Arm => {
-            let l = if c.ink.x0 < a.root.x && c.ink.x1 > a.root.x && c.ink.width() > a.rx * 2.4 { p.x < a.root.x } else { c.ink.center().x < a.root.x };
-            let (s, v) = if l { (a.shoulders[0], pose.arm_l) } else { (a.shoulders[1], -pose.arm_r) };
-            let r = turn(q, s, v * 32.0);
-            if c.ink.y1 < a.floor - 2.0 {
-                return a.bend(r, f);
-            }
-            // 画面の下で切れた腕は、切り口が見えないよう、ひじだけを張り出す
-            let mid = c.ink.y0 + c.ink.height() * 0.45;
-            q + (r - q) * 0.6 * (1.0 - smooth((p.y - mid) / (c.ink.y1 - mid).max(1.0)))
-        }
-        Role::Swing => swing(p, q, c.ink.y0, c.ink.height(), f.lag[3], f, c.phase),
-        Role::Body => q,
-        r => a.face(q, r, f),
+        out
     };
-    a.bend(q, f)
+    part(&[Role::White, Role::Eye]).or_else(|| part(&[Role::Iris, Role::Lash])).or_else(|| part(&[Role::EyeShut]))
+}
+
+/// 動かすための目印を、絵から決める。
+fn find(pieces: &[&Piece], size: [f64; 2]) -> Anchors {
+    let ink = |r: &[Role]| pieces.iter().filter(|p| r.contains(&p.role)).map(|p| p.ink).reduce(|a, b| a.union(b));
+    let live = pieces.iter().filter(|p| p.role != Role::Still).map(|p| p.ink).reduce(|a, b| a.union(b));
+    let all = live.unwrap_or(Rect::new(0.0, 0.0, size[0], size[1]));
+    const EYES: [Role; 5] = [Role::White, Role::Eye, Role::Iris, Role::Lash, Role::EyeShut];
+    let eyes = ink(&EYES);
+    let hair = ink(&[Role::HairFront]);
+    let face = match (ink(&[Role::Face]), eyes) {
+        // 顔のレイヤーに体まで入っていたら、目から顔の大きさを決める
+        (Some(f), Some(e)) if f.height() > e.width() * 2.6 => {
+            let w = e.width() * 1.25;
+            Rect::from_center_size((e.center().x, e.center().y - w * 0.02), (w, w * 1.2)).intersect(f)
+        }
+        (Some(f), _) => f,
+        (None, Some(e)) => Rect::from_center_size(e.center(), (e.width() * 1.25, e.width() * 1.5)),
+        (None, None) => hair.unwrap_or(Rect::new(all.x0, all.y0, all.x1, all.y0 + all.height() * 0.35)),
+    };
+    let head = face.center();
+    let (rx, ry) = ((face.width() / 2.0).max(1.0), (face.height() / 2.0).max(1.0));
+    let body = ink(&[Role::Body]).or(ink(&[Role::Neck]));
+    let neck = Point::new(head.x, face.y1 - ry * 0.06);
+    let low = body.map_or(all.y1, |b| b.y1.max(all.y1.min(b.y1 + ry)));
+    let root = Point::new(body.map_or(head.x, |b| b.center().x), low.max(neck.y + 1.0));
+    let arms = |left: bool| {
+        let mid = root.x;
+        let r = pieces.iter().filter(|p| p.role == Role::Arm && (p.ink.center().x < mid) == left).map(|p| p.ink).reduce(|a, b| a.union(b));
+        match r {
+            Some(r) => Point::new(if left { r.x1 - r.width() * 0.3 } else { r.x0 + r.width() * 0.3 }, r.y0 + r.height() * 0.12),
+            None => Point::new(mid + if left { -rx } else { rx }, neck.y + ry * 0.6),
+        }
+    };
+    Anchors {
+        head,
+        rx,
+        ry,
+        neck,
+        root,
+        tall: (root.y - all.y0).max(1.0),
+        shoulders: [arms(true), arms(false)],
+        eyes: [eye(pieces, head, true), eye(pieces, head, false)],
+        floor: size[1],
+        free: low < size[1] * 0.985,
+    }
 }
 
 /// 格子の点だけを動かし、間は三角形ごとに引き伸ばす。
 fn warp(c: &Piece, a: &Anchors, f: &Frame, has: Has, size: (u32, u32)) -> (Vec<u8>, u32, u32, [i32; 2]) {
-    let step = ((a.rx / 7.0) as usize).clamp(4, 48);
-    let (nx, ny) = ((c.w - 1).div_ceil(step).max(1), (c.h - 1).div_ceil(step).max(1));
-    // 画素の中心どうしを結ぶ
-    let src = |i: usize, j: usize| ((i * step).min(c.w - 1) as f64, (j * step).min(c.h - 1) as f64);
-    let o = Vec2::new(c.at[0] as f64 + 0.5, c.at[1] as f64 + 0.5);
-    let pts: Vec<Point> = (0..=ny)
-        .flat_map(|j| (0..=nx).map(move |i| (i, j)))
-        .map(|(i, j)| {
-            let (x, y) = src(i, j);
-            go(c, a, f, has, Point::new(x, y) + o)
-        })
-        .collect();
+    let (nx, ny) = c.grid();
+    let pts: Vec<Point> = c.part.points(a, f, has).collect();
     let b = pts.iter().fold(Rect::from_points(pts[0], pts[0]), |b, p| b.union_pt(*p));
     let lim = |v: f64, n: u32| v.clamp(-1.0, n as f64 + 1.0) as i32;
     let (x0, y0) = (lim(b.x0.floor(), size.0), lim(b.y0.floor(), size.1));
@@ -874,13 +767,13 @@ fn warp(c: &Piece, a: &Anchors, f: &Frame, has: Has, size: (u32, u32)) -> (Vec<u
     let mut out = vec![[0f32; 4]; w * h];
     for j in 0..ny {
         for i in 0..nx {
-            let (s0, s1) = (src(i, j), src(i + 1, j + 1));
+            let (s0, s1) = (c.src(i, j), c.src(i + 1, j + 1));
             // 何も描いていない升は飛ばす
             let blank = (s0.1 as usize..=s1.1 as usize).all(|y| c.px[y * c.w + s0.0 as usize..=y * c.w + s1.0 as usize].iter().all(|p| p[3] <= 0.0));
             if blank {
                 continue;
             }
-            let k = |i: usize, j: usize| (pts[j * (nx + 1) + i] - Vec2::new(x0 as f64 + 0.5, y0 as f64 + 0.5), src(i, j));
+            let k = |i: usize, j: usize| (pts[j * (nx + 1) + i] - Vec2::new(x0 as f64 + 0.5, y0 as f64 + 0.5), c.src(i, j));
             let (p, q, r, s) = (k(i, j), k(i + 1, j), k(i, j + 1), k(i + 1, j + 1));
             tri(&mut out, w, h, [p, q, r], c);
             tri(&mut out, w, h, [q, s, r], c);

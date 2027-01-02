@@ -2,7 +2,7 @@
 
 use kurbo::{BezPath, Shape as _};
 
-use crate::{BlendMode, Color, Content, Document, Fill, Layer, Motion, Role, Shape, Xf};
+use crate::{BlendMode, Color, Content, Document, Fill, Folder, Layer, Motion, Role, Shape, Xf};
 
 /// 見本の人。1000×1200の、透明な画面に描く。どのレイヤーにも役割が付いている。
 pub fn figure() -> Document {
@@ -62,6 +62,45 @@ pub fn figure() -> Document {
     (out[iris].clip, out[light].clip) = (true, true);
     d.screens[0].layers = out;
     d.screens[0].motion = Some(Motion::default());
+    d
+}
+
+/// 見本の人に、表情と服の差分を付けた物。
+pub fn cast() -> Document {
+    let mut d = figure();
+    let on_face = |l: &Layer| matches!(l.role, Some(Role::White | Role::Iris | Role::Lash | Role::EyeShut | Role::Brow | Role::Mouth | Role::MouthOpen));
+    let id = d.screens[0].id;
+    let all = std::mem::take(&mut d.screens[0].layers);
+    let at = all.iter().position(on_face).unwrap();
+    let (face, mut rest): (Vec<Layer>, Vec<Layer>) = all.into_iter().partition(on_face);
+    // 笑顔は、閉じた目だけで描く。口は、ふだんの口を大きくする
+    let mut smile: Vec<Layer> = face.iter().filter(|l| matches!(l.role, Some(Role::EyeShut | Role::Brow | Role::MouthOpen))).cloned().collect();
+    smile.iter_mut().for_each(|l| {
+        (l.id, l.visible) = (d.new_id(), true);
+        if l.role == Some(Role::Brow) {
+            l.xf.y -= 30.0;
+        }
+    });
+    let group = |d: &mut Document, name: &str, one: bool, visible: bool, list: Vec<Layer>| {
+        let mut l = Layer::new(d.new_id(), Content::Folder(Folder { one, ..Folder::new(list) }));
+        (l.name, l.visible) = (name.into(), visible);
+        l
+    };
+    let (a, b) = (group(&mut d, "ふつう", false, true, face), group(&mut d, "笑顔", false, false, smile));
+    let faces = group(&mut d, "表情", true, true, vec![a, b]);
+    rest.insert(at.min(rest.len()), faces);
+    // リボンの色違い
+    let i = rest.iter().position(|l| l.role == Some(Role::Swing)).unwrap();
+    let red = rest.remove(i);
+    let mut blue = red.clone();
+    (blue.id, blue.visible, blue.name) = (d.new_id(), false, "青".into());
+    if let Content::Shape(s) = &mut blue.content {
+        s.fill = Fill::Solid(Color::hex(0x2060e0));
+    }
+    let mut wear = group(&mut d, "リボン", true, true, vec![Layer { name: "赤".into(), ..red }, blue]);
+    wear.role = Some(Role::Swing);
+    rest.insert(i, wear);
+    d.screen_mut(id).unwrap().layers = rest;
     d
 }
 

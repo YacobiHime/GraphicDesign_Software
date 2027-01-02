@@ -225,3 +225,59 @@ fn speed() {
         println!("{k}: 用意{a:.0?} 1コマ{b:.1?} 点検{:.0?}", t.elapsed());
     }
 }
+
+#[test]
+fn faces_and_clothes_can_be_switched() {
+    let d = cast();
+    let id = d.screens[0].id;
+    let script = d.script(id);
+    assert_eq!(script.feels.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["ふつう", "笑顔"]);
+    assert_eq!(script.switches.iter().map(|s| (s.name.as_str(), s.options.len())).collect::<Vec<_>>(), [("表情", 2), ("リボン", 2)]);
+    assert!(d.unassigned(id).is_empty());
+    let mut p = puppet(&d, 0.5);
+    let (w, h) = p.size();
+    let n = Pose::default();
+    // 初めは、差分のない見本と同じ
+    let rest = posed(&mut p, n);
+    let mut plain = puppet(&figure(), 0.5);
+    assert!(differ(&rest, &posed(&mut plain, n)) < 0.05);
+    let mut worn: Worn = script.switches.iter().map(|s| (s.id, s.now)).collect();
+    let pick = |s: &Switch, n: &str| s.options.iter().find(|o| o.1 == n).map(|o| o.0);
+    worn[0].1 = pick(&script.switches[0], "笑顔");
+    p.set_worn(&worn);
+    let smile = posed(&mut p, n);
+    save("f-smile", w, h, &smile);
+    // 閉じた目だけの表情では、目を開く姿勢でも閉じた目が見える
+    let whites = |px: &[u8]| px.chunks_exact(4).skip((200 * w) as usize).take((50 * w) as usize).filter(|p| p[0] > 250 && p[1] > 250 && p[2] > 250 && p[3] > 250).count();
+    assert!(differ(&smile, &rest) > 0.3 && whites(&smile) < 20, "{}", whites(&smile));
+    worn[1].1 = pick(&script.switches[1], "青");
+    p.set_worn(&worn);
+    let blue = posed(&mut p, n);
+    save("f-blue", w, h, &blue);
+    let count = |px: &[u8]| px.chunks_exact(4).filter(|p| p[2] > 200 && p[0] < 60 && p[3] > 250).count();
+    assert!(count(&blue) > 300 && count(&smile) == 0);
+    // 「なし」も選べる。点検は、ふだんの見え方で行い、終わると元に戻る
+    worn[1].1 = None;
+    p.set_worn(&worn);
+    assert!(count(&posed(&mut p, n)) == 0);
+    let found = p.check(&d, id);
+    assert!(found.iter().all(|f| f.grade == Grade::Hint), "{found:?}");
+    worn[1].1 = pick(&script.switches[1], "青");
+    p.set_worn(&worn);
+    assert_eq!(posed(&mut p, n), blue);
+}
+
+#[test]
+fn finishes_are_baked_for_the_web() {
+    let mut d = figure();
+    let id = d.screens[0].id;
+    let n = d.new_id();
+    d.screens[0].layers.push(Layer::new(n, Content::Finish(Finish::new(FinishKind::Invert))));
+    let mut a = puppet(&d, 0.5);
+    let mut b = Puppet::for_web(&d, id, 0.5, fonts()).unwrap();
+    let pose = Pose { turn: 0.6, ..Default::default() };
+    let (x, y) = (posed(&mut a, pose), posed(&mut b, pose));
+    assert!(differ(&x, &posed(&mut puppet(&figure(), 0.5), pose)) > 20.0, "反転していない");
+    // 頬は乗算で重ねているので、そこだけは少し違う
+    assert!(differ(&x, &y) < 1.0, "{}", differ(&x, &y));
+}

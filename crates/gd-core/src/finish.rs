@@ -72,6 +72,17 @@ pub enum FinishKind {
     Glitch,
 }
 
+/// Webへ書き出した時の、仕上げの見え方。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnWeb {
+    /// 同じに見える
+    Same,
+    /// 少し変わる
+    Near,
+    /// 出ない
+    Gone,
+}
+
 impl FinishKind {
     /// それだけで使える物。変換表は、ファイルを読み込んで使うので入れない
     pub const ALL: [FinishKind; 31] = {
@@ -116,6 +127,16 @@ impl FinishKind {
             Water => "水彩のにじみ",
             Scan => "走査線",
             Glitch => "画面の乱れ",
+        }
+    }
+    /// 動く立ち絵をWebへ書き出す時に、パーツごとに焼き込めるか。
+    pub fn on_web(self) -> OnWeb {
+        use FinishKind::*;
+        match self {
+            Tint | Map | Levels | Curve | Mono | Invert | Lut => OnWeb::Same,
+            // 画面の場所で決まる光や線は、パーツと一緒に動くとおかしい
+            Edge | Rays | Flare | Scan | Glitch => OnWeb::Gone,
+            _ => OnWeb::Near,
         }
     }
     /// やり方の選び方。1つしかなければ空。

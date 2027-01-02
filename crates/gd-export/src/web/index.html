@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>@NAME@ の試し見</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f3f4f7; --card: #fff; --ink: #23262e; --sub: #5d6470; --line: #d5d9e1; --soft: #e9ecf2; --acc: #3a6fe0; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #1d2026; --card: #282c34; --ink: #eceef2; --sub: #a8b0be; --line: #3d434f; --soft: #363c47; --acc: #6f9bff; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.6 system-ui, "Hiragino Sans", "Yu Gothic UI", sans-serif; }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 400px); gap: 16px; max-width: 1180px; margin: 0 auto; padding: 16px; min-height: 100vh; }
+  #place { position: sticky; top: 16px; height: calc(100vh - 32px); border: 1px solid var(--line); border-radius: 10px; background: conic-gradient(var(--soft) 25%, var(--card) 0 50%, var(--soft) 0 75%, var(--card) 0) 0 0 / 28px 28px; overflow: hidden; }
+  #place.plain { background: var(--card); }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin-bottom: 12px; }
+  h1 { font-size: 20px; margin: 4px 0 12px; }
+  h2 { font-size: 14px; margin: 0 0 8px; }
+  p { margin: 6px 0; color: var(--sub); font-size: 13px; }
+  .row { display: flex; flex-wrap: wrap; gap: 6px; }
+  button { font: inherit; font-size: 14px; min-height: 36px; padding: 4px 12px; border: 1px solid var(--line); border-radius: 7px; background: var(--soft); color: var(--ink); cursor: pointer; }
+  button[aria-pressed="true"] { background: var(--acc); border-color: var(--acc); color: #fff; }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+  label { display: flex; align-items: center; gap: 8px; font-size: 14px; min-height: 32px; }
+  input[type="range"] { flex: 1; accent-color: var(--acc); }
+  code { display: block; padding: 8px 10px; border-radius: 6px; background: var(--soft); font: 13px/1.5 ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
+  .info { font-variant-numeric: tabular-nums; }
+  .bad { padding: 24px; color: var(--ink); font-size: 15px; }
+  @media (max-width: 760px) { main { grid-template-columns: minmax(0, 1fr); } #place { position: static; height: 62vh; } }
+  @media (prefers-color-scheme: dark) { button[aria-pressed="true"] { color: #10131a; } }
+</style>
+<main>
+  <div id="place"></div>
+  <div>
+    <h1>@NAME@</h1>
+    <section><h2>場面</h2><div class="row" id="scenes"></div><p>ゲームからは、こう呼びます。</p><code id="code">mina.scene("…");</code></section>
+    <section><h2>表情</h2><div class="row" id="faces"></div></section>
+    <section id="wearbox" hidden><h2>差分</h2><div id="wears"></div></section>
+    <section>
+      <h2>形勢・視線・声</h2>
+      <label>苦しい<input type="range" id="mood" min="-1" max="1" step="0.05" value="0" aria-label="形勢">良い</label>
+      <label><input type="checkbox" id="look">マウスや指を目で追う</label>
+      <div class="row"><button id="say">せりふを話す</button><label><input type="checkbox" id="plain">背景を無地にする</label></div>
+    </section>
+    <section>
+      <h2>重さを試す</h2>
+      <p>ほかの計算でCPUをいっぱいにして、エンジンが考えている時と似た状態を作ります。10秒で終わります。</p>
+      <div class="row"><button id="load">負荷をかける</button><label><input type="checkbox" id="busy">busy（コマ数を落とす）</label></div>
+      <p class="info" id="info"></p>
+    </section>
+  </div>
+</main>
+<script>
+  if (location.protocol === "file:") {
+    document.querySelector("#place").innerHTML = '<p class="bad">ファイルを直接開いたので、ブラウザーの決まりで動かせません。<br>ソフトの「書き出し」にある「ブラウザーで試す」で開いてください。</p>';
+  }
+</script>
+<script type="module">
+  import { load } from "./figure.js";
+  const $ = (s) => document.querySelector(s);
+  const place = $("#place");
+  const press = (row, b) => row.querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", x === b));
+  const fill = (row, names, f) => names.map((n) => {
+    const b = document.createElement("button");
+    b.textContent = n;
+    b.onclick = () => (press(row, b), f(n));
+    b.setAttribute("aria-pressed", false);
+    row.append(b);
+    return b;
+  });
+  try {
+    const mina = await load("./", place);
+    window.figure = mina;
+    const scenes = fill($("#scenes"), mina.scenes, (n) => { mina.scene(n); $("#code").textContent = `mina.scene(${JSON.stringify(n)});`; });
+    mina.on("scene", (n) => press($("#scenes"), scenes.find((b) => b.textContent === n)));
+    fill($("#faces"), ["場面に合わせる", ...mina.faces], (n) => { mina.face(n === "場面に合わせる" ? null : n); $("#code").textContent = n === "場面に合わせる" ? "mina.face(null);" : `mina.face(${JSON.stringify(n)});`; });
+    for (const [what, list] of Object.entries(mina.wears)) {
+      $("#wearbox").hidden = false;
+      const row = document.createElement("div");
+      row.className = "row";
+      const p = document.createElement("p");
+      p.textContent = what;
+      $("#wears").append(p, row);
+      fill(row, list, (n) => { mina.wear(what, n); $("#code").textContent = `mina.wear(${JSON.stringify(what)}, ${JSON.stringify(n)});`; });
+    }
+    $("#mood").oninput = (e) => { mina.mood(+e.target.value); $("#code").textContent = `mina.mood(${e.target.value});`; };
+    addEventListener("pointermove", (e) => $("#look").checked && mina.look(e.clientX, e.clientY));
+    $("#look").onchange = (e) => e.target.checked || mina.look();
+    $("#say").onclick = () => { mina.talk("よろしくお願いします。いい勝負にしましょう。"); $("#code").textContent = 'mina.talk("よろしくお願いします。…");'; };
+    $("#plain").onchange = (e) => place.classList.toggle("plain", e.target.checked);
+    $("#busy").onchange = (e) => mina.busy(e.target.checked);
+    $("#load").onclick = (e) => {
+      const url = URL.createObjectURL(new Blob(["const t=Date.now()+10000;let x=0;while(Date.now()<t)for(let i=0;i<1e5;i++)x+=Math.sqrt(i);close()"]));
+      const many = navigator.hardwareConcurrency || 4;
+      for (let i = 0; i < many; i++) new Worker(url);
+      e.target.disabled = true;
+      e.target.textContent = `${many}個の計算を実行中…`;
+      setTimeout(() => { e.target.disabled = false; e.target.textContent = "負荷をかける"; URL.revokeObjectURL(url); }, 10000);
+    };
+    setInterval(() => {
+      const s = mina.stats;
+      $("#info").textContent = `1秒に${s.fps}コマ　絵 ${s.width}×${s.height}px　${s.worker ? "Workerで描画" : "画面の側で描画"}`;
+    }, 500);
+  } catch (e) {
+    const p = document.createElement("p");
+    p.className = "bad";
+    p.textContent = "動かせませんでした：" + e.message;
+    place.replaceChildren(p);
+    console.error(e);
+  }
+</script>
+</html>

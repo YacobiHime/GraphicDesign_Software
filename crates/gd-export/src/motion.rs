@@ -61,7 +61,7 @@ pub struct Progress {
     pub stop: AtomicBool,
 }
 impl Progress {
-    fn tick(&self) -> Result<()> {
+    pub(crate) fn tick(&self) -> Result<()> {
         self.done.fetch_add(1, Relaxed);
         if self.stop.load(Relaxed) { Err(Error("書き出しをやめました".into())) } else { Ok(()) }
     }

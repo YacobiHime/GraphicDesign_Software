@@ -35,7 +35,7 @@ pub use leaf::{Tone, nine_patch};
 pub use nib::nib_mask;
 pub use paint::{tile_path, tile_picture};
 pub use pop::pop_out;
-pub use puppet::{Anchors, Finding, Grade, Puppet, puppet_scale};
+pub use puppet::{Finding, Grade, Puppet, Sprite, puppet_scale, shrink_sprite};
 pub use raster::{Pyramid, Raster};
 pub use region::{erase_region, hide_region};
 use scene::Baked;

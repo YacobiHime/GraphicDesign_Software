@@ -1,0 +1,11 @@
+[package]
+name = "gd-rig"
+description = "動く立ち絵の、動きと曲げ方の計算。ソフトとWebのゲームで同じ物を使う"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+kurbo.workspace = true
+serde.workspace = true

@@ -9,6 +9,7 @@ rust-version = "1.92"
 publish = false
 
 [workspace.dependencies]
+gd-rig = { path = "crates/gd-rig" }
 gd-core = { path = "crates/gd-core" }
 gd-text = { path = "crates/gd-text" }
 gd-render = { path = "crates/gd-render" }
@@ -47,12 +48,22 @@ winresource = "0.1"
 opt-level = 3
 [profile.dev.package.gd-core]
 opt-level = 3
+[profile.dev.package.gd-rig]
+opt-level = 3
 [profile.dev.package.gd-render]
 opt-level = 3
 [profile.dev.package.gd-export]
 opt-level = 2
 [profile.dev.package.gd-text]
 opt-level = 2
+
+# Webのゲームに入れる計算。小ささを優先する
+[profile.web]
+inherits = "release"
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
 
 [profile.release]
 lto = "thin"
