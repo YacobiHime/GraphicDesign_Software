@@ -20,6 +20,12 @@ impl Effects {
         if let Some(r) = &mut self.rim {
             (r.width, r.blur) = (r.width * k, r.blur * k);
         }
+        if let Some(i) = &mut self.inline {
+            (i.width, i.gap) = (i.width * k, i.gap * k);
+        }
+        if let Some(r) = &mut self.rough {
+            r.size *= k;
+        }
         self.blur *= k;
         self.glass.iter_mut().for_each(|g| *g *= k);
     }

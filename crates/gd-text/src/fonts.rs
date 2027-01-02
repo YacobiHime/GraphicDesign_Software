@@ -211,6 +211,11 @@ impl Fonts {
         }
     }
 
+    /// 代わりの書体のうち、`ok`に合う最初の物。
+    pub(crate) fn slender(&self, weight: u16, ok: impl Fn(&Loaded) -> bool) -> Option<Loaded> {
+        self.fallback.iter().filter(|&&i| self.families[i].japanese).filter_map(|&i| self.load(i, weight)).find(ok)
+    }
+
     /// `c`を持つ、代わりの書体。
     pub(crate) fn substitute(&self, c: char, weight: u16) -> Option<Loaded> {
         let cache = || self.data.lock().unwrap_or_else(|e| e.into_inner());

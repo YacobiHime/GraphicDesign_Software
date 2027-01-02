@@ -78,13 +78,13 @@ pub(crate) fn reach(f: &Finish, w: f32, h: f32) -> f32 {
 
 // ---- でたらめな数
 
-fn hash(x: i32, y: i32, s: i32) -> f32 {
+pub(crate) fn hash(x: i32, y: i32, s: i32) -> f32 {
     let mut h = (x as u32).wrapping_mul(0x9E37_79B1) ^ (y as u32).wrapping_mul(0x85EB_CA77) ^ (s as u32).wrapping_mul(0xC2B2_AE3D);
     h = (h ^ (h >> 15)).wrapping_mul(0x2C1B_3C6D);
     h = (h ^ (h >> 12)).wrapping_mul(0x297A_2D39);
     (h ^ (h >> 15)) as f32 / u32::MAX as f32
 }
-fn noise(x: f32, y: f32, s: i32) -> f32 {
+pub(crate) fn noise(x: f32, y: f32, s: i32) -> f32 {
     let (i, j) = (x.floor(), y.floor());
     let ease = |t: f32| t * t * (3.0 - 2.0 * t);
     let (u, v) = (ease(x - i), ease(y - j));

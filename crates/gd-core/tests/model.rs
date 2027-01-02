@@ -471,3 +471,11 @@ fn the_line_of_a_frame_follows_its_shape() {
     d.follow_edges(&before);
     assert_eq!((look(&d, edge).0, look(&d, edge).1), (0.0, 200.0));
 }
+
+#[test]
+fn old_looks_are_saved_as_before() {
+    let s = serde_json::to_string(&Effects::default()).unwrap() + &serde_json::to_string(&Text::default()).unwrap();
+    assert!(!s.contains("facets") && !s.contains("inline") && !s.contains("rough") && !s.contains("bones"), "使っていなければ、書かない");
+    let fx = Effects { facets: Some(Facets::default()), inline: Some(Inline::default()), rough: Some(Rough::default()), ..Default::default() };
+    assert_eq!(serde_json::from_str::<Effects>(&serde_json::to_string(&fx).unwrap()).unwrap(), fx);
+}

@@ -11,11 +11,11 @@ use std::{
 
 use base64::{Engine as _, prelude::BASE64_STANDARD};
 use gd_core::{
-    BlendMode, Color, Content, Corner, Document, Effects, Fill, Id, Layer, Part,
+    BlendMode, Color, Content, Corner, Document, Effects, Facets, Fill, Id, Layer, Part, Rough, RoughKind, Shade,
     kurbo::{Affine, BezPath, PathEl, Point, Rect},
 };
 use gd_io::Result;
-use gd_render::{Renderer, Tone, shift};
+use gd_render::{Patch, Renderer, Tone, shift};
 use gd_text::Fonts;
 use rayon::prelude::*;
 
@@ -128,6 +128,12 @@ struct Writer<'a> {
     /// 置いた絵。何度使っても、中に入れるのは1回だけ
     pictures: HashMap<Id, String>,
     notes: Vec<String>,
+}
+
+/// 輪郭の切り方と、輪郭の1が何画素になるか。
+fn cutting(l: &Layer) -> (Rough, f64) {
+    let none = Rough { kind: RoughKind::Print, ..Default::default() };
+    (l.effects.rough.unwrap_or(none), l.xf.affine().determinant().abs().sqrt())
 }
 
 /// 小数の桁を抑えた数。
@@ -285,10 +291,18 @@ impl Writer<'_> {
     fn layer(&mut self, out: &mut String, l: &Layer, outer: bool) -> Result<()> {
         let fx = &l.effects;
         let (edge, name) = (fx.has_edge(), self.doc.layer_name(l));
+        // かすれや傷は、細かすぎて線では表せない
+        let worn = fx.rough.is_some_and(|r| r.wears());
+        if worn {
+            let s = "かすれや傷を付けた物は、画像にして入れました。その所は、拡大するとぼやけます";
+            if !self.notes.iter().any(|n| n == s) {
+                self.notes.push(s.into());
+            }
+        }
         let as_is = match &l.content {
             // 絵を並べた柄は、画像のまま入れる
-            Content::Text(t) => !(edge && l.mask.is_some()) && t.fill.asset().is_none(),
-            Content::Shape(s) => !(edge && (l.mask.is_some() || s.fill == Fill::None)) && s.fill.asset().is_none(),
+            Content::Text(t) => !worn && !(edge && l.mask.is_some()) && t.fill.asset().is_none(),
+            Content::Shape(s) => !worn && !(edge && (l.mask.is_some() || s.fill == Fill::None)) && s.fill.asset().is_none(),
             Content::Image { .. } => image_as_is(l),
             Content::Paint { .. } => !edge,
             // 絵の端までぴったり塗ったフォルダは、SVGのぼかしだと端が透けてしまう
@@ -305,14 +319,17 @@ impl Writer<'_> {
         } else {
             let mut tones = vec![];
             let own = Tone::of(&fx.adjust, &fx.curves);
+            let (rough, scale) = cutting(l);
             match &l.content {
                 Content::Text(t) => {
                     let o = self.b.r.layout(l.id, t);
-                    self.lines(&mut inner, &o.outline, o.tints(), o.bounds, &t.fill, l, own.as_ref());
+                    let p = fx.facets.as_ref().map(|f| gd_render::text_patches(&o, f, &rough, scale)).unwrap_or_default();
+                    self.lines(&mut inner, &o.outline, o.tints(), p, o.bounds, &t.fill, l, own.as_ref());
                     self.inside(&mut inner, l)?;
                 }
                 Content::Shape(s) => {
-                    self.lines(&mut inner, &s.outline(), None, s.rect(), &s.fill, l, own.as_ref());
+                    let p = fx.facets.as_ref().map(|f| gd_render::shape_patches(&s.outline(), f, &rough, scale)).unwrap_or_default();
+                    self.lines(&mut inner, &s.outline(), None, p, s.rect(), &s.fill, l, own.as_ref());
                     self.inside(&mut inner, l)?;
                 }
                 Content::Image { asset, .. } => {
@@ -402,12 +419,23 @@ impl Writer<'_> {
 
     /// 文字と図形。影・光彩・縁取り・中身の順に、下から並べる。
     #[allow(clippy::too_many_arguments)]
-    fn lines(&mut self, out: &mut String, outline: &BezPath, tints: Option<(BezPath, Vec<(Color, BezPath)>)>, local: Rect, fill: &Fill, l: &Layer, tone: Option<&Tone>) {
+    fn lines(
+        &mut self,
+        out: &mut String,
+        outline: &BezPath,
+        tints: Option<(BezPath, Vec<(Color, BezPath)>)>,
+        patches: Vec<Patch>,
+        local: Rect,
+        fill: &Fill,
+        l: &Layer,
+        tone: Option<&Tone>,
+    ) {
         if outline.elements().is_empty() {
             return;
         }
         let (fx, m) = (&l.effects, l.xf.affine());
-        let d = path(&(m * outline.clone()));
+        let (rough, scale) = cutting(l);
+        let d = path(&(m * rough.cut(outline, scale)));
         let grown = |width: f64, corner: Corner, c: [f32; 4]| {
             if width <= 0.0 {
                 return paint("fill", c);
@@ -456,8 +484,8 @@ impl Writer<'_> {
         let (d, own) = match tints {
             None => (d, String::new()),
             Some((rest, list)) => {
-                let own: Vec<String> = list.into_iter().map(|(c, p)| format!("<path d=\"{}\"{}/>\n", path(&(m * p)), paint("fill", toned(unit(c))))).collect();
-                (path(&(m * rest)), own.concat())
+                let own: Vec<String> = list.into_iter().map(|(c, p)| format!("<path d=\"{}\"{}/>\n", path(&(m * rough.cut(&p, scale))), paint("fill", toned(unit(c))))).collect();
+                (path(&(m * rough.cut(&rest, scale))), own.concat())
             }
         };
         out.push_str(&own);
@@ -532,6 +560,53 @@ impl Writer<'_> {
             }
         };
         let _ = writeln!(out, r#"<path d="{d}"{fill}/>"#);
+        if let Some(f) = &fx.facets {
+            self.facets(out, patches, f, m, &toned);
+        }
+    }
+
+    /// 面ごとの色。文字の形で切り抜いて重ねる。
+    fn facets(&mut self, out: &mut String, patches: Vec<Patch>, f: &Facets, m: Affine, toned: &dyn Fn([f32; 4]) -> [f32; 4]) {
+        for p in patches {
+            let id = self.id("facet");
+            let _ = writeln!(self.defs, r#"<clipPath id="{id}"><path d="{}"/></clipPath>"#, path(&(m * p.clip)));
+            let _ = write!(out, r#"<g clip-path="url(#{id})">"#);
+            for face in p.faces {
+                let d = path(&(m * face.path));
+                let color = toned(unit(face.color));
+                match face.shade {
+                    Shade::Lift(w) if f.shade > 0.0 => {
+                        for (g, a) in f.lift(w * m.determinant().abs().sqrt()) {
+                            let _ = write!(out, r##"<path d="{d}" fill="#000" stroke="#000" stroke-width="{}" stroke-linejoin="round" opacity="{}"/>"##, num(g * 2.0), num(a));
+                        }
+                        let _ = write!(out, r#"<path d="{d}"{}/>"#, paint("fill", color));
+                    }
+                    Shade::Crease(l) if f.shade > 0.0 => {
+                        let (a, b) = (m * l[0], m * l[1]);
+                        let id = self.id("crease");
+                        let k = 1.0 - f.shade.clamp(0.0, 1.0) as f32 * 0.6;
+                        let c = unit(face.color);
+                        let dark = toned([c[0] * k, c[1] * k, c[2] * k, c[3]]);
+                        let stop = |c: [f32; 4]| paint("stop", c).replace(r#" stop=""#, r#" stop-color=""#);
+                        let _ = writeln!(
+                            self.defs,
+                            r#"<linearGradient id="{id}" gradientUnits="userSpaceOnUse" x1="{}" y1="{}" x2="{}" y2="{}"><stop offset="0"{}/><stop offset="1"{}/></linearGradient>"#,
+                            num(a.x),
+                            num(a.y),
+                            num(b.x),
+                            num(b.y),
+                            stop(dark),
+                            stop(color)
+                        );
+                        let _ = write!(out, r#"<path d="{d}" fill="url(#{id})"/>"#);
+                    }
+                    _ => {
+                        let _ = write!(out, r#"<path d="{d}"{}/>"#, paint("fill", color));
+                    }
+                }
+            }
+            out.push_str("</g>\n");
+        }
     }
 
     /// 塗りの上に重なる影と明暗だけを、画像にして重ねる。
@@ -544,7 +619,7 @@ impl Writer<'_> {
         if let Content::Text(t) = &mut l.content {
             t.marks.iter_mut().for_each(|m| m.color = None);
         }
-        l.effects = Effects { inner: l.effects.inner, bevel: l.effects.bevel, rim: l.effects.rim, ..Default::default() };
+        l.effects = Effects { inner: l.effects.inner, bevel: l.effects.bevel, rim: l.effects.rim, inline: l.effects.inline, rough: l.effects.rough, ..Default::default() };
         let far = self.far();
         if let Some(s) = self.b.bake(&l, far) {
             let _ = writeln!(out, "{}", image(&s, &s.pixels)?);
@@ -582,7 +657,7 @@ impl Writer<'_> {
     /// 見えている形を、白で塗った物。クリッピングに使う。
     fn silhouette(&mut self, l: &Layer) -> Result<Option<String>> {
         let fx = &l.effects;
-        let plain = fx.shadow.is_none() && fx.glow.is_none() && fx.blur <= 0.0 && l.mask.is_none();
+        let plain = fx.shadow.is_none() && fx.glow.is_none() && fx.blur <= 0.0 && l.mask.is_none() && !fx.rough.is_some_and(|r| r.wears());
         let white = Fill::Solid(Color::WHITE);
         let mut out = String::new();
         let bare = |l: &Layer| {
@@ -593,9 +668,9 @@ impl Writer<'_> {
         match &l.content {
             Content::Text(t) if plain && t.fill.is_solid() => {
                 let o = self.b.r.layout(l.id, t);
-                self.lines(&mut out, &o.outline, None, o.bounds, &white, &bare(l), None);
+                self.lines(&mut out, &o.outline, None, vec![], o.bounds, &white, &bare(l), None);
             }
-            Content::Shape(s) if plain && s.fill.is_solid() => self.lines(&mut out, &s.outline(), None, s.rect(), &white, &bare(l), None),
+            Content::Shape(s) if plain && s.fill.is_solid() => self.lines(&mut out, &s.outline(), None, vec![], s.rect(), &white, &bare(l), None),
             _ => {
                 let far = self.far();
                 let Some(s) = self.b.bake(l, far) else { return Ok(None) };

@@ -361,7 +361,7 @@ impl App {
                 }
                 layer(Content::Shape(Shape { w: fw, h: fh, fill: f, ..Default::default() }), 0.0, 0.0)
             }
-            Item::Style { fill, effects } => {
+            Item::Style { fill, effects, bones } => {
                 let size = fh * 0.62;
                 let text = Text {
                     text: "あ".into(),
@@ -373,10 +373,16 @@ impl App {
                     vertical: false,
                     line_height: 1.0,
                     spacing: 0.0,
+                    bones: *bones,
                     ..Default::default()
                 };
                 let mut l = layer(Content::Text(text), fw / 2.0, fh * 0.19);
                 l.effects = effects.clone();
+                // 暗い文字は、明るい紙の上に置かないと見えない
+                let dark = |c: Color| c.0[..3].iter().map(|v| *v as u32).sum::<u32>() < 270;
+                if matches!(fill, Some(Fill::Solid(c)) if dark(*c)) && effects.glow.is_none() && effects.strokes.iter().all(|s| dark(s.color)) {
+                    d.screens[0].background = Some(Color::hex(0xefeae0));
+                }
                 l.effects.scale(size / 80.0);
                 l.fill_mut().into_iter().for_each(|f| f.scale(size / 80.0));
                 l
@@ -406,7 +412,7 @@ impl App {
                 self.tabs[self.cur].history.seal();
             }
             Item::Fill(f) => self.put_fill(*f, &e.name, e.group == MINE),
-            Item::Style { fill, effects } => self.put_style(&e.name, *fill, effects),
+            Item::Style { fill, effects, bones } => self.put_style(&e.name, *fill, effects, *bones),
             Item::Figure(s) => {
                 self.set_tool(Tool::Shape);
                 (self.shape, self.stamp) = (SHAPES.len(), Some((e.name.clone(), s.clone())));
@@ -446,7 +452,8 @@ impl App {
                     effects.scale(1.0 / k);
                     let mut fill = fill;
                     fill.iter_mut().for_each(|f| f.scale(1.0 / k));
-                    Ok(Item::Style { fill, effects })
+                    let bones = if let Content::Text(x) = &l.content { x.bones } else { None };
+                    Ok(Item::Style { fill, effects, bones })
                 }
                 _ => Err("縁や影を付けた物を、1つ選んでください"),
             },

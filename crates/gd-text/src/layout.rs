@@ -3,8 +3,8 @@
 use std::{collections::HashMap, ops::Range};
 
 use gd_core::{
-    Align, Bender, Color, Mark, Text,
-    kurbo::{Affine, BezPath, Line as Segment, ParamCurveNearest as _, Point, Rect, Vec2},
+    Align, Bender, Color, Mark, Text, boned,
+    kurbo::{Affine, BezPath, Line as Segment, ParamCurveNearest as _, Point, Rect, Shape as _, Vec2},
 };
 use rustybuzz::{
     Direction, Face, UnicodeBuffer,
@@ -28,6 +28,8 @@ pub struct Piece {
     /// 元の文字列での範囲。ルビは、付いている相手の範囲
     pub range: Range<usize>,
     pub path: BezPath,
+    /// 線で組む文字の、線の1本ずつ。続けて並べると`path`になる
+    pub parts: Vec<BezPath>,
     /// その文字だけの色
     pub color: Option<Color>,
 }
@@ -167,6 +169,19 @@ impl OutlineBuilder for Pen<'_> {
     fn close(&mut self) {
         self.path.close_path();
     }
+}
+
+/// 線の太さが、字の大きさのこれより太ければ、骨組みを取らない
+const HEAVY: f64 = 0.115;
+
+/// 字の大きさに対する、おおよその線の太さ。
+fn thickness(l: &Loaded) -> f64 {
+    let Some(face) = l.face() else { return 0.0 };
+    let Some(g) = ['の', 'o', 'H'].into_iter().find_map(|c| face.glyph_index(c)) else { return 0.0 };
+    let mut path = BezPath::new();
+    face.outline_glyph(g, &mut Pen { path: &mut path, m: Affine::scale(1.0 / face.units_per_em() as f64) });
+    let around = path.perimeter(1e-3);
+    if around > 0.0 { 2.0 * path.area().abs() / around } else { 0.0 }
 }
 
 struct Glyph {
@@ -324,7 +339,13 @@ fn fit(line: &str, start: usize, body: &mut [Unit], list: &mut [Above], gap: f64
 }
 
 pub fn layout(fonts: &Fonts, t: &Text) -> Layout {
-    let (primary, substituted) = fonts.primary(&t.font, t.weight);
+    // 線で組む文字は、細い字ほど骨組みがきれいに取れる
+    let weight = if t.bones.is_some() { 100 } else { t.weight };
+    let (primary, substituted) = match fonts.primary(&t.font, weight) {
+        // 一番細い物でも太い書体は、線がつぶれて骨組みが取れない。細いゴシック体から取る
+        (Some(l), s) if t.bones.is_some() && thickness(&l) > HEAVY => (fonts.slender(weight, |l| thickness(l) <= HEAVY).or(Some(l)), s),
+        other => other,
+    };
     let (lh, gap, small) = (t.size * t.line_height, t.spacing * t.size, t.size * RUBY);
     let mut out = Layout { outline: BezPath::new(), pieces: vec![], bender: None, bounds: Rect::ZERO, lines: vec![], vertical: t.vertical, substituted };
     let mut faces: Vec<Loaded> = primary.into_iter().collect();
@@ -340,7 +361,7 @@ pub fn layout(fonts: &Fonts, t: &Text) -> Layout {
             (s, l)
         })
         .collect();
-    let mut read = |line: &str| if faces.is_empty() { vec![] } else { itemize(fonts, t.weight, t.vertical, line, &mut faces, &mut seen) };
+    let mut read = |line: &str| if faces.is_empty() { vec![] } else { itemize(fonts, weight, t.vertical, line, &mut faces, &mut seen) };
     let runs: Vec<Vec<Run>> = sources.iter().map(|(_, l)| read(l)).collect();
     let ruby_runs: Vec<Vec<Run>> = t.ruby.iter().map(|r| read(&r.text)).collect();
     let parsed: Vec<Option<Face>> = faces.iter().map(Loaded::face).collect();
@@ -385,7 +406,7 @@ pub fn layout(fonts: &Fonts, t: &Text) -> Layout {
             starts.push(pen);
             let at = along(pen + u.room[0]);
             u.path.apply_affine(at);
-            pieces.push(Piece { range: u.range.clone(), path: std::mem::take(&mut u.path), color: mark.color });
+            pieces.push(Piece { range: u.range.clone(), path: std::mem::take(&mut u.path), parts: vec![], color: mark.color });
             if let Some(r) = own.map(|r| at.transform_rect_bbox(r)) {
                 more = Some(more.map_or(r, |m| m.union(r)));
             }
@@ -407,7 +428,7 @@ pub fn layout(fonts: &Fonts, t: &Text) -> Layout {
             wide[0] = wide[0].min(pen);
             for u in &mut r.units {
                 u.path.apply_affine(along(pen + u.room[0]));
-                pieces.push(Piece { range: range.clone(), path: std::mem::take(&mut u.path), color: None });
+                pieces.push(Piece { range: range.clone(), path: std::mem::take(&mut u.path), parts: vec![], color: None });
                 pen += u.room[0] + u.advance + u.room[1];
             }
             wide[1] = wide[1].max(pen - length);
@@ -439,6 +460,14 @@ pub fn layout(fonts: &Fonts, t: &Text) -> Layout {
     if let Some(b) = out.bender {
         out.pieces.iter_mut().for_each(|p| p.path = b.path(&p.path, t.size * 0.0015));
         out.bounds = b.rect(out.bounds);
+    }
+    if let Some(b) = &t.bones {
+        // 曲げた後に組むので、曲げた文字でも線の太さはそろう
+        let all = boned(&out.pieces.iter().map(|p| &p.path).collect::<Vec<_>>(), t.size, b);
+        for (p, parts) in out.pieces.iter_mut().zip(all).filter(|(_, l)| !l.is_empty()) {
+            p.path = parts.iter().flat_map(|p| p.elements().iter().copied()).collect();
+            p.parts = parts;
+        }
     }
     out.outline = out.pieces.iter().flat_map(|p| p.path.elements().iter().copied()).collect();
     out

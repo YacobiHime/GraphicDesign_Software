@@ -138,16 +138,17 @@ impl App {
         }
         let open = self.bend_open || !x.bend.is_flat();
         let each = picked.is_some() || !x.marks.is_empty();
-        if !open || !each {
+        self.revealed(ui, "線で組む", |app, ui| {
             section(ui, "文字の形", None, |ui| {
                 if !open && wide(ui, "曲げる・斜めにする").clicked() {
-                    (self.bend_open, self.reveal) = (true, Some("曲げる"));
+                    (app.bend_open, app.reveal) = (true, Some("曲げる"));
                 }
                 if !each && wide(ui, "1文字ずつ変える").clicked() {
                     *run = Some(Cmd::Letters);
                 }
+                app.bones_props(ui, x, run);
             });
-        }
+        });
         if open {
             self.revealed(ui, "曲げる", |app, ui| app.bend_props(ui, x));
         }

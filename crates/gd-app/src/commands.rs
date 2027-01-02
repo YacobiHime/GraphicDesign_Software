@@ -196,6 +196,10 @@ pub enum Cmd {
     Inner,
     /// 立体的な縁
     Bevel,
+    Facets,
+    Inline,
+    Rough,
+    Bones,
     /// 縁に当たる光
     Rim,
     /// 絵の全体に、効果を掛ける
@@ -254,6 +258,10 @@ pub const COMMANDS: &[Info] = &[
     i(Cmd::Glow, "光彩を付ける・外す", "", "グロー 外側 発光 ネオン ひかり"),
     i(Cmd::Inner, "内側の影を付ける・外す", "", "シャドウ インナー シャドウ（内側） へこみ くぼみ かげ"),
     i(Cmd::Rim, "リムライトを付ける・外す", "", "逆光 縁の光 ふちの光 光の縁 バックライト 輪郭光 照り返し"),
+    i(Cmd::Facets, "面で塗り分ける・やめる", "", "ロゴ 色分け 折り紙 ポリゴン テープ 斜め 帯 しましま ストライプ 1文字ずつ 多色 分割"),
+    i(Cmd::Inline, "内側に線を引く・外す", "", "ロゴ インライン 二重線 内線 細い線 ダブルライン"),
+    i(Cmd::Rough, "縁を荒らす・かすれさせる・戻す", "", "ロゴ ラフ 手書き 切り絵 版画 はんこ スタンプ かすれ 傷 ひっかき グランジ テクスチャ"),
+    i(Cmd::Bones, "線で組む文字にする・戻す", "", "ロゴ 骨組み 線文字 細い 英字 スケルトン モノライン 丸い玉 切れ目 太さ 一定 ネオン管"),
     i(Cmd::Bevel, "立体的な縁を付ける・外す", "", "ベベル エンボス 3D 立体 ふくらみ 浮き彫り 盛り上げる ぷっくり"),
     i(Cmd::Book(Page::Finish), "絵に効果を掛ける…", "", "フィルター 撮影処理 コンポジット 調整レイヤー 色調補正 雰囲気 見本帳 エフェクト グロー効果 夕方 夜 時間帯"),
     i(Cmd::Finish(FinishKind::Tint), "色味を変える", "", "仕上げ 効果 調整レイヤー 色調補正 カラーバランス 夕方 夜 朝 時間帯 色かぶせ レンズフィルター"),
@@ -621,6 +629,9 @@ pub const MENUS: &[(&str, &[Option<Cmd>])] = &[
             Some(Cmd::Inner),
             Some(Cmd::Bevel),
             Some(Cmd::Rim),
+            Some(Cmd::Facets),
+            Some(Cmd::Inline),
+            Some(Cmd::Rough),
             Some(Cmd::Gradient),
             Some(Cmd::Blur),
             Some(Cmd::Line),
@@ -696,6 +707,7 @@ pub const MENUS: &[(&str, &[Option<Cmd>])] = &[
             Some(Cmd::Ruby),
             None,
             Some(Cmd::Bend),
+            Some(Cmd::Bones),
             Some(Cmd::Letters),
             Some(Cmd::Bounce),
             Some(Cmd::Level),
@@ -895,6 +907,7 @@ impl App {
             // レイヤーを分けたPSDは、1枚の絵としての大きさを持たない
             Cmd::SlotFit(_) => t.slot_selected().and_then(|i| t.doc.layer(i)?.slot_picture()).is_some_and(|l| !l.is_folder()),
             Cmd::AddStroke | Cmd::Shadow | Cmd::Glow | Cmd::Inner | Cmd::Bevel | Cmd::Rim | Cmd::Blur => !t.sel.is_empty(),
+            Cmd::Facets | Cmd::Inline | Cmd::Rough => one.is_some_and(|l| matches!(l.content, Content::Text(_) | Content::Shape(_))),
             Cmd::Join(_) => t.can_join(),
             Cmd::ToShape(each) => t.can_be_shape(each),
             Cmd::Level => one.is_some_and(|l| matches!(&l.content, Content::Text(x) if x.marks.iter().any(|m| !m.is_level()))),
@@ -910,7 +923,7 @@ impl App {
             Cmd::Gradient => t.sel.iter().any(|&i| t.doc.layer(i).is_some_and(|l| l.fill_ref().is_some())),
             Cmd::ResetAdjust => one.is_some_and(|l| l.effects.adjust != Adjust::default()),
             Cmd::Ungroup => one.is_some_and(Layer::is_folder),
-            Cmd::EditText | Cmd::Vertical | Cmd::Ruby | Cmd::Bend | Cmd::Letters | Cmd::Bounce => is_text,
+            Cmd::EditText | Cmd::Vertical | Cmd::Ruby | Cmd::Bend | Cmd::Bones | Cmd::Letters | Cmd::Bounce => is_text,
             Cmd::Sai | Cmd::Reload => source.is_some(),
             Cmd::Split => {
                 one.is_some_and(|l| !l.is_folder()) && source.is_some_and(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("psd") || e.eq_ignore_ascii_case("psb")))
@@ -950,6 +963,10 @@ impl App {
                 | Cmd::Glow
                 | Cmd::Inner
                 | Cmd::Bevel
+                | Cmd::Facets
+                | Cmd::Inline
+                | Cmd::Rough
+                | Cmd::Bones
                 | Cmd::Bend
                 | Cmd::Letters
                 | Cmd::Bounce
@@ -1034,6 +1051,7 @@ impl App {
             Cmd::LinkCopy | Cmd::LinkCopyTo(_) | Cmd::LinkSame | Cmd::Unlink => return self.run_link(c),
             Cmd::Join(_) | Cmd::ToShape(_) => return self.run_shapes(c),
             Cmd::Bend | Cmd::Letters | Cmd::Bounce | Cmd::Level => return self.run_letters(c),
+            Cmd::Facets | Cmd::Inline | Cmd::Rough | Cmd::Bones => return self.run_ornament(c),
             Cmd::RegionKeep | Cmd::RegionCut | Cmd::RegionSplit => return self.run_region(c),
             Cmd::RestoreBit => {
                 self.set_tool(Tool::Eraser);
@@ -1266,7 +1284,7 @@ impl App {
             Cmd::Books => return self.toggle_book(None),
             Cmd::Style(n) => {
                 let s = &STYLES[n];
-                return self.put_style(s.name, s.fill, &(s.effects)(1.0));
+                return self.put_style(s.name, s.fill, &(s.effects)(1.0), s.bones);
             }
             Cmd::Vertical => t.edit_text_in_place("縦書き・横書きを切り替え", |t| t.vertical = !t.vertical),
             Cmd::ResetAdjust => t.edit_sel("色合いを元に戻す", None, |l| l.effects.adjust = Adjust::default()),

@@ -774,3 +774,64 @@ fn walk_to_finish() {
     s.open("表紙", d);
     s.shot("表紙の続き");
 }
+
+/// 手順に沿って、文字を線で組み、面で塗り分け、荒らして、書き出す手前まで
+#[test]
+#[ignore = "人が見るための絵を作る"]
+fn walk_to_logo() {
+    use gd_app::{commands::Cmd, hub::Place, library::Page};
+    let Some((mut s, data)) = begin(vec2(1440.0, 860.0), "ロゴ") else { return };
+    s.app().set.work_dir = Some(data.path().join("作業"));
+    s.app().set.coach = Place::Side;
+    s.steps(3);
+    s.tap("ロゴを作る");
+    s.tap("この設定で始める");
+    s.wait("保存", |a| a.jobs.saving == 0 && a.jobs.busy == 0);
+    let mut id = None;
+    s.doc().screens[0].layers.iter().for_each(|l| l.visit(&mut |l| id = id.or(matches!(l.content, gd_core::Content::Text(_)).then_some(l.id))));
+    s.tab().select(vec![id.unwrap()]);
+    s.shot("文字");
+    s.run(Cmd::NextStep);
+    s.tab().select(vec![id.unwrap()]);
+    s.run(Cmd::Bones);
+    s.shot("線で組む");
+    s.run(Cmd::Bones);
+    s.run(Cmd::NextStep);
+    s.tab().select(vec![id.unwrap()]);
+    s.run(Cmd::Facets);
+    s.shot("面で塗り分ける");
+    s.tap("テープを重ねる");
+    s.shot("テープ");
+    s.run(Cmd::Undo);
+    s.run(Cmd::Facets);
+    s.run(Cmd::Inline);
+    s.shot("内側の線");
+    s.run(Cmd::Inline);
+    s.run(Cmd::Rough);
+    s.tap("印刷のかすれ");
+    s.shot("かすれ");
+    s.say();
+    s.run(Cmd::Rough);
+    s.app().toggle_book(Some(Page::Style));
+    s.app().book.as_mut().unwrap().query = "ロゴ".into();
+    s.shot("見本帳");
+    // 説明書の絵
+    s.app().book = None;
+    s.app().toast = None;
+    s.tab().edit("", None, |d| {
+        d.screens[0].background = Some(gd_core::Color::hex(0xefeae0));
+        let l = d.layer_mut(id.unwrap()).unwrap();
+        let gd_core::Content::Text(t) = &mut l.content else { return };
+        (t.text, t.weight, t.size) = ("月夜の将棋".into(), 700, 260.0);
+        (l.xf.x, l.xf.y) = (150.0, 240.0);
+    });
+    let n = gd_core::STYLES.iter().position(|x| x.name == "折り紙").unwrap();
+    s.run(Cmd::Style(n));
+    s.run(Cmd::Fit);
+    // 付けて外すと、欄が見える所まで送られる
+    s.run(Cmd::Inline);
+    s.run(Cmd::Inline);
+    s.steps(3);
+    s.app().toast = None;
+    s.shot("折り紙");
+}

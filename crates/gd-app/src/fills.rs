@@ -366,7 +366,7 @@ impl App {
     }
 
     /// 選んだ物に、見本の飾りを付ける。
-    pub fn put_style(&mut self, name: &str, fill: Option<Fill>, effects: &gd_core::Effects) {
+    pub fn put_style(&mut self, name: &str, fill: Option<Fill>, effects: &gd_core::Effects, bones: Option<gd_core::Bones>) {
         let pictures = self.library.pictures.clone();
         let t = &mut self.tabs[self.cur];
         if t.sel.is_empty() {
@@ -387,6 +387,11 @@ impl App {
                 // 色合いやぼかしは、飾りとは別に決めた物なので残す
                 let old = std::mem::take(&mut l.effects);
                 l.effects = gd_core::Effects { adjust: old.adjust, curves: old.curves, blur: old.blur, ..new };
+                if let gd_core::Content::Text(x) = &mut l.content
+                    && (bones.is_some() || x.bones.as_ref().is_some_and(crate::ornament::is_stock))
+                {
+                    x.bones = bones;
+                }
                 if let (Some(mut to), Some(f)) = (fill, l.fill_mut()) {
                     to.scale(k);
                     *f = to;

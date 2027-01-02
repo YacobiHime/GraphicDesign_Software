@@ -1346,6 +1346,7 @@ impl App {
                 self.inside_props(ui, l, run);
                 self.blur_props(ui, l, run);
             });
+            self.ornament_props(ui, l, run);
         }
         self.tone_props(ui, l, run);
         if pro {
@@ -1441,6 +1442,7 @@ impl App {
             return t.id();
         }
         let s = &STYLES[i];
+        let bones = s.bones;
         let fill = s.fill.unwrap_or(Fill::Solid(Color::hex(0x9a9a9a)));
         let mut l = if text {
             let font = self.fonts.default_family().to_owned();
@@ -1456,6 +1458,7 @@ impl App {
                     vertical: false,
                     line_height: 1.0,
                     spacing: 0.0,
+                    bones,
                     ..Default::default()
                 }),
             )

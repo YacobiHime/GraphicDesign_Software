@@ -1,11 +1,13 @@
 //! 作品のデータと編集操作。画面にもOSにも依存しない。
 
 mod blend;
+mod bones;
 pub mod brush;
 mod cells;
 mod craft;
 mod cut;
 mod document;
+mod facet;
 mod figure;
 mod finish;
 mod history;
@@ -28,10 +30,12 @@ mod warp;
 pub mod work;
 
 pub use blend::BlendMode;
+pub use bones::{Bones, boned};
 pub use cells::*;
 pub use craft::{Craft, Duo, Flow, Make, Note, Pin, Rule, Scatter, Space, Way, craft_stock, dressed};
 pub use cut::{Cut, Cutout, Guess, Spot};
 pub use document::*;
+pub use facet::{Chunk, Face, FacetKind, Facets, Inline, Rough, RoughKind, Shade};
 pub use figure::{cast, draft, figure};
 pub use finish::{Coat, Finish, FinishKind, OnWeb, Recipe, recipes};
 pub use history::History;

@@ -19,6 +19,7 @@ mod raster;
 mod region;
 mod scene;
 mod soften;
+mod trim;
 mod warp;
 
 use std::{collections::HashMap, sync::Arc};
@@ -33,7 +34,7 @@ use rayon::prelude::*;
 pub use arrange::{Flaw, FlawKind};
 use finish::{Glow, Ready, Source};
 use leaf::Veil;
-pub use leaf::{Tone, nine_patch};
+pub use leaf::{Tone, nine_patch, shape_patches, text_patches};
 pub use nib::nib_mask;
 pub use paint::{tile_path, tile_picture};
 pub use pop::pop_out;
@@ -42,6 +43,7 @@ pub use raster::{Pyramid, Raster};
 pub use region::{erase_region, hide_region};
 use scene::Baked;
 pub use scene::{Scene, TILE};
+pub use trim::Patch;
 
 /// 描いた結果が変わらない限り同じになる鍵。整数ぶんの移動は含めない。
 #[derive(Clone, PartialEq)]

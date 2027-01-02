@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 use kurbo::{Affine, BezPath, Cap, Join, PathEl, Point, Rect, Shape as _, StrokeOpts, Vec2};
 use serde::{Deserialize, Serialize};
 
-use crate::{Bend, BlendMode, Cells, Color, Dash, Effects, Fill, Finish, Made, Mark, Motion, Nine, Part, Role, Tile};
+use crate::{Bend, BlendMode, Bones, Cells, Color, Dash, Effects, Fill, Finish, Made, Mark, Motion, Nine, Part, Role, Tile};
 
 pub type Id = u64;
 
@@ -228,6 +228,9 @@ pub struct Text {
     pub marks: Vec<Mark>,
     #[serde(default, skip_serializing_if = "Bend::is_flat")]
     pub bend: Bend,
+    /// 線で組む文字にする時の、組み方
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bones: Option<Bones>,
 }
 
 impl Default for Text {
@@ -245,6 +248,7 @@ impl Default for Text {
             ruby: vec![],
             marks: vec![],
             bend: Bend::default(),
+            bones: None,
         }
     }
 }

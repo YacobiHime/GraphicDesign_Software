@@ -3,7 +3,7 @@
 use kurbo::Rect;
 use serde::{Deserialize, Serialize};
 
-use crate::{Id, Tile};
+use crate::{Bones, FacetKind, Facets, Id, Inline, Rough, RoughKind, Tile};
 
 /// sRGBのRGBA（アルファは掛けていない）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -390,6 +390,15 @@ pub struct Effects {
     pub bevel: Option<Bevel>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rim: Option<Rim>,
+    /// 面ごとの塗り分け。文字と図形だけに効く
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub facets: Option<Facets>,
+    /// 縁に沿った、内側の線
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inline: Option<Inline>,
+    /// 縁の荒れやかすれ
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rough: Option<Rough>,
     pub adjust: Adjust,
     #[serde(skip_serializing_if = "Curves::is_default")]
     pub curves: Curves,
@@ -403,11 +412,11 @@ pub struct Effects {
 impl Effects {
     /// 外側の形を使う効果があるか。あれば、画素を作り直さないと描けない。
     pub fn has_edge(&self) -> bool {
-        self.stroke_width() > 0.0 || self.shadow.is_some() || self.glow.is_some() || self.has_inside()
+        self.stroke_width() > 0.0 || self.shadow.is_some() || self.glow.is_some() || self.facets.is_some() || self.rough.is_some() || self.has_inside()
     }
     /// 塗りの上に重なる効果があるか。
     pub fn has_inside(&self) -> bool {
-        self.inner.is_some() || self.bevel.is_some() || self.rim.is_some()
+        self.inner.is_some() || self.bevel.is_some() || self.rim.is_some() || self.inline.is_some()
     }
     /// 縁取りの幅の合計
     pub fn stroke_width(&self) -> f64 {
@@ -420,6 +429,8 @@ pub struct Style {
     pub name: &'static str,
     pub group: &'static str,
     pub fill: Option<Fill>,
+    /// 線で組む文字にする時の、組み方
+    pub bones: Option<Bones>,
     pub effects: fn(f64) -> Effects,
 }
 
@@ -442,105 +453,134 @@ fn bevel(k: f64, size: f64, soft: f64, power: f64, light: u32, shade: u32) -> Op
     Some(Bevel { size: size * k, angle: -30.0, soft, power, light: Color::hex(light), shade: Color::hex(shade) })
 }
 
+fn facets(kind: FacetKind, colors: &[u32], count: u8, angle: f64, shade: f64) -> Option<Facets> {
+    Some(Facets { kind, colors: colors.iter().map(|c| Color::hex(*c)).collect(), count, angle, shade, ..Default::default() })
+}
+fn rough(kind: RoughKind, power: f64, size: f64) -> Option<Rough> {
+    Some(Rough { kind, power, size, ..Default::default() })
+}
+
 /// 引数は大きさの倍率（文字80pxを1とする）。小さい文字に太い縁が付くのを防ぐ。
 pub const STYLES: &[Style] = &[
-    Style { name: "なし", group: "", fill: None, effects: |_| Effects::default() },
+    Style { name: "なし", group: "", fill: None, bones: None, effects: |_| Effects::default() },
     Style {
         name: "白フチ",
         group: "基本",
         fill: Some(Fill::Solid(Color::hex(0xe8456b))),
+        bones: None,
         effects: |k| Effects { strokes: strokes(k, &[(0xffffff, 7.0)]), shadow: shadow(k, 0x000000, 0.35, 4.0, 6.0), ..Default::default() },
     },
     Style {
         name: "二重フチ",
         group: "基本",
         fill: grad(0xffffff, 0xffe08a),
+        bones: None,
         effects: |k| Effects { strokes: strokes(k, &[(0x4a35a8, 6.0), (0xffffff, 5.0)]), shadow: shadow(k, 0x0a0a28, 0.6, 6.0, 8.0), ..Default::default() },
     },
     Style {
         name: "金",
         group: "金属",
         fill: grad(0xfff3b8, 0xd9962a),
+        bones: None,
         effects: |k| Effects { strokes: strokes(k, &[(0x5a3208, 5.0)]), shadow: shadow(k, 0x000000, 0.5, 4.0, 4.0), ..Default::default() },
     },
     Style {
         name: "ネオン",
         group: "光る",
         fill: Some(Fill::Solid(Color::WHITE)),
+        bones: None,
         effects: |k| Effects { strokes: strokes(k, &[(0xff4fa3, 2.0)]), glow: Some(Glow { color: Color::hex(0xff2f95), blur: 18.0 * k }), ..Default::default() },
     },
     Style {
         name: "ポップ",
         group: "基本",
         fill: Some(Fill::Solid(Color::hex(0xffe03a))),
+        bones: None,
         effects: |k| Effects { strokes: strokes(k, &[(0x1b2057, 7.0)]), shadow: shadow(k, 0x1b2057, 1.0, 7.0, 0.0), ..Default::default() },
     },
-    Style { name: "黒フチ", group: "基本", fill: Some(Fill::Solid(Color::WHITE)), effects: |k| Effects { strokes: strokes(k, &[(0x141414, 6.0)]), ..Default::default() } },
-    Style { name: "影だけ", group: "基本", fill: None, effects: |k| Effects { shadow: shadow(k, 0x000000, 0.5, 5.0, 10.0), ..Default::default() } },
+    Style {
+        name: "黒フチ",
+        group: "基本",
+        fill: Some(Fill::Solid(Color::WHITE)),
+        bones: None,
+        effects: |k| Effects { strokes: strokes(k, &[(0x141414, 6.0)]), ..Default::default() },
+    },
+    Style { name: "影だけ", group: "基本", fill: None, bones: None, effects: |k| Effects { shadow: shadow(k, 0x000000, 0.5, 5.0, 10.0), ..Default::default() } },
     Style {
         name: "三重フチ",
         group: "基本",
         fill: Some(Fill::Solid(Color::hex(0xfff27a))),
+        bones: None,
         effects: |k| Effects { strokes: strokes(k, &[(0xe2467b, 5.0), (0xffffff, 5.0), (0x3a2a78, 4.0)]), ..Default::default() },
     },
     Style {
         name: "銀",
         group: "金属",
         fill: grad3([0xffffff, 0x9aa6b4, 0xe8eef4]),
+        bones: None,
         effects: |k| Effects { strokes: strokes(k, &[(0x2c3542, 5.0)]), shadow: shadow(k, 0x000000, 0.5, 4.0, 4.0), ..Default::default() },
     },
     Style {
         name: "銅",
         group: "金属",
         fill: grad3([0xffe0c2, 0xb8683a, 0xf0b288]),
+        bones: None,
         effects: |k| Effects { strokes: strokes(k, &[(0x43210f, 5.0)]), shadow: shadow(k, 0x000000, 0.5, 4.0, 4.0), ..Default::default() },
     },
     Style {
         name: "金の二重フチ",
         group: "金属",
         fill: grad3([0xfffbe0, 0xe8b23c, 0xfff0a8]),
+        bones: None,
         effects: |k| Effects { strokes: strokes(k, &[(0x4a2606, 4.0), (0xf6d878, 3.0), (0x2a1503, 2.0)]), shadow: shadow(k, 0x000000, 0.6, 5.0, 8.0), ..Default::default() },
     },
     Style {
         name: "青い光",
         group: "光る",
         fill: grad(0xffffff, 0xbfe6ff),
+        bones: None,
         effects: |k| Effects { strokes: strokes(k, &[(0x2a7bd8, 2.0)]), glow: Some(Glow { color: Color::hex(0x35a8ff), blur: 20.0 * k }), ..Default::default() },
     },
     Style {
         name: "神々しい",
         group: "光る",
         fill: grad(0xffffff, 0xffe9a8),
+        bones: None,
         effects: |k| Effects { glow: Some(Glow { color: Color::hex(0xffc845), blur: 24.0 * k }), ..Default::default() },
     },
     Style {
         name: "氷",
         group: "自然",
         fill: grad3([0xffffff, 0x9fdcff, 0x3f8fe0]),
+        bones: None,
         effects: |k| Effects { strokes: strokes(k, &[(0xffffff, 3.0), (0x1c4f94, 4.0)]), glow: Some(Glow { color: Color::hex(0x8fd8ff), blur: 14.0 * k }), ..Default::default() },
     },
     Style {
         name: "炎",
         group: "自然",
         fill: grad3([0xfff7b8, 0xffa21f, 0xe0310f]),
+        bones: None,
         effects: |k| Effects { strokes: strokes(k, &[(0x5a0f05, 4.0)]), glow: Some(Glow { color: Color::hex(0xff6a1a), blur: 20.0 * k }), ..Default::default() },
     },
     Style {
         name: "桜",
         group: "自然",
         fill: grad(0xffffff, 0xffb7cf),
+        bones: None,
         effects: |k| Effects { strokes: strokes(k, &[(0xe0608c, 4.0), (0xffffff, 4.0)]), shadow: shadow(k, 0x8a2a50, 0.35, 4.0, 6.0), ..Default::default() },
     },
     Style {
         name: "怪しい夜",
         group: "自然",
         fill: grad3([0xf3d9ff, 0xa766e8, 0x4a1f8c]),
+        bones: None,
         effects: |k| Effects { strokes: strokes(k, &[(0x1a0833, 5.0)]), glow: Some(Glow { color: Color::hex(0x8f3dff), blur: 18.0 * k }), ..Default::default() },
     },
     Style {
         name: "金の浮き彫り",
         group: "金属",
         fill: grad3([0xffe9a0, 0xe0a42c, 0xf4cf6a]),
+        bones: None,
         effects: |k| Effects {
             strokes: strokes(k, &[(0x5a3208, 4.0)]),
             shadow: shadow(k, 0x000000, 0.5, 4.0, 5.0),
@@ -552,6 +592,7 @@ pub const STYLES: &[Style] = &[
         name: "銀の浮き彫り",
         group: "金属",
         fill: grad3([0xe8edf3, 0x9aa8b8, 0xd4dce5]),
+        bones: None,
         effects: |k| Effects {
             strokes: strokes(k, &[(0x2c3542, 4.0)]),
             shadow: shadow(k, 0x000000, 0.5, 4.0, 5.0),
@@ -563,6 +604,7 @@ pub const STYLES: &[Style] = &[
         name: "ぷっくり",
         group: "立体",
         fill: Some(Fill::Solid(Color::hex(0xff7fa8))),
+        bones: None,
         effects: |k| Effects {
             strokes: strokes(k, &[(0xffffff, 5.0)]),
             shadow: shadow(k, 0x8a2a50, 0.4, 4.0, 6.0),
@@ -574,6 +616,7 @@ pub const STYLES: &[Style] = &[
         name: "押せるボタン",
         group: "立体",
         fill: grad(0x6fb4ff, 0x2f6fd8),
+        bones: None,
         effects: |k| Effects {
             strokes: strokes(k, &[(0x17397a, 3.0)]),
             shadow: shadow(k, 0x000000, 0.4, 5.0, 6.0),
@@ -585,6 +628,7 @@ pub const STYLES: &[Style] = &[
         name: "宝石",
         group: "立体",
         fill: grad3([0x8ff0ff, 0x1f9bd6, 0x57d3f2]),
+        bones: None,
         effects: |k| Effects {
             strokes: strokes(k, &[(0x0b3b66, 3.0)]),
             inner: Some(Shadow { color: Color::hex(0x06305c), opacity: 0.6, dx: 0.0, dy: 0.0, blur: 14.0 * k }),
@@ -596,6 +640,140 @@ pub const STYLES: &[Style] = &[
         name: "くぼみ",
         group: "立体",
         fill: Some(Fill::Solid(Color::hex(0x3b4256))),
+        bones: None,
         effects: |k| Effects { inner: Some(Shadow { color: Color::BLACK, opacity: 0.75, dx: 0.0, dy: 5.0 * k, blur: 10.0 * k }), ..Default::default() },
+    },
+    Style {
+        name: "斜めの塗り分け",
+        group: "ロゴ",
+        fill: Some(Fill::Solid(Color::hex(0xf25c54))),
+        bones: None,
+        effects: |_| Effects { facets: facets(FacetKind::Slash, &[0xf25c54, 0xf7b267, 0x2a9d8f], 1, 24.0, 0.30), ..Default::default() },
+    },
+    Style {
+        name: "ステッカー",
+        group: "ロゴ",
+        fill: Some(Fill::Solid(Color::hex(0x3a86ff))),
+        bones: None,
+        effects: |k| Effects {
+            facets: facets(FacetKind::Slash, &[0x3a86ff, 0x8338ec, 0xff006e, 0xffbe0b], 2, 30.0, 0.00),
+            strokes: strokes(k, &[(0xffffff, 6.0)]),
+            shadow: shadow(k, 0x000000, 0.4, 3.0, 5.0),
+            ..Default::default()
+        },
+    },
+    Style {
+        name: "折り紙",
+        group: "ロゴ",
+        fill: Some(Fill::Solid(Color::hex(0xff9aa2))),
+        bones: None,
+        effects: |k| Effects {
+            facets: facets(FacetKind::Fold, &[0xff8fa3, 0xffc9a9, 0x9fdcc4, 0xb4bdf0], 4, 0.0, 0.35),
+            shadow: shadow(k, 0x3a2a40, 0.4, 2.0, 3.0),
+            ..Default::default()
+        },
+    },
+    Style {
+        name: "宝石",
+        group: "ロゴ",
+        fill: Some(Fill::Solid(Color::hex(0x2f6fd6))),
+        bones: None,
+        effects: |k| Effects {
+            facets: facets(FacetKind::Fold, &[0x1746a2, 0x2f7de0, 0x6fc3ff, 0xcfeeff], 6, 0.0, 0.45),
+            strokes: strokes(k, &[(0x0c1f4f, 4.0)]),
+            bevel: bevel(k, 3.0, 0.1, 0.5, 0xffffff, 0x081a44),
+            ..Default::default()
+        },
+    },
+    Style {
+        name: "キャンディ",
+        group: "ロゴ",
+        fill: Some(Fill::Solid(Color::hex(0xff5d8f))),
+        bones: None,
+        effects: |k| Effects { facets: facets(FacetKind::Stripe, &[0xff5d8f, 0xffffff], 9, 35.0, 0.00), strokes: strokes(k, &[(0x5a2a6a, 4.0)]), ..Default::default() },
+    },
+    Style {
+        name: "紙テープ",
+        group: "ロゴ",
+        fill: Some(Fill::Solid(Color::hex(0xef476f))),
+        bones: Some(Bones { width: 0.125, round: false, ball: 0.0, gap: 0.0 }),
+        effects: |_| Effects { facets: facets(FacetKind::Strip, &[0xef476f, 0xffd166, 0x06d6a0, 0x118ab2], 1, 0.0, 0.50), ..Default::default() },
+    },
+    Style {
+        name: "内側に白い線",
+        group: "ロゴ",
+        fill: Some(Fill::Solid(Color::hex(0x1d3557))),
+        bones: None,
+        effects: |k| Effects { inline: Some(Inline { color: Color::WHITE, count: 1, width: 1.5 * k, gap: 2.5 * k }), ..Default::default() },
+    },
+    Style {
+        name: "金の三本線",
+        group: "ロゴ",
+        fill: Some(Fill::Solid(Color::hex(0x17233f))),
+        bones: None,
+        effects: |k| Effects {
+            inline: Some(Inline { color: Color::hex(0xe9c46a), count: 3, width: k, gap: 1.6 * k }),
+            strokes: strokes(k, &[(0xe9c46a, 2.0)]),
+            ..Default::default()
+        },
+    },
+    Style {
+        name: "線と玉",
+        group: "ロゴ",
+        fill: Some(Fill::Solid(Color::hex(0x1d3557))),
+        bones: Some(Bones { width: 0.03, round: true, ball: 2.8, gap: 0.0 }),
+        effects: |_| Effects::default(),
+    },
+    Style {
+        name: "切れ目の細い線",
+        group: "ロゴ",
+        fill: Some(Fill::Solid(Color::hex(0x1d3557))),
+        bones: Some(Bones { width: 0.032, round: false, ball: 0.0, gap: 0.05 }),
+        effects: |_| Effects::default(),
+    },
+    Style {
+        name: "ネオン管",
+        group: "ロゴ",
+        fill: Some(Fill::Solid(Color::hex(0xfff0f8))),
+        bones: Some(Bones { width: 0.045, round: true, ball: 0.0, gap: 0.045 }),
+        effects: |k| Effects { strokes: strokes(k, &[(0xff4fa3, 1.0)]), glow: Some(Glow { color: Color::hex(0xff2f95), blur: 16.0 * k }), ..Default::default() },
+    },
+    Style {
+        name: "切り絵",
+        group: "ロゴ",
+        fill: Some(Fill::Solid(Color::hex(0xd62839))),
+        bones: None,
+        effects: |k| Effects {
+            rough: rough(RoughKind::Cut, 0.5, 10.0 * k),
+            strokes: strokes(k, &[(0xffffff, 5.0)]),
+            shadow: shadow(k, 0x000000, 0.45, 2.0, 3.0),
+            ..Default::default()
+        },
+    },
+    Style {
+        name: "色紙の文字",
+        group: "ロゴ",
+        fill: Some(Fill::Solid(Color::hex(0xef476f))),
+        bones: None,
+        effects: |k| Effects {
+            facets: facets(FacetKind::Letter, &[0xef476f, 0xf2a541, 0x2a9d8f, 0x3d5a98], 1, 0.0, 0.50),
+            rough: rough(RoughKind::Cut, 0.5, 12.0 * k),
+            shadow: shadow(k, 0x000000, 0.4, 2.0, 3.0),
+            ..Default::default()
+        },
+    },
+    Style {
+        name: "版画",
+        group: "ロゴ",
+        fill: Some(Fill::Solid(Color::hex(0x7a1f1f))),
+        bones: None,
+        effects: |k| Effects { rough: rough(RoughKind::Print, 0.5, 8.0 * k), ..Default::default() },
+    },
+    Style {
+        name: "ひっかき傷",
+        group: "ロゴ",
+        fill: Some(Fill::Solid(Color::hex(0x151515))),
+        bones: None,
+        effects: |k| Effects { rough: rough(RoughKind::Scratch, 0.5, 8.0 * k), ..Default::default() },
     },
 ];

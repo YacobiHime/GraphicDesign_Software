@@ -7,7 +7,7 @@ use std::{
 };
 
 use gd_core::{
-    Asset, Coat, Color, Craft, Curves, Effects, Fill, Id, STYLES, Shape, TILES, Tile,
+    Asset, Bones, Coat, Color, Craft, Curves, Effects, Fill, Id, STYLES, Shape, TILES, Tile,
     brush::{Nib, Stamp},
     stock,
 };
@@ -55,6 +55,9 @@ pub enum Item {
     Style {
         fill: Option<Fill>,
         effects: Effects,
+        /// 線で組む文字の組み方
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bones: Option<Bones>,
     },
     Figure(Shape),
     /// 見本帳の図形を、選んだ見せ方で置く飾り。中身は図形の名前
@@ -127,7 +130,7 @@ pub fn stock() -> &'static [Entry] {
         }
         out.extend(stock::RAMPS.iter().map(|r| (r.name.into(), r.group, Item::Fill(r.fill()))));
         out.extend(TILES.iter().map(|&(name, group, t)| (name.into(), group, Item::Fill(tile_fill(t)))));
-        out.extend(STYLES.iter().skip(1).map(|s| (s.name.into(), s.group, Item::Style { fill: s.fill, effects: (s.effects)(1.0) })));
+        out.extend(STYLES.iter().skip(1).map(|s| (s.name.into(), s.group, Item::Style { fill: s.fill, effects: (s.effects)(1.0), bones: s.bones })));
         out.extend(stock::FIGURES.iter().map(|f| (f.name.into(), f.group, Item::Figure(f.shape()))));
         out.extend(crate::brushes::stock().into_iter().map(|(name, group, b)| (name.into(), group, Item::Brush(b))));
         out.extend(crate::decor::stock());

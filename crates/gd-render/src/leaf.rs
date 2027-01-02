@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use gd_core::{
-    Adjust, Asset, Cells, Color, Content, Curves, Effects, Fill, Slice, Xf, curve_steps,
+    Adjust, Asset, Cells, Chunk, Color, Content, Curves, Effects, Facets, Fill, Rough, RoughKind, Slice, Xf, curve_steps,
     kurbo::{Affine, BezPath, Point, Rect, Shape as _},
 };
 use gd_text::Layout;
@@ -14,6 +14,7 @@ use crate::{
     paint::{Painter, unit},
     raster::{Pyramid, Raster},
     soften::soften,
+    trim::{self, Patch},
     warp::{meet, reach, warp},
 };
 
@@ -88,13 +89,14 @@ type Drawn = (Arc<Raster>, [i32; 2], Option<Arc<Pyramid<4>>>);
 
 fn body(j: &Job) -> Option<Drawn> {
     let m = j.xf.affine();
+    let scale = m.determinant().abs().sqrt();
     let (fx, edge) = (j.fx, j.fx.has_edge());
     let tone = Tone::of(&fx.adjust, &fx.curves).filter(|_| edge);
     // 輪郭の分かる物は、縁取りもなめらかな線のまま作る。マスクで欠けた形は、画素から作るしかない
-    let lines = |path: &BezPath, tints: Option<Tints>, local: Rect, fill: &Fill| {
-        let none = Effects::default();
-        let fx = if j.veil.is_none() { fx } else { &none };
-        vector(path, tints, local, fill, j.asset.zip(j.source.as_deref()), fx, tone.as_ref(), m).map(|(r, at)| (r, at, None))
+    let bare = Effects { facets: fx.facets.clone(), rough: fx.rough.filter(|r| !r.wears()), ..Default::default() };
+    let lines = |path: &BezPath, tints: Option<Tints>, chunks: &dyn Fn(&Facets, &Rough) -> Vec<Patch>, local: Rect, fill: &Fill| {
+        let fx = if j.veil.is_none() { fx } else { &bare };
+        vector(path, tints, chunks, local, fill, j.asset.zip(j.source.as_deref()), fx, tone.as_ref(), m).map(|(r, at)| (r, at, None))
     };
     let (drawn, vector) = match j.content {
         Content::Image { nine, .. } => {
@@ -114,9 +116,9 @@ fn body(j: &Job) -> Option<Drawn> {
         Content::Paint { px } => (painted(px, j, m)?, false),
         Content::Text(t) => {
             let l = j.layout?;
-            (lines(&l.outline, l.tints(), l.bounds, &t.fill)?, true)
+            (lines(&l.outline, l.tints(), &|f, r| text_patches(l, f, r, scale), l.bounds, &t.fill)?, true)
         }
-        Content::Shape(s) => (lines(&s.outline(), None, s.rect(), &s.fill)?, true),
+        Content::Shape(s) => (lines(&s.outline(), None, &|f, r| shape_patches(&s.outline(), f, r, scale), s.rect(), &s.fill)?, true),
         // 仕上げは、重ねる時に計算する
         Content::Folder(_) | Content::Finish(_) => return None,
     };
@@ -216,6 +218,7 @@ type Tints = (BezPath, Vec<(Color, BezPath)>);
 fn vector(
     outline: &BezPath,
     tints: Option<Tints>,
+    patches: &dyn Fn(&Facets, &Rough) -> Vec<Patch>,
     local: Rect,
     fill: &Fill,
     tile: Option<(&Asset, &Raster)>,
@@ -226,7 +229,10 @@ fn vector(
     if outline.elements().is_empty() {
         return None;
     }
-    let path = m * outline.clone();
+    // 手で切った縁は、線のまま作る。縁取りや影も、切った形に付く
+    let rough = fx.rough.unwrap_or(FLAT);
+    let scale = m.determinant().abs().sqrt();
+    let path = m * rough.cut(outline, scale);
     let steps = effects::steps(&fx.strokes);
     let grown: Vec<BezPath> = steps.iter().zip(&fx.strokes).map(|(&g, s)| if g > 0.0 { effects::outline(&path, g, s.corner) } else { BezPath::new() }).collect();
     let ink = grown.iter().filter(|p| !p.elements().is_empty()).fold(path.bounding_box(), |b, p| b.union(p.bounding_box()));
@@ -234,7 +240,7 @@ fn vector(
     let shift = Affine::translate((-x as f64, -y as f64));
     let body = effects::coverage(&(shift * path), w, h);
     let tints = tints.map(|(rest, list)| {
-        let cover = |p: BezPath| effects::coverage(&(shift * m * p), w, h);
+        let cover = |p: BezPath| effects::coverage(&(shift * m * rough.cut(&p, scale)), w, h);
         (cover(rest), list.into_iter().map(|(c, p)| (unit(c), cover(p))).collect::<Vec<_>>())
     });
     let layers: Vec<Vec<u8>> = grown
@@ -246,6 +252,8 @@ fn vector(
         })
         .collect();
     let to_local = (shift * m).inverse();
+    let skin = fx.facets.as_ref().map(|f| trim::skin(&patches(f, &rough), f, shift * m, w, h));
+    let wear = fx.rough.filter(Rough::wears).map(|r| trim::wear(&r, trim::anchored(to_local), w, h));
     let paint = Painter::new(fill, local, to_local, tile);
     let paint = |i: usize| {
         let c = paint.at(i % w as usize, i / w as usize);
@@ -259,18 +267,46 @@ fn vector(
             list.iter().for_each(|(t, v)| (0..4).for_each(|j| o[j] += t[j] * v[i] as f32 / all));
             o
         });
+        let c = skin.as_ref().map_or(c, |s| {
+            let s = s[i];
+            let all = s[3] + c[3] * (1.0 - s[3]);
+            if all <= 0.0 { c } else { [0, 1, 2, 3].map(|j| if j == 3 { all } else { (s[j] + c[j] * c[3] * (1.0 - s[3])) / all }) }
+        });
         tone.map_or(c, |t| {
             let [r, g, b] = t.apply([c[0], c[1], c[2]]);
             [r, g, b, c[3]]
         })
     };
-    Some((Arc::new(compose(w, h, &body, layers, fx, matches!(fill, Fill::None), paint)), [x, y]))
+    Some((Arc::new(compose(w, h, &body, layers, fx, matches!(fill, Fill::None) && fx.facets.is_none(), wear, paint)), [x, y]))
+}
+
+/// 何も切らない荒らし方
+const FLAT: Rough = Rough { kind: RoughKind::Print, power: 0.0, size: 1.0, angle: 0.0, seed: 0 };
+
+/// 文字ごとの塗り分け。その文字だけの色を付けた物は、塗り分けない。
+pub fn text_patches(l: &Layout, f: &Facets, rough: &Rough, scale: f64) -> Vec<Patch> {
+    let list: Vec<(BezPath, Vec<BezPath>)> =
+        (l.pieces.iter().filter(|p| p.color.is_none())).map(|p| (rough.cut(&p.path, scale), p.parts.iter().map(|q| rough.cut(q, scale)).collect())).collect();
+    patches(list, f)
+}
+pub fn shape_patches(outline: &BezPath, f: &Facets, rough: &Rough, scale: f64) -> Vec<Patch> {
+    patches(vec![(rough.cut(outline, scale), vec![])], f)
+}
+fn patches(mut list: Vec<(BezPath, Vec<BezPath>)>, f: &Facets) -> Vec<Patch> {
+    if f.whole && list.len() > 1 && (f.kind.has_count() || f.kind.has_angle()) {
+        list = vec![(list.iter().flat_map(|p| p.0.elements().iter().copied()).collect(), vec![])];
+    }
+    let faces = f.faces(&list.iter().map(|(path, parts)| Chunk { path, parts }).collect::<Vec<_>>());
+    list.into_iter().zip(faces).map(|(p, faces)| Patch { clip: p.0, faces }).collect()
 }
 
 /// 影・光彩・縁取り・中身を、下から順に重ねる。
-fn compose(w: u32, h: u32, body: &[u8], strokes: Vec<Vec<u8>>, fx: &Effects, hollow: bool, color: impl Fn(usize) -> [f32; 4] + Sync) -> Raster {
+fn compose(w: u32, h: u32, body: &[u8], strokes: Vec<Vec<u8>>, fx: &Effects, hollow: bool, wear: Option<Vec<f32>>, color: impl Fn(usize) -> [f32; 4] + Sync) -> Raster {
     let (wu, hu) = (w as usize, h as usize);
     let shape = strokes.last().map_or(body, |v| v);
+    // かすれて消えた所は、影も落ちない
+    let worn: Option<Vec<u8>> = wear.as_ref().map(|k| shape.iter().zip(k).map(|(s, k)| (*s as f32 * k + 0.5) as u8).collect());
+    let shape = worn.as_deref().unwrap_or(shape);
     // 塗りなしの時は、縁取りの内側を抜く
     let ring: Vec<u8>;
     let shape = if hollow {
@@ -281,6 +317,7 @@ fn compose(w: u32, h: u32, body: &[u8], strokes: Vec<Vec<u8>>, fx: &Effects, hol
     };
     let inner = fx.inner.map(|s| (effects::blur(body, wu, hu, s.blur.max(0.0) / 2.0), s));
     let rim = fx.rim.map(|r| (effects::blur(body, wu, hu, r.blur.max(0.0) / 2.0), r, r.shift()));
+    let lines = fx.inline.map(|l| (effects::distance(&body.iter().map(|c| 255 - c).collect::<Vec<_>>(), wu, hu, l.depth() + 2.0), l));
     let slope = fx.bevel.map(|b| (effects::slope(body, wu, hu, &b), b));
     let shadow = fx.shadow.map(|s| (effects::blur(shape, wu, hu, s.blur.max(0.0) / 2.0), s));
     let glow = fx.glow.map(|g| (effects::blur(shape, wu, hu, g.blur.max(0.0) / 2.0), g));
@@ -302,6 +339,9 @@ fn compose(w: u32, h: u32, body: &[u8], strokes: Vec<Vec<u8>>, fx: &Effects, hol
         if let Some((v, b)) = &slope {
             lay(f(if v[i] > 0.0 { b.light } else { b.shade }), v[i].abs() * b.power as f32);
         }
+        if let Some((v, l)) = &lines {
+            lay(f(l.color), l.at(v[i] as f64) as f32);
+        }
         if let Some((v, r, d)) = &rim {
             lay(f(r.color), (1.0 - shifted(v, wu, hu, x as f64 - d[0], y as f64 - d[1])) * r.opacity as f32);
         }
@@ -312,7 +352,9 @@ fn compose(w: u32, h: u32, body: &[u8], strokes: Vec<Vec<u8>>, fx: &Effects, hol
         for (x, o) in row.chunks_exact_mut(4).enumerate() {
             let i = y * wu + x;
             let mut c = [0.0f32; 4];
-            let mut over = |s: [f32; 4], a: f32| {
+            let keep = wear.as_ref().map_or(1.0, |k| k[i]);
+            let mut below = [0.0f32; 4];
+            let over = |c: &mut [f32; 4], s: [f32; 4], a: f32| {
                 let a = s[3] * a;
                 if a > 0.0 {
                     (0..3).for_each(|j| c[j] = c[j] * (1.0 - a) + s[j] * a);
@@ -320,18 +362,19 @@ fn compose(w: u32, h: u32, body: &[u8], strokes: Vec<Vec<u8>>, fx: &Effects, hol
                 }
             };
             if let Some((v, s)) = &shadow {
-                over(f(s.color), shifted(v, wu, hu, x as f64 - s.dx, y as f64 - s.dy) * s.opacity as f32);
+                over(&mut below, f(s.color), shifted(v, wu, hu, x as f64 - s.dx, y as f64 - s.dy) * s.opacity as f32);
             }
             if let Some((v, g)) = &glow {
-                over(f(g.color), (v[i] * 2.0).min(1.0));
+                over(&mut below, f(g.color), (v[i] * 2.0).min(1.0));
             }
             for (v, s) in strokes.iter().zip(&fx.strokes).rev() {
                 let v = if hollow { v[i].saturating_sub(body[i]) } else { v[i] };
-                over(f(s.color), v as f32 / 255.0);
+                over(&mut c, f(s.color), v as f32 / 255.0);
             }
             if body[i] > 0 {
-                over(inside(i, x, y), body[i] as f32 / 255.0);
+                over(&mut c, inside(i, x, y), body[i] as f32 / 255.0);
             }
+            let c: [f32; 4] = std::array::from_fn(|j| c[j] * keep + below[j] * (1.0 - c[3] * keep));
             if c[3] > 0.0 {
                 (0..3).for_each(|j| o[j] = (c[j] / c[3] * 255.0 + 0.5).min(255.0) as u8);
                 o[3] = (c[3] * 255.0 + 0.5).min(255.0) as u8;
@@ -410,7 +453,8 @@ fn edges(adjusted: Raster, at: [i32; 2], fx: &Effects) -> (Raster, [i32; 2]) {
         let p = &px[(cy * iw + cx) * 4..][..3];
         [p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0, 1.0]
     };
-    (compose(w, h, &body, strokes, fx, false, color), [at[0] + x, at[1] + y])
+    let wear = fx.rough.filter(Rough::wears).map(|r| trim::wear(&r, Affine::translate((x as f64, y as f64)), w, h));
+    (compose(w, h, &body, strokes, fx, false, wear, color), [at[0] + x, at[1] + y])
 }
 
 /// 拡大・縮小・回転した絵を作る。絵の端は、外の透明と混ぜずに、端の画素の色をそのまま伸ばす。

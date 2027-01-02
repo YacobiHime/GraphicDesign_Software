@@ -38,6 +38,9 @@ pub enum Trait {
     Inner,
     Bevel,
     Rim,
+    Facets,
+    Inline,
+    Rough,
     Adjust,
     Curves,
     Blur,
@@ -45,6 +48,7 @@ pub enum Trait {
     Size,
     Setting,
     Bend,
+    Bones,
     Words,
     Shape,
     Finish,
@@ -167,7 +171,7 @@ pub struct Played {
     pub notes: Vec<String>,
 }
 
-const TRAITS: [(Trait, &str); 22] = {
+const TRAITS: [(Trait, &str); 26] = {
     use Trait::*;
     [
         (Opacity, "不透明度"),
@@ -182,6 +186,9 @@ const TRAITS: [(Trait, &str); 22] = {
         (Inner, "内側の影"),
         (Bevel, "立体的な縁"),
         (Rim, "リムライト"),
+        (Facets, "面ごとの塗り分け"),
+        (Inline, "内側の線"),
+        (Rough, "縁の荒れ"),
         (Adjust, "色の調整"),
         (Curves, "トーンカーブ"),
         (Blur, "ぼかし"),
@@ -189,6 +196,7 @@ const TRAITS: [(Trait, &str); 22] = {
         (Size, "文字の大きさ"),
         (Setting, "文字の並べ方"),
         (Bend, "文字の曲げ方"),
+        (Bones, "線で組む文字"),
         (Words, "文字の中身"),
         (Shape, "図形の形"),
         (Finish, "効果の設定"),
@@ -215,6 +223,9 @@ impl Trait {
             Inner => e.inner = f.inner,
             Bevel => e.bevel = f.bevel,
             Rim => e.rim = f.rim,
+            Facets => e.facets.clone_from(&f.facets),
+            Inline => e.inline = f.inline,
+            Rough => e.rough = f.rough,
             Adjust => e.adjust = f.adjust,
             Curves => e.curves = f.curves.clone(),
             Blur => e.blur = f.blur,
@@ -222,13 +233,14 @@ impl Trait {
                 (Some(a), Some(b)) => *b = *a,
                 _ => return false,
             },
-            Font | Size | Setting | Bend | Words => {
+            Font | Size | Setting | Bend | Bones | Words => {
                 let (Content::Text(a), Content::Text(b)) = (&from.content, &mut to.content) else { return false };
                 match self {
                     Font => (b.font, b.weight) = (a.font.clone(), a.weight),
                     Size => b.size = a.size,
                     Setting => (b.align, b.vertical, b.line_height, b.spacing) = (a.align, a.vertical, a.line_height, a.spacing),
                     Bend => b.bend = a.bend,
+                    Bones => b.bones = a.bones,
                     _ => (b.text, b.ruby, b.marks) = (a.text.clone(), a.ruby.clone(), a.marks.clone()),
                 }
             }
@@ -262,6 +274,9 @@ impl Trait {
             Inner => had(e.inner.is_some()),
             Bevel => had(e.bevel.is_some()),
             Rim => had(e.rim.is_some()),
+            Facets => had(e.facets.is_some()),
+            Inline => had(e.inline.is_some()),
+            Rough => had(e.rough.is_some()),
             Blur => had(e.blur > 0.0),
             Adjust => had(e.adjust != Default::default()),
             Curves => had(e.curves != Default::default()),

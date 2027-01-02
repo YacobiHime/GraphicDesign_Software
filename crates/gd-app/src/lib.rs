@@ -25,6 +25,7 @@ pub mod licenses;
 mod materials;
 mod moods;
 pub mod motion;
+mod ornament;
 pub mod packs;
 mod panels;
 pub mod paper;

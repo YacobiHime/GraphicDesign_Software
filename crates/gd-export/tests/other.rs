@@ -393,6 +393,42 @@ fn logos_look_the_same_in_other_software() {
     same_psd("raised", &d);
 }
 
+/// 面の塗り分け、内側の線、線で組む文字、縁の荒れ。
+#[test]
+fn ornaments_look_the_same_in_other_software() {
+    let facets = |kind| Facets { kind, count: 3, shade: 0.5, ..Default::default() };
+    let mut d = page(Some(Color::hex(0xf0ece0)));
+    for (i, kind) in [FacetKind::Slash, FacetKind::Fold, FacetKind::Letter].into_iter().enumerate() {
+        let l = add(&mut d, kind.name(), [20.0, 10.0 + 70.0 * i as f64], words("星の道", 60.0, hex(0xe8456b)));
+        l.effects.facets = Some(facets(kind));
+        l.effects.strokes = vec![Stroke { color: Color::WHITE, width: 4.0, corner: Corner::Round }];
+    }
+    let l = add(&mut d, "テープ", [220.0, 10.0], words("星の道", 60.0, hex(0xe8456b)));
+    l.effects.facets = Some(facets(FacetKind::Strip));
+    if let Content::Text(t) = &mut l.content {
+        t.bones = Some(Bones { width: 0.12, round: false, ball: 0.0, gap: 0.0 });
+    }
+    let l = add(&mut d, "切り絵", [220.0, 80.0], words("星の道", 60.0, hex(0xd62839)));
+    l.effects.rough = Some(Rough { size: 9.0, ..Default::default() });
+    l.effects.facets = Some(Facets { whole: true, ..facets(FacetKind::Stripe) });
+    l.effects.shadow = Some(Shadow { dy: 2.0, blur: 3.0, ..Default::default() });
+    let s = same_svg("facets", &d, 0.9, 0.9);
+    assert!(!s.contains("<image"), "塗り分けも、切った縁も、線のまま");
+    same_psd("facets", &d);
+
+    let l = add(&mut d, "線", [220.0, 150.0], words("星の道", 60.0, hex(0x1d3557)));
+    l.effects.inline = Some(Inline::default());
+    let s = same_svg("inline", &d, 0.9, 0.9);
+    assert_eq!(s.matches("<image").count(), 1, "内側の線だけが、絵になって重なる");
+    for (x, kind) in [(20.0, RoughKind::Print), (220.0, RoughKind::Scratch)] {
+        let l = add(&mut d, kind.name(), [x, 215.0], words("星の道", 60.0, hex(0x202020)));
+        l.effects.rough = Some(Rough { kind, size: 8.0, ..Default::default() });
+    }
+    let s = same_svg("worn", &d, 0.9, 0.9);
+    assert_eq!(s.matches("<image").count(), 3, "かすれた物は、丸ごと絵になる");
+    same_psd("worn", &d);
+}
+
 /// 仕上げは、ほかのソフトにはないので、絵のレイヤーにして渡す。
 #[test]
 fn finishes_look_the_same_in_other_software() {

@@ -87,6 +87,10 @@ pub enum Target {
     Light,
     Shade,
     Rim,
+    /// 内側の線
+    Inline,
+    /// 塗り分けた面の色
+    Facet(usize),
     /// 文字の一部だけの色。本文での範囲
     Mark(usize, usize),
     /// 作り直せる飾りの色
@@ -110,6 +114,8 @@ impl Target {
             Target::Glow => l.effects.glow.map(|g| g.color),
             Target::Inner => l.effects.inner.map(|s| s.color),
             Target::Rim => l.effects.rim.map(|r| r.color),
+            Target::Inline => l.effects.inline.map(|i| i.color),
+            Target::Facet(i) => l.effects.facets.as_ref()?.colors.get(i).copied(),
             Target::Light => l.effects.bevel.map(|b| b.light),
             Target::Shade => l.effects.bevel.map(|b| b.shade),
             Target::Mark(from, _) => match &l.content {
@@ -148,6 +154,8 @@ impl Target {
             Target::Glow => l.effects.glow.iter_mut().for_each(|g| g.color = c),
             Target::Inner => l.effects.inner.iter_mut().for_each(|s| s.color = c),
             Target::Rim => l.effects.rim.iter_mut().for_each(|r| r.color = c),
+            Target::Inline => l.effects.inline.iter_mut().for_each(|i| i.color = c),
+            Target::Facet(i) => l.effects.facets.iter_mut().filter_map(|f| f.colors.get_mut(i)).for_each(|v| *v = c),
             Target::Light => l.effects.bevel.iter_mut().for_each(|b| b.light = c),
             Target::Shade => l.effects.bevel.iter_mut().for_each(|b| b.shade = c),
             Target::Mark(from, to) => {
@@ -178,6 +186,8 @@ impl Target {
             Target::Glow => "光彩".into(),
             Target::Inner => "内側の影".into(),
             Target::Rim => "リムライト".into(),
+            Target::Inline => "内側の線".into(),
+            Target::Facet(i) => format!("面 {}", i + 1),
             Target::Light => "縁の明るい所".into(),
             Target::Shade => "縁の暗い所".into(),
             Target::Mark(..) => "選んだ文字".into(),
