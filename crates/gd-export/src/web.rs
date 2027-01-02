@@ -12,18 +12,18 @@ use crate::{Pixels, Progress, atlas};
 
 /// ゲームに入れる計算。作り直し方は`installer/figure.py`を見る。
 pub const FIGURE_WASM: &[u8] = include_bytes!("web/figure.wasm");
-const SCRIPT: &str = include_str!("web/figure.js");
+pub(crate) const SCRIPT: &str = include_str!("web/figure.js");
 const TYPES: &str = include_str!("web/figure.d.ts");
 const VUE: &str = include_str!("web/LiveFigure.vue");
 const PAGE: &str = include_str!("web/index.html");
 const README: &str = include_str!("web/README.md");
-const LICENSES: &str = include_str!("web/LICENSES.txt");
+pub(crate) const LICENSES: &str = include_str!("web/LICENSES.txt");
 
 /// PC用と、スマートフォン用の、1枚の限度
-const LARGE: u32 = 4096;
+pub(crate) const LARGE: u32 = 4096;
 const SMALL: u32 = 2048;
 /// 縮めて出しても、隣の絵がにじまない幅
-const GAP: u32 = 6;
+pub(crate) const GAP: u32 = 6;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -63,15 +63,18 @@ struct PartFile<'a> {
     cells: Vec<usize>,
 }
 #[derive(Serialize)]
-struct SheetFile {
-    image: String,
-    size: [u32; 2],
-    scale: f64,
-    spots: Vec<[f64; 4]>,
+pub(crate) struct SheetFile {
+    pub image: String,
+    /// 色と濃さを分けた時の、濃さの絵
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alpha: Option<String>,
+    pub size: [u32; 2],
+    pub scale: f64,
+    pub spots: Vec<[f64; 4]>,
 }
 /// 重ね方。下から順に並ぶ。
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
-struct Node {
+pub(crate) struct Node {
     #[serde(skip_serializing_if = "Option::is_none")]
     part: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -88,7 +91,7 @@ struct Node {
     clip: bool,
 }
 
-fn nodes(list: &[Layer], at: &HashMap<Id, usize>) -> Vec<Node> {
+pub(crate) fn nodes(list: &[Layer], at: &HashMap<Id, usize>) -> Vec<Node> {
     let mut out: Vec<Node> = vec![];
     // 下地の絵がなくなったら、クリッピングも出さない
     let mut base = false;
@@ -146,7 +149,7 @@ fn cells(s: &Sprite) -> Vec<usize> {
     out
 }
 
-fn bytes(px: &[[f32; 4]]) -> Vec<u8> {
+pub(crate) fn bytes(px: &[[f32; 4]]) -> Vec<u8> {
     px.iter()
         .flat_map(|c| {
             let k = if c[3] > 0.0 { 255.0 / c[3] } else { 0.0 };
@@ -227,12 +230,7 @@ pub struct WebMade {
 #[allow(clippy::too_many_arguments)]
 pub fn write_web(doc: &Document, screen: Id, name: &str, dir: &Path, opt: &WebOptions, fonts: &Arc<Fonts>, p: &Progress) -> Result<WebMade> {
     std::fs::create_dir_all(dir).map_err(|e| Error(format!("フォルダ「{}」を使えませんでした。{e}", dir.display())))?;
-    // 前に書き出した立ち絵の場所でなければ、ゲームのindex.htmlなどを消してしまわないように止める
-    if !dir.join("figure.json").exists()
-        && let Some(n) = web_files().into_iter().find(|n| dir.join(n).exists())
-    {
-        return Err(Error(format!("「{}」には、別の「{n}」があります。消してしまわないように、やめました。フォルダの名前を変えてください", dir.display())));
-    }
+    guard(dir, &web_files(), false)?;
     p.all.store(5, std::sync::atomic::Ordering::Relaxed);
     let mut percent = opt.percent.clamp(5, 100) as f64;
     let (puppet, big) = loop {
@@ -270,7 +268,11 @@ pub fn write_web(doc: &Document, screen: Id, name: &str, dir: &Path, opt: &WebOp
         anchors: &puppet.anchors,
         parts: parts.iter().map(|s| PartFile { name: doc.layer(s.layer).map_or(String::new(), |l| doc.layer_name(l)), skin: s.part, cells: cells(s) }).collect(),
         draw: &draw,
-        sheets: sheets.iter().zip(&images).map(|(((px, spots), k), n)| SheetFile { image: n.clone(), size: [px.width, px.height], scale: *k, spots: spots.clone() }).collect(),
+        sheets: sheets
+            .iter()
+            .zip(&images)
+            .map(|(((px, spots), k), n)| SheetFile { image: n.clone(), alpha: None, size: [px.width, px.height], scale: *k, spots: spots.clone() })
+            .collect(),
         script: &script,
     };
     let json = serde_json::to_vec(&file).map_err(|e| Error(e.to_string()))?;
@@ -294,6 +296,27 @@ pub fn write_web(doc: &Document, screen: Id, name: &str, dir: &Path, opt: &WebOp
     }
     p.tick()?;
     Ok(WebMade { files: out.len(), bytes: out.iter().map(|f| f.1.len() as u64).sum(), percent: percent.round() as u32 })
+}
+
+/// 前に書き出した同じ種類の物の場所でなければ、ゲームのindex.htmlなどを消してしまわないように止める。
+pub(crate) fn guard(dir: &Path, files: &[&str], scene: bool) -> Result<()> {
+    #[derive(Deserialize)]
+    struct Old {
+        cg: Option<serde::de::IgnoredAny>,
+    }
+    match std::fs::read(dir.join("figure.json")) {
+        Ok(old) => match serde_json::from_slice::<Old>(&old) {
+            Ok(o) if o.cg.is_some() != scene => {
+                let what = if scene { "動く立ち絵" } else { "動くイベントCG" };
+                Err(Error(format!("「{}」には、{what}が入っています。消してしまわないように、やめました。フォルダの名前を変えてください", dir.display())))
+            }
+            _ => Ok(()),
+        },
+        Err(_) => match files.iter().find(|n| dir.join(n).exists()) {
+            Some(n) => Err(Error(format!("「{}」には、別の「{n}」があります。消してしまわないように、やめました。フォルダの名前を変えてください", dir.display()))),
+            None => Ok(()),
+        },
+    }
 }
 
 /// 名前の入る、説明や型のファイル。

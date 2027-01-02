@@ -7,6 +7,7 @@
 
 mod arrange;
 mod blend;
+mod diorama;
 mod effects;
 mod finish;
 mod leaf;
@@ -32,6 +33,7 @@ use gd_text::{Fonts, Layout};
 use rayon::prelude::*;
 
 pub use arrange::{Flaw, FlawKind};
+pub use diorama::{Diorama, Scrap, flake_sprite};
 use finish::{Glow, Ready, Source};
 use leaf::Veil;
 pub use leaf::{Tone, nine_patch, shape_patches, text_patches};

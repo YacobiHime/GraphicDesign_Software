@@ -69,11 +69,13 @@ impl Progress {
 
 /// 動きごとに作るファイル。コマごとのPNGでは、入れるフォルダ。
 pub fn motion_files(base: &str, takes: &[Take], f: MotionFormat) -> Vec<String> {
+    clip_files(base, takes.iter().map(|t| t.name.as_str()), f)
+}
+pub(crate) fn clip_files<'a>(base: &str, names: impl Iterator<Item = &'a str>, f: MotionFormat) -> Vec<String> {
     let mut used: Vec<String> = vec![];
-    takes
-        .iter()
+    names
         .map(|t| {
-            let whole = safe_name(&format!("{base}_{}", t.name), "動き");
+            let whole = safe_name(&format!("{base}_{t}"), "動き");
             let mut name = whole.clone();
             for n in 2.. {
                 if !used.contains(&name.to_lowercase()) {
@@ -112,8 +114,6 @@ struct SheetFile<'a> {
 /// 動きを`dir`に書き出す。返すのは、作ったファイルの数。
 #[allow(clippy::too_many_arguments)]
 pub fn write_motion(doc: &Document, screen: Id, base: &str, takes: &[Take], dir: &Path, opt: &MotionOptions, fonts: &Arc<Fonts>, p: &Progress) -> Result<usize> {
-    let fail = |e: std::io::Error| Error(format!("フォルダ「{}」を使えませんでした。{e}", dir.display()));
-    std::fs::create_dir_all(dir).map_err(fail)?;
     let tune = doc.screen(screen).and_then(|s| s.motion.as_ref()).map(|m| m.tune).unwrap_or_default();
     let mut puppet = Puppet::new(doc, screen, opt.percent.clamp(5, 100) as f64 / 100.0, fonts.clone()).ok_or(Error("書き出す画面がありません".into()))?;
     if !puppet.alive() {
@@ -124,19 +124,45 @@ pub fn write_motion(doc: &Document, screen: Id, base: &str, takes: &[Take], dir:
         puppet.hide_still();
     }
     let runs: Vec<Vec<Frame>> = takes.iter().map(|t| t.frames(opt.fps as f64, &tune)).collect();
-    let total: usize = runs.iter().map(Vec::len).sum();
-    let (w, h) = puppet.size();
+    let clips: Vec<Clip> = takes.iter().zip(&runs).map(|(t, r)| Clip { name: t.name.clone(), looped: t.looped, secs: t.secs, many: r.len() }).collect();
+    let files = motion_files(base, takes, opt.format);
+    let size = puppet.size();
+    write_clips(&clips, &files, dir, opt.format, size, opt.trim && !opt.back, p, &mut |i, n| puppet.draw(&runs[i][n]))
+}
+
+/// 1本の動き。
+pub(crate) struct Clip {
+    pub name: String,
+    pub looped: bool,
+    pub secs: f64,
+    /// コマの数
+    pub many: usize,
+}
+/// 何本かの動きを書く。`shot`は、何本目の何コマ目かを渡すと、その絵を返す。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn write_clips(
+    clips: &[Clip],
+    files: &[String],
+    dir: &Path,
+    format: MotionFormat,
+    (w, h): (u32, u32),
+    trim: bool,
+    p: &Progress,
+    shot: &mut dyn FnMut(usize, usize) -> Vec<u8>,
+) -> Result<usize> {
+    let fail = |e: std::io::Error| Error(format!("フォルダ「{}」を使えませんでした。{e}", dir.display()));
+    std::fs::create_dir_all(dir).map_err(fail)?;
+    let total: usize = clips.iter().map(|c| c.many).sum();
     let mut area = [0, 0, w as usize, h as usize];
     // 余白を調べた時に描いたコマは、覚えておける量なら使い回す
     let keep = total * w as usize * h as usize * 4 <= KEEP;
     let mut kept: std::collections::VecDeque<Vec<u8>> = Default::default();
-    let trim = opt.trim && !opt.back;
     p.all.store(if trim { total * 2 } else { total }, Relaxed);
     if trim {
         // どの動きのどのコマも入る範囲。大きさが揃うので、ゲームで差し替えてもずれない
         let mut b: Option<[usize; 4]> = None;
-        for f in runs.iter().flatten() {
-            let px = puppet.draw(f);
+        for (i, n) in clips.iter().enumerate().flat_map(|(i, c)| (0..c.many).map(move |n| (i, n))) {
+            let px = shot(i, n);
             if let Some(n) = ink(&px, w as usize) {
                 b = Some(b.map_or(n, |b| [b[0].min(n[0]), b[1].min(n[1]), b[2].max(n[2]), b[3].max(n[3])]));
             }
@@ -148,13 +174,13 @@ pub fn write_motion(doc: &Document, screen: Id, base: &str, takes: &[Take], dir:
         area = b.ok_or(Error("何も描かれていません".into()))?;
     }
     let (cw, ch) = (area[2] - area[0], area[3] - area[1]);
-    let files = motion_files(base, takes, opt.format);
     let mut made = 0;
-    for ((take, frames), file) in takes.iter().zip(&runs).zip(&files) {
-        let fps = frames.len() as f64 / take.secs.max(0.05);
+    for ((i, take), file) in clips.iter().enumerate().zip(files) {
+        let frames = take.many;
+        let fps = frames as f64 / take.secs.max(0.05);
         let path = dir.join(file);
-        let mut draw = |f: &Frame| cut(&kept.pop_front().unwrap_or_else(|| puppet.draw(f)), w as usize, area);
-        match opt.format {
+        let mut draw = |n: usize| cut(&kept.pop_front().unwrap_or_else(|| shot(i, n)), w as usize, area);
+        match format {
             MotionFormat::Apng => {
                 save(&path, |to| apng(to, cw as u32, ch as u32, frames, take.looped, fps, &mut draw, p))?;
                 made += 1;
@@ -165,24 +191,24 @@ pub fn write_motion(doc: &Document, screen: Id, base: &str, takes: &[Take], dir:
             }
             MotionFormat::Frames => {
                 std::fs::create_dir_all(&path).map_err(fail)?;
-                for (n, list) in frames.chunks(8).enumerate() {
-                    let shots: Vec<Vec<u8>> = list.iter().map(&mut draw).collect();
+                for from in (0..frames).step_by(8) {
+                    let shots: Vec<Vec<u8>> = (from..frames.min(from + 8)).map(&mut draw).collect();
                     shots.par_iter().enumerate().try_for_each(|(i, px)| {
-                        write_png(&path.join(format!("{:04}.png", n * 8 + i + 1)), cw as u32, ch as u32, px)?;
+                        write_png(&path.join(format!("{:04}.png", from + i + 1)), cw as u32, ch as u32, px)?;
                         p.tick()
                     })?;
                 }
-                made += frames.len();
+                made += frames;
             }
             MotionFormat::Sheet => {
-                let Some(cols) = columns(frames.len(), cw, ch) else {
-                    return Err(Error(format!("「{}」は{}コマあり、1枚に並べると{SHEET_MAX}pxを超えます。大きさか、1秒のコマ数を減らしてください", take.name, frames.len())));
+                let Some(cols) = columns(frames, cw, ch) else {
+                    return Err(Error(format!("「{}」は{}コマあり、1枚に並べると{SHEET_MAX}pxを超えます。大きさか、1秒のコマ数を減らしてください", take.name, frames)));
                 };
-                let rows = frames.len().div_ceil(cols);
+                let rows = frames.div_ceil(cols);
                 let sw = cols * cw;
                 let mut out = vec![0u8; sw * rows * ch * 4];
-                for (i, f) in frames.iter().enumerate() {
-                    let px = draw(f);
+                for i in 0..frames {
+                    let px = draw(i);
                     let (x, y) = (i % cols * cw, i / cols * ch);
                     px.chunks_exact(cw * 4).enumerate().for_each(|(r, row)| {
                         let a = ((y + r) * sw + x) * 4;
@@ -197,7 +223,7 @@ pub fn write_motion(doc: &Document, screen: Id, base: &str, takes: &[Take], dir:
                     image: file,
                     frame: [cw, ch],
                     columns: cols,
-                    count: frames.len(),
+                    count: frames,
                     fps,
                     looped: take.looped,
                     offset: [area[0] as i32, area[1] as i32],
@@ -234,22 +260,22 @@ fn save(path: &Path, f: impl FnOnce(&mut BufWriter<std::fs::File>) -> Result<()>
     go().inspect_err(|_| drop(std::fs::remove_file(&tmp)))
 }
 
-type Draw<'a> = &'a mut dyn FnMut(&Frame) -> Vec<u8>;
+type Draw<'a> = &'a mut dyn FnMut(usize) -> Vec<u8>;
 
 #[allow(clippy::too_many_arguments)]
-fn apng(to: &mut BufWriter<std::fs::File>, w: u32, h: u32, frames: &[Frame], looped: bool, fps: f64, draw: Draw, p: &Progress) -> Result<()> {
+fn apng(to: &mut BufWriter<std::fs::File>, w: u32, h: u32, frames: usize, looped: bool, fps: f64, draw: Draw, p: &Progress) -> Result<()> {
     let bad = |e: png::EncodingError| Error(format!("動くPNGにできませんでした。{e}"));
     let mut e = png::Encoder::new(to, w, h);
     e.set_color(png::ColorType::Rgba);
     e.set_depth(png::BitDepth::Eight);
     e.set_compression(png::Compression::Fast);
-    e.set_animated(frames.len() as u32, if looped { 0 } else { 1 }).map_err(bad)?;
+    e.set_animated(frames as u32, if looped { 0 } else { 1 }).map_err(bad)?;
     e.set_frame_delay(100, (fps * 100.0).round().clamp(1.0, 65535.0) as u16).map_err(bad)?;
     e.set_blend_op(png::BlendOp::Source).map_err(bad)?;
     e.set_dispose_op(png::DisposeOp::None).map_err(bad)?;
     let mut out = e.write_header().map_err(bad)?;
     let mut last: Option<Vec<u8>> = None;
-    for f in frames {
+    for f in 0..frames {
         let px = draw(f);
         // 前のコマから変わった所だけを入れて、小さくする
         let r = last.as_ref().map_or([0, 0, w as usize, h as usize], |l| changed(l, &px, w as usize));
@@ -264,7 +290,7 @@ fn apng(to: &mut BufWriter<std::fs::File>, w: u32, h: u32, frames: &[Frame], loo
 }
 
 #[allow(clippy::too_many_arguments)]
-fn gif_file(to: &mut BufWriter<std::fs::File>, w: usize, h: usize, frames: &[Frame], looped: bool, fps: f64, draw: Draw, p: &Progress) -> Result<()> {
+fn gif_file(to: &mut BufWriter<std::fs::File>, w: usize, h: usize, frames: usize, looped: bool, fps: f64, draw: Draw, p: &Progress) -> Result<()> {
     let bad = |e: gif::EncodingError| Error(format!("GIFにできませんでした。{e}"));
     if w > u16::MAX as usize || h > u16::MAX as usize {
         return Err(Error("GIFにするには大きすぎます".into()));
@@ -273,8 +299,8 @@ fn gif_file(to: &mut BufWriter<std::fs::File>, w: usize, h: usize, frames: &[Fra
     if looped {
         e.set_repeat(gif::Repeat::Infinite).map_err(bad)?;
     }
-    for (n, list) in frames.chunks(8).enumerate() {
-        let shots: Vec<Vec<u8>> = list.iter().map(&mut *draw).collect();
+    for from in (0..frames).step_by(8) {
+        let shots: Vec<Vec<u8>> = (from..frames.min(from + 8)).map(&mut *draw).collect();
         let done: Vec<gif::Frame> = shots
             .into_par_iter()
             .enumerate()
@@ -285,7 +311,7 @@ fn gif_file(to: &mut BufWriter<std::fs::File>, w: usize, h: usize, frames: &[Fra
                 f.dispose = gif::DisposalMethod::Background;
                 // 1/100秒ずつしか決められないので、端数がたまらないように配る
                 let at = |k: usize| (k as f64 * 100.0 / fps).round() as u16;
-                let k = n * 8 + i;
+                let k = from + i;
                 f.delay = (at(k + 1) - at(k)).max(1);
                 f
             })

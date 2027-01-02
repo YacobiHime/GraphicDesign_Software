@@ -1,10 +1,10 @@
-// 動く立ち絵を、Webのゲームで動かす入口。
+// 動く立ち絵と動くイベントCGを、Webのゲームで動かす入口。
 //
 //   import { load } from "./mina/figure.js";
 //   const mina = await load("./mina/", document.querySelector("#mina"));
-//   mina.scene("考える");
+//   mina.scene("考える");     // イベントCGなら shot("ゆっくり寄る")
 //
-// 使い方は README.md、名前の一覧は figure.d.ts にあります。
+// 使い方は README.md、名前の一覧は figure.d.ts か scene.d.ts にあります。
 // このファイルと figure.wasm は MIT ライセンスです（LICENSES.txt）。
 
 const WORKER = "gd-figure";
@@ -23,14 +23,18 @@ const MODES = [
   "HardMix", "Darken", "Lighten", "DarkerColor", "LighterColor", "Difference", "Exclusion", "Subtract", "Divide", "Hue", "Saturation", "Color", "Luminosity",
 ];
 const VERTEX = `
-attribute vec2 at; attribute vec2 uv; uniform vec4 map; uniform vec2 sheet; varying vec2 t;
-void main() { t = uv * sheet; gl_Position = vec4(at * map.xy + map.zw, 0.0, 1.0); }`;
+attribute vec2 at; attribute vec2 uv; attribute float pale; uniform vec4 map; uniform vec2 sheet; varying vec2 t; varying float v;
+void main() { t = uv * sheet; v = pale; gl_Position = vec4(at * map.xy + map.zw, 0.0, 1.0); }`;
 const PLAIN = `
-precision highp float; varying vec2 t; uniform sampler2D tex; uniform float power; uniform float flip;
+precision highp float; varying vec2 t; varying float v; uniform sampler2D tex; uniform float power; uniform float flip;
 void main() {
-  vec4 c = texture2D(tex, t) * power;
+  vec4 c = texture2D(tex, t) * power * v;
   gl_FragColor = flip > 0.5 ? vec4(vec3(1.0 - c.a) + c.rgb, 1.0) : c;
 }`;
+// 色と濃さに分けた絵を、1枚に戻す
+const JOIN = `
+precision highp float; varying vec2 t; uniform sampler2D tex; uniform sampler2D back;
+void main() { float a = texture2D(back, t).r; gl_FragColor = vec4(texture2D(tex, t).rgb * a, a); }`;
 // 合成モードの計算は、ソフトの blend.rs と同じ
 const BLEND = `
 precision highp float; varying vec2 t; uniform sampler2D tex; uniform sampler2D back; uniform vec2 size;
@@ -102,27 +106,29 @@ class Core {
 
   static async open(canvas, info, base, options) {
     const sheet = pickSheet(info, options);
-    const [wasm, image] = await Promise.all([start(new URL("figure.wasm", base)), picture(new URL(sheet.image, base))]);
-    const text = new TextEncoder().encode(JSON.stringify({ anchors: info.anchors, parts: info.parts, script: info.script }));
+    const images = () => Promise.all([sheet.image, sheet.alpha].map((n) => n && picture(new URL(n, base))));
+    const [wasm, image] = await Promise.all([start(new URL("figure.wasm", base)), images()]);
+    const { anchors, parts, script, size, cg } = info;
+    const text = new TextEncoder().encode(JSON.stringify(cg ? { size, cg, parts } : { anchors, parts, script }));
     // 場所を作ると`buffer`が替わることがあるので、先に作る
     const to = wasm.fig_text(text.length);
     new Uint8Array(wasm.memory.buffer, to, text.length).set(text);
     const count = wasm.fig_load();
     if (count < 0) throw new Error("figure.json を読めませんでした。figure.wasm と figure.json は、同じ時に書き出した物を使ってください");
     const core = new Core(canvas, info, wasm, sheet, image, count);
-    image.close?.();
+    image.forEach((i) => i?.close?.());
     // 絵は画面の側の記憶に残さず、描く機械が止められた時だけ読み直す
     canvas.addEventListener("webglcontextlost", (e) => { e.preventDefault(); core.gl = null; });
     canvas.addEventListener("webglcontextrestored", async () => {
-      const again = await picture(new URL(sheet.image, base));
+      const again = await images();
       core.build(again);
-      again.close?.();
+      again.forEach((i) => i?.close?.());
       core.draw();
     });
     return core;
   }
 
-  build(image) {
+  build([image, alpha]) {
     const look = { alpha: true, antialias: false, depth: false, stencil: false, premultipliedAlpha: true, powerPreference: "low-power" };
     const two = this.canvas.getContext("webgl2", look);
     const gl = two || this.canvas.getContext("webgl", look);
@@ -138,6 +144,7 @@ class Core {
       }
       gl.bindAttribLocation(p, 0, "at");
       gl.bindAttribLocation(p, 1, "uv");
+      gl.bindAttribLocation(p, 2, "pale");
       gl.linkProgram(p);
       if (!gl.getProgramParameter(p, gl.LINK_STATUS) && !gl.isContextLost()) throw new Error("WebGL の準備に失敗しました：" + gl.getProgramInfoLog(p));
       const u = {};
@@ -150,11 +157,9 @@ class Core {
     this.gl = gl;
     this.plain = program(PLAIN);
     this.blend = this.needsBack(this.info.draw) ? program(BLEND) : null;
-    this.tex = this.texture(!!two);
-    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+    gl.vertexAttrib1f(2, 1);
     gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
-    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    this.tex = alpha ? this.join(program(JOIN), image, alpha, !!two) : this.upload(image, !!two);
     if (two) {
       // 小さく出す時に、線がちらつかないようにする。隣の絵がにじむほどは縮めない
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, 2);
@@ -166,20 +171,22 @@ class Core {
     this.runs = [];
     let at = 0;
     this.info.parts.forEach((p, n) => {
-      const nx = Math.max(1, Math.ceil((p.w - 1) / p.step)), ny = Math.max(1, Math.ceil((p.h - 1) / p.step));
-      const many = (nx + 1) * (ny + 1), first = index.length, [x, y, w, h] = this.sheet.spots[n];
+      const dust = p.fall != null;
+      const [nx, ny] = p.grid ?? [Math.max(1, Math.ceil((p.w - 1) / p.step)), Math.max(1, Math.ceil((p.h - 1) / p.step))];
+      const many = dust ? p.many * 4 : (nx + 1) * (ny + 1), first = index.length, [x, y, w, h] = this.sheet.spots[n];
       for (let i = at; i < at + many; i++) {
         texels[i * 2] = x + (texels[i * 2] * w) / p.w;
         texels[i * 2 + 1] = y + (texels[i * 2 + 1] * h) / p.h;
       }
-      // 絵のある升だけを描く
-      for (let r = 0; r < p.cells.length; r += 2) {
+      // 舞う物は、1つずつの四角。ほかは、絵のある升だけを描く
+      for (let a = at; dust && a < at + many; a += 4) index.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+      for (let r = 0; r < (p.cells?.length ?? 0); r += 2) {
         for (let c = p.cells[r]; c < p.cells[r] + p.cells[r + 1]; c++) {
           const a = at + Math.floor(c / nx) * (nx + 1) + (c % nx);
           index.push(a, a + 1, a + nx + 1, a + 1, a + nx + 2, a + nx + 1);
         }
       }
-      this.runs.push({ at, many, first, length: index.length - first });
+      this.runs.push({ at, many, first, length: index.length - first, dust });
       at += many;
     });
     const buffer = (kind, data, use) => {
@@ -191,6 +198,7 @@ class Core {
     this.index = buffer(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(index), gl.STATIC_DRAW);
     this.texels = buffer(gl.ARRAY_BUFFER, texels, gl.STATIC_DRAW);
     this.points = buffer(gl.ARRAY_BUFFER, this.count * 8, gl.DYNAMIC_DRAW);
+    this.pales = this.info.cg ? buffer(gl.ARRAY_BUFFER, this.count * 4, gl.DYNAMIC_DRAW) : null;
     this.quad = buffer(gl.ARRAY_BUFFER, 64, gl.DYNAMIC_DRAW);
     gl.enableVertexAttribArray(0);
     gl.enableVertexAttribArray(1);
@@ -217,9 +225,47 @@ class Core {
     return t;
   }
 
+  upload(image, mips) {
+    const gl = this.gl, t = this.texture(mips);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    return t;
+  }
+  /** 色の絵（JPEG）と濃さの絵（PNG）を、描く機械の中で1枚にする。元の2枚は残さない。 */
+  join({ p, u }, image, alpha, mips) {
+    const gl = this.gl, [w, h] = this.sheet.size;
+    const a = this.upload(image, false), b = this.upload(alpha, false), out = this.texture(mips);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    const frame = gl.createFramebuffer(), quad = gl.createBuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, frame);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, out, 0);
+    gl.viewport(0, 0, w, h);
+    gl.disable(gl.BLEND);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.useProgram(p);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, b);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, a);
+    gl.uniform1i(u.tex, 0);
+    gl.uniform1i(u.back, 1);
+    gl.uniform2f(u.sheet, 1, 1);
+    gl.uniform4f(u.map, 2, 2, -1, -1);
+    gl.bindBuffer(gl.ARRAY_BUFFER, quad);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
+    for (const i of [0, 1]) gl.enableVertexAttribArray(i), gl.vertexAttribPointer(i, 2, gl.FLOAT, false, 0, 0);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.deleteFramebuffer(frame), gl.deleteBuffer(quad), gl.deleteTexture(a), gl.deleteTexture(b);
+    gl.bindTexture(gl.TEXTURE_2D, out);
+    return out;
+  }
+
   /** 画面の大きさ。 */
   resize(w, h) {
     const c = this.canvas;
+    if (this.info.cg) this.wasm.fig_view(w / h);
     if (c.width === w && c.height === h) return;
     (c.width = w), (c.height = h);
     for (const b of this.bench) this.gl?.deleteTexture(b.tex), this.gl?.deleteFramebuffer(b.frame);
@@ -237,7 +283,7 @@ class Core {
   tick(dt) {
     const changed = this.wasm.fig_step(dt) !== 0;
     if (changed || this.held) this.draw();
-    const now = this.wasm.fig_now(), moved = now !== this.now;
+    const now = this.info.cg ? this.wasm.fig_camera() : this.wasm.fig_now(), moved = now !== this.now;
     this.now = now;
     return moved;
   }
@@ -252,7 +298,12 @@ class Core {
     gl.bindBuffer(gl.ARRAY_BUFFER, this.points);
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, pts);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.index);
-    const [vx, vy, vw, vh] = this.info.view;
+    if (this.pales) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.pales);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Float32Array(memory, this.wasm.fig_alphas(), this.count));
+    }
+    // イベントCGは、画面の形に合わせて見せる範囲が変わる
+    const [vx, vy, vw, vh] = this.info.view ?? [0, 0, this.wasm.fig_side(0), this.wasm.fig_side(1)];
     this.map = [2 / vw, -2 / vh, -1 - (2 * vx) / vw, 1 + (2 * vy) / vh];
     // パーツごとの、画面の中での範囲（左、下、右、上）
     this.areas = this.runs.map((r, n) => {
@@ -271,8 +322,10 @@ class Core {
     });
     gl.viewport(0, 0, w, h);
     this.aim(null, [0, 0, w, h]);
-    gl.clearColor(0, 0, 0, 0);
+    const back = this.info.back;
+    gl.clearColor(...(back ? [...back, 1] : [0, 0, 0, 0]));
     gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.clearColor(0, 0, 0, 0);
     this.list(this.info.draw, null, 0);
   }
   aim(frame, [x0, y0, x1, y1]) {
@@ -383,9 +436,15 @@ class Core {
       gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
       gl.bindBuffer(gl.ARRAY_BUFFER, this.texels);
       gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 0, 0);
+      if (r.dust) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.pales);
+        gl.enableVertexAttribArray(2);
+        gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 0, 0);
+      }
       gl.uniform4f(u.map, ...this.map);
       gl.uniform2f(u.sheet, 1 / W, 1 / H);
       gl.drawElements(gl.TRIANGLES, r.length, gl.UNSIGNED_INT, r.first * 4);
+      if (r.dust) gl.disableVertexAttribArray(2);
     }
   }
   close() {
@@ -407,7 +466,7 @@ async function start(url) {
 }
 async function picture(url) {
   if (typeof createImageBitmap === "function") {
-    const blob = await (await get(url, "立ち絵の絵")).blob();
+    const blob = await (await get(url, "絵")).blob();
     try {
       return await createImageBitmap(blob, { premultiplyAlpha: "premultiply", colorSpaceConversion: "none" });
     } catch {
@@ -497,7 +556,9 @@ function desk(core, tell) {
     wear: (s, o) => w.fig_wear(s, o),
     mood: (v) => w.fig_mood(v),
     look: (on, x, y) => w.fig_look(on, x, y),
-    talk: (k, v) => w.fig_talk(k, v),
+    talk: (k, v, who) => w.fig_talk(k, v, who ?? 0),
+    shot: (i) => w.fig_shot(i),
+    effect: (i, on) => w.fig_fall(i, on),
     calm: (on) => w.fig_calm(on),
     busy: (on) => (loop.busy = on),
     run: (on) => loop.go(on),
@@ -556,17 +617,17 @@ function hire(canvas) {
 // ---------------------------------------------------------------- ゲームから使う所
 
 /**
- * 立ち絵を読み込んで動かす。
- * `place`は、<canvas>か、立ち絵を入れる要素。
+ * 立ち絵か、イベントCGを読み込んで動かす。
+ * `place`は、<canvas>か、絵を入れる要素。
  */
 export async function load(src, place, options = {}) {
   const base = new URL(src.endsWith("/") ? src : src + "/", document.baseURI);
-  if (!place) throw new Error("立ち絵を出す <canvas> か要素を渡してください");
+  if (!place) throw new Error("絵を出す <canvas> か要素を渡してください");
   const info = await (await get(new URL("figure.json", base), "figure.json")).json();
   if (info.version !== 1) throw new Error("figure.js と figure.json の版が合いません。同じ時に書き出した物を使ってください");
   const own = !(place instanceof HTMLCanvasElement), canvas = own ? document.createElement("canvas") : place;
   if (own) {
-    canvas.style.cssText = "display:block;width:100%;height:100%;object-fit:contain;object-position:bottom";
+    canvas.style.cssText = "display:block;width:100%;height:100%;" + (info.cg ? "object-fit:cover" : "object-fit:contain;object-position:bottom");
     place.append(canvas);
   }
   if (!canvas.hasAttribute("role")) {
@@ -584,18 +645,34 @@ export async function load(src, place, options = {}) {
 
 async function begin(info, base, canvas, options, clean) {
   const size = () => {
-    const r = canvas.getBoundingClientRect(), [, , vw, vh] = info.view;
+    const r = canvas.getBoundingClientRect();
+    if (info.cg) {
+      // 置いた所を埋める。絵の画素より細かくしても、きれいにはならない
+      const [w, h] = r.width && r.height ? [r.width, r.height] : [960, 540];
+      const dots = Math.min(globalThis.devicePixelRatio || 1, options.maxPixelRatio ?? 3);
+      const s = Math.min(dots, (info.size[1] * 1.25) / h, (info.size[0] * 1.25) / w);
+      return [Math.max(1, Math.round(w * s)), Math.max(1, Math.round(h * s))];
+    }
+    const [, , vw, vh] = info.view;
     const k = Math.min(r.width / vw, r.height / vh) || Math.min(1, 480 / vh);
     // 描いた絵より大きくしても、きれいにはならない
     const s = Math.min(k * Math.min(globalThis.devicePixelRatio || 1, options.maxPixelRatio ?? 3), 1);
     return [Math.max(1, Math.round(vw * s)), Math.max(1, Math.round(vh * s))];
   };
   const phone = globalThis.matchMedia?.("(pointer: coarse)").matches && Math.min(screen.width, screen.height) < 600;
-  const how = { quality: options.quality ?? "auto", need: size()[0] / info.view[2], small: phone || (navigator.deviceMemory ?? 8) <= 2 };
-  const script = info.script, events = { scene: new Set(), fps: new Set() };
+  const how = { quality: options.quality ?? "auto", need: info.cg ? Math.max(size()[0] / info.size[0], size()[1] / info.size[1]) : size()[0] / info.view[2], small: phone || (navigator.deviceMemory ?? 8) <= 2 };
+  const script = info.script, events = { scene: new Set(), shot: new Set(), end: new Set(), fps: new Set() };
   const state = { fps: 0, now: -1, worker: false };
   const tell = (kind, v) => {
     if (kind === "fps") state.fps = v;
+    if (kind === "scene" && info.cg) {
+      // 番号の2倍に、終わった印の1が足してある
+      const i = v >> 1, name = info.cg.shots[i]?.name ?? "", before = state.now >> 1;
+      state.now = v;
+      if (i !== before) events.shot.forEach((f) => f(name));
+      if (v >= 0 && v & 1) events.end.forEach((f) => f(name));
+      return;
+    }
     if (kind === "scene") state.now = v;
     const out = kind === "scene" ? script.cues[v]?.name ?? "" : v;
     events[kind]?.forEach((f) => f(out));
@@ -615,28 +692,26 @@ async function begin(info, base, canvas, options, clean) {
     send = desk(await Core.open(canvas, info, base, how), tell);
     send("size", ...size());
   }
-  return new Figure({ info, canvas, options, send, events, state, size, clean });
+  const all = { info, canvas, options, send, events, state, size, clean };
+  return info.cg ? new Scene(all) : new Figure(all);
 }
 
-const NAMES = { scene: "場面", face: "表情", play: "動き", wear: "差分" };
+const NAMES = { scene: "場面", face: "表情", play: "動き", wear: "差分", shot: "カメラの動き", effect: "舞う物" };
 
-class Figure {
+/** 立ち絵とイベントCGで、同じに使う所。 */
+class Live {
   #a;
   #off = [];
   #stopped = false;
   #seen = true;
   #paused = false;
-  #voice = null;
+  #voices = new Map();
 
   constructor(a) {
     this.#a = a;
-    const { info, canvas, options, send } = a, s = info.script;
+    const { info, canvas, options, send } = a;
     this.name = info.name;
     this.canvas = canvas;
-    this.scenes = s.cues.map((c) => c.name);
-    this.faces = s.feels.map((f) => f.name);
-    this.moves = s.takes.map((t) => t.name);
-    this.wears = Object.fromEntries(s.switches.filter((w) => !w.face).map((w) => [w.name, w.options.map((o) => o[1])]));
     const on = (who, kind, f) => {
       who?.addEventListener?.(kind, f);
       this.#off.push(() => who?.removeEventListener?.(kind, f));
@@ -658,75 +733,47 @@ class Figure {
     const calm = () => send("calm", (options.calm ?? "auto") === "auto" ? (less?.matches ? 1 : 0) : options.calm ? 1 : 0);
     calm();
     on(less, "change", calm);
-    if (options.scene) this.scene(options.scene);
-    if (options.face) this.face(options.face);
+    this.listen = on;
     if (options.busy) this.busy(true);
-    if (options.manual) send("tick", 0);
+  }
+  /** 始めの様子を決め終わったら、動かし始める。 */
+  start() {
+    if (this.#a.options.manual) this.send("tick", 0);
     this.#run();
   }
 
+  get all() {
+    return this.#a;
+  }
   /** 今のコマ数、Workerで動いているか。様子を見る時に使う。 */
   get stats() {
     const { fps, worker } = this.#a.state;
     return { fps, worker, width: this.canvas.width, height: this.canvas.height };
   }
-  /** 今の場面の名前。 */
-  get now() {
-    return this.scenes[this.#a.state.now] ?? "";
-  }
-
-  scene(name) {
-    return this.#call("scene", this.scenes, name);
-  }
-  play(name) {
-    return this.#call("play", this.moves, name);
-  }
-  face(name) {
-    if (name == null || name === "") return this.#send("face", -1);
-    return this.#call("face", this.faces, name);
-  }
-  wear(what, option) {
-    if (this.#find("wear", Object.keys(this.wears), what) < 0) return false;
-    const s = this.#a.info.script.switches.findIndex((w) => !w.face && w.name === what);
-    const o = option == null ? -1 : this.#find("wear", this.wears[what], option);
-    return option != null && o < 0 ? false : this.#send("wear", s, o);
-  }
-  mood(v) {
-    return this.#send("mood", Number(v) || 0);
-  }
-  look(x, y) {
-    if (x == null || y == null) return this.#send("look", 0, 0, 0);
-    // 顔の中心から見て、どちらにあるか
-    const r = this.canvas.getBoundingClientRect(), { view, anchors } = this.#a.info, k = Math.min(r.width / view[2], r.height / view[3]);
-    const fit = getComputedStyle(this.canvas).objectPosition.includes("100%") ? 1 : 0.5;
-    const cx = r.left + (r.width - view[2] * k) / 2 + (anchors.head.x - view[0]) * k, cy = r.top + (r.height - view[3] * k) * fit + (anchors.head.y - view[1]) * k;
-    const far = Math.max(view[3] * k * 0.45, 1);
-    return this.#send("look", 1, (x - cx) / far, (y - cy) / far);
-  }
-  talk(what) {
-    this.#voice?.();
-    this.#voice = null;
-    if (what == null || what === false) return this.#send("talk", 0, 0);
-    if (what === true) return this.#send("talk", 1, 0);
-    if (typeof what === "number") return this.#send("talk", 2, what);
+  talk(what, who = 0) {
+    // 0は全員。ほかの人が話している所は、止めない
+    for (const [k, stop] of [...this.#voices]) if (!who || !k || k === who) stop(), this.#voices.delete(k);
+    if (what == null || what === false) return this.send("talk", 0, 0, who);
+    if (what === true) return this.send("talk", 1, 0, who);
+    if (typeof what === "number") return this.send("talk", 2, what, who);
     if (typeof what === "string") {
       // せりふの長さだけ、口を動かす
-      const id = setTimeout(() => this.talk(false), Math.max(400, [...what].length * 130));
-      this.#voice = () => clearTimeout(id);
-      return this.#send("talk", 1, 0);
+      const id = setTimeout(() => this.talk(false, who), Math.max(400, [...what].length * 130));
+      this.#voices.set(who, () => clearTimeout(id));
+      return this.send("talk", 1, 0, who);
     }
-    this.#listen(what);
+    this.#hear(what, who);
     return true;
   }
   busy(on = true) {
-    return this.#send("busy", !!on);
+    return this.send("busy", !!on);
   }
   pause(on = true) {
     this.#paused = !!on;
     this.#run();
   }
   tick(secs) {
-    return this.#send("tick", secs);
+    return this.send("tick", secs);
   }
   on(kind, f) {
     this.#a.events[kind]?.add(f);
@@ -735,54 +782,136 @@ class Figure {
   stop() {
     if (this.#stopped) return;
     this.talk(false);
-    this.#send("close");
+    this.send("close");
     this.#stopped = true;
     this.#off.forEach((f) => f());
     this.#a.clean();
   }
 
-  #send(...m) {
+  send(...m) {
     if (this.#stopped) return false;
     this.#a.send(...m);
     return true;
   }
-  #find(kind, list, name) {
+  find(kind, list, name) {
     const i = list.indexOf(name);
     // 名前を間違えても、ゲームは止めない
-    if (i < 0) console.warn(`立ち絵「${this.name}」に、${NAMES[kind]}「${name}」はありません。使える名前：${list.join("、")}`);
+    if (i < 0) console.warn(`「${this.name}」に、${NAMES[kind]}「${name}」はありません。使える名前：${list.join("、")}`);
     return i;
   }
-  #call(kind, list, name) {
-    const i = this.#find(kind, list, name);
-    return i >= 0 && this.#send(kind, i);
+  call(kind, list, name) {
+    const i = this.find(kind, list, name);
+    return i >= 0 && this.send(kind, i);
   }
   #run() {
-    this.#send("run", !this.#paused && this.#seen && !document.hidden && !this.#a.options.manual);
+    this.send("run", !this.#paused && this.#seen && !document.hidden && !this.#a.options.manual);
   }
 
   /** 声の大きさに、口を合わせる。 */
-  async #listen(voice) {
+  async #hear(voice, who) {
     let live = true, id = 0;
     const el = typeof HTMLMediaElement !== "undefined" && voice instanceof HTMLMediaElement ? voice : null;
-    const end = () => this.talk(false);
-    this.#voice = () => {
+    const end = () => this.talk(false, who);
+    this.#voices.set(who, () => {
       live = false;
       clearInterval(id);
       el?.removeEventListener("ended", end);
       el?.removeEventListener("pause", end);
-    };
+    });
     el?.addEventListener("ended", end);
     el?.addEventListener("pause", end);
     const meter = await ear(voice, el).catch(() => null);
     if (!live) return;
-    if (!meter) return void this.#send("talk", 1, 0); // 声を調べられない時は、自動の口にする
+    if (!meter) return void this.send("talk", 1, 0, who); // 声を調べられない時は、自動の口にする
     const data = new Uint8Array(meter.fftSize);
     id = setInterval(() => {
       meter.getByteTimeDomainData(data);
       let sum = 0;
       for (const v of data) sum += (v - 128) ** 2;
-      this.#send("talk", 2, Math.min(1, Math.max(0, Math.sqrt(sum / data.length) / 128 - 0.01) * 5.5));
+      this.send("talk", 2, Math.min(1, Math.max(0, Math.sqrt(sum / data.length) / 128 - 0.01) * 5.5), who);
     }, 33);
+  }
+}
+
+class Figure extends Live {
+  constructor(a) {
+    super(a);
+    const { info, options } = a, s = info.script;
+    this.scenes = s.cues.map((c) => c.name);
+    this.faces = s.feels.map((f) => f.name);
+    this.moves = s.takes.map((t) => t.name);
+    this.wears = Object.fromEntries(s.switches.filter((w) => !w.face).map((w) => [w.name, w.options.map((o) => o[1])]));
+    if (options.scene) this.scene(options.scene);
+    if (options.face) this.face(options.face);
+    this.start();
+  }
+
+  /** 今の場面の名前。 */
+  get now() {
+    return this.scenes[this.all.state.now] ?? "";
+  }
+
+  scene(name) {
+    return this.call("scene", this.scenes, name);
+  }
+  play(name) {
+    return this.call("play", this.moves, name);
+  }
+  face(name) {
+    if (name == null || name === "") return this.send("face", -1);
+    return this.call("face", this.faces, name);
+  }
+  wear(what, option) {
+    if (this.find("wear", Object.keys(this.wears), what) < 0) return false;
+    const s = this.all.info.script.switches.findIndex((w) => !w.face && w.name === what);
+    const o = option == null ? -1 : this.find("wear", this.wears[what], option);
+    return option != null && o < 0 ? false : this.send("wear", s, o);
+  }
+  mood(v) {
+    return this.send("mood", Number(v) || 0);
+  }
+  look(x, y) {
+    if (x == null || y == null) return this.send("look", 0, 0, 0);
+    // 顔の中心から見て、どちらにあるか
+    const r = this.canvas.getBoundingClientRect(), { view, anchors } = this.all.info, k = Math.min(r.width / view[2], r.height / view[3]);
+    const fit = getComputedStyle(this.canvas).objectPosition.includes("100%") ? 1 : 0.5;
+    const cx = r.left + (r.width - view[2] * k) / 2 + (anchors.head.x - view[0]) * k, cy = r.top + (r.height - view[3] * k) * fit + (anchors.head.y - view[1]) * k;
+    const far = Math.max(view[3] * k * 0.45, 1);
+    return this.send("look", 1, (x - cx) / far, (y - cy) / far);
+  }
+}
+
+/** 動くイベントCG。 */
+class Scene extends Live {
+  constructor(a) {
+    super(a);
+    const { cg } = a.info, { options } = a;
+    this.shots = cg.shots.map((s) => s.name);
+    this.effects = a.info.effects;
+    this.people = [...new Set(cg.folds.filter((f) => f.kind === "Mouth").map((f) => f.who))];
+    if (options.follow ?? cg.follow) this.listen(globalThis, "pointermove", (e) => this.look(e.clientX, e.clientY));
+    if (options.shot) this.shot(options.shot);
+    for (const [name, on] of Object.entries(options.effects ?? {})) this.effect(name, on);
+    this.start();
+  }
+
+  /** 今のカメラの動きの名前。 */
+  get now() {
+    return this.shots[this.all.state.now >> 1] ?? "";
+  }
+  /** カメラを動かす。同じ名前を呼ぶと、始めからやり直す。 */
+  shot(name) {
+    return this.call("shot", this.shots, name);
+  }
+  effect(name, on = true) {
+    const i = this.find("effect", this.effects, name);
+    return i >= 0 && this.send("effect", i, on ? 1 : 0);
+  }
+  /** 視点を少しだけ動かして、奥行きを見せる。 */
+  look(x, y) {
+    if (x == null || y == null) return this.send("look", 0, 0, 0);
+    const r = this.canvas.getBoundingClientRect();
+    return this.send("look", 1, ((x - r.left) / (r.width || 1)) * 2 - 1, ((y - r.top) / (r.height || 1)) * 2 - 1);
   }
 }
 

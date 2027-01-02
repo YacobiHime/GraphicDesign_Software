@@ -895,6 +895,7 @@ impl App {
                         background: Some(Color::WHITE),
                         print: None,
                         motion: None,
+                        cg: None,
                         guides: Default::default(),
                         wrap: false,
                         piece: None,

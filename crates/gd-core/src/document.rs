@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 use kurbo::{Affine, BezPath, Cap, Join, PathEl, Point, Rect, Shape as _, StrokeOpts, Vec2};
 use serde::{Deserialize, Serialize};
 
-use crate::{Bend, BlendMode, Bones, Cells, Color, Dash, Effects, Fill, Finish, Made, Mark, Motion, Nine, Part, Role, Tile};
+use crate::{Bend, BlendMode, Bones, Cells, Cg, Color, Dash, Effects, Fill, Finish, Made, Mark, Motion, Nine, Part, Role, Tile};
 
 pub type Id = u64;
 
@@ -79,6 +79,9 @@ pub struct Screen {
     /// 動く立ち絵にするなら、その設定
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub motion: Option<Motion>,
+    /// 動くイベントCGにするなら、その設定
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cg: Option<Cg>,
     /// 位置を揃えるための線
     #[serde(default, skip_serializing_if = "Guides::is_empty")]
     pub guides: Guides,
@@ -853,6 +856,7 @@ impl Document {
             background,
             print: None,
             motion: None,
+            cg: None,
             guides: Default::default(),
             wrap: false,
             piece: None,

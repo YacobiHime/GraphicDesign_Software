@@ -76,7 +76,7 @@ pub fn png(w: u32, h: u32, px: &[u8], fast: bool) -> Result<Vec<u8>> {
     encode(w, h, px, fast, ExtendedColorType::Rgba8)
 }
 /// 白黒の濃さだけのPNGにする。
-pub(crate) fn png_gray(w: u32, h: u32, px: &[u8]) -> Result<Vec<u8>> {
+pub fn png_gray(w: u32, h: u32, px: &[u8]) -> Result<Vec<u8>> {
     encode(w, h, px, true, ExtendedColorType::L8)
 }
 fn encode(w: u32, h: u32, px: &[u8], fast: bool, color: ExtendedColorType) -> Result<Vec<u8>> {
@@ -133,6 +133,15 @@ pub fn write_picture(path: &Path, w: u32, h: u32, px: Vec<u8>, size: Option<(u32
             write_whole(path, &out)
         }
     }
+}
+
+/// 透明を持たないJPEGにする。
+pub fn jpeg(w: u32, h: u32, rgb: &[u8], quality: u8) -> Result<Vec<u8>> {
+    let mut out = vec![];
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality)
+        .write_image(rgb, w, h, ExtendedColorType::Rgb8)
+        .map_err(|e| Error(format!("JPEGにできませんでした。{e}")))?;
+    Ok(out)
 }
 
 /// 透明な画素の色がにじまないよう、アルファを掛けてから大きさを変える。

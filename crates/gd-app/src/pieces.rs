@@ -356,6 +356,7 @@ impl App {
                     background: Some(Color::WHITE),
                     print: None,
                     motion: None,
+                    cg: None,
                     guides: Guides::default(),
                     wrap: false,
                     piece: None,

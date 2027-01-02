@@ -216,7 +216,7 @@ impl Renderer {
         }
         let id = doc.new_id();
         let (background, guides) = (s.background, Guides::NONE);
-        doc.screens.push(Screen { id, layers: vec![], background, guides, motion: None, ..to });
+        doc.screens.push(Screen { id, layers: vec![], background, guides, motion: None, cg: None, ..to });
         for (i, l) in s.layers.iter().enumerate() {
             let mut l = doc.duplicate(l);
             let new = l.id;

@@ -1,6 +1,9 @@
 //! 動く立ち絵を描く。パーツごとの絵を役割に合わせて曲げ、いつもの重ね方で1枚にする。
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use gd_core::{
     kurbo::{Point, Rect, Vec2},
@@ -12,12 +15,12 @@ use rayon::prelude::*;
 use crate::Renderer;
 
 /// 曲げる前のパーツ。
-struct Piece {
-    layer: Id,
-    asset: Id,
+pub(crate) struct Piece {
+    pub layer: Id,
+    pub asset: Id,
     /// アルファを掛けたRGBA。まわりに1画素の余白がある
-    px: Vec<[f32; 4]>,
-    part: Skin,
+    pub px: Vec<[f32; 4]>,
+    pub part: Skin,
 }
 impl std::ops::Deref for Piece {
     type Target = Skin;
@@ -88,7 +91,18 @@ impl Puppet {
         let scale = scale.clamp(0.01, 1.0);
         let s = doc.screen(screen)?;
         let mut out = Document { next_id: doc.next_id, screens: vec![Screen { pos: [0, 0], layers: vec![], print: None, ..s.clone() }], assets: Default::default() };
-        let mut baker = Baker { doc, renderer: Renderer::new(fonts.clone()), scale, size: [s.width as i32, s.height as i32], pieces: vec![], over: vec![], web, out: &mut out };
+        let mut baker = Baker {
+            apart: Default::default(),
+            hidden: Default::default(),
+            doc,
+            renderer: Renderer::new(fonts.clone()),
+            scale,
+            size: [s.width as i32, s.height as i32],
+            pieces: vec![],
+            over: vec![],
+            web,
+            out: &mut out,
+        };
         let layers = baker.list(&s.layers, None, &vec![]);
         let mut pieces = baker.pieces;
         let size = |v: u32| ((v as f64 * scale).round() as u32).max(1);
@@ -511,19 +525,22 @@ fn blobs(on: &mut [bool], w: usize, h: usize) -> Vec<(usize, Rect)> {
 }
 
 /// パーツを1枚ずつの絵にする係。
-struct Baker<'a> {
-    doc: &'a Document,
-    renderer: Renderer,
-    scale: f64,
-    size: [i32; 2],
-    pieces: Vec<Piece>,
+pub(crate) struct Baker<'a> {
+    /// 役割がなくても、別々の1枚にするレイヤーと、隠してあっても使うレイヤー
+    pub apart: BTreeSet<Id>,
+    pub hidden: BTreeSet<Id>,
+    pub doc: &'a Document,
+    pub renderer: Renderer,
+    pub scale: f64,
+    pub size: [i32; 2],
+    pub pieces: Vec<Piece>,
     /// 今見ているレイヤーの上に掛かる仕上げ。Web用の時だけ集める
-    over: Vec<Layer>,
-    web: bool,
-    out: &'a mut Document,
+    pub over: Vec<Layer>,
+    pub web: bool,
+    pub out: &'a mut Document,
 }
 impl Baker<'_> {
-    fn list(&mut self, list: &[Layer], above: Option<Role>, when: &Worn) -> Vec<Layer> {
+    pub fn list(&mut self, list: &[Layer], above: Option<Role>, when: &Worn) -> Vec<Layer> {
         self.kids(list, above, when, None)
     }
     /// `switch`は、中身を切り替えるフォルダなら、その番号。
@@ -539,7 +556,7 @@ impl Baker<'_> {
                 base = (role, need.clone(), Some(i));
             }
             // 閉じた目や開いた口は、隠してあっても使う
-            let wanted = l.role.is_some_and(Role::hides);
+            let wanted = l.role.is_some_and(Role::hides) || self.hidden.contains(&l.id);
             if !l.visible && !wanted && option.is_none() {
                 continue;
             }
@@ -589,7 +606,7 @@ impl Baker<'_> {
         let mut mixed = l.can_vary() && f.one;
         f.children.iter().for_each(|c| {
             c.visit(&mut |c| {
-                mixed |= (c.role.is_some() && c.role != role) || (c.is_variant() && c.visible);
+                mixed |= self.apart.contains(&c.id) || (c.role.is_some() && c.role != role) || (c.is_variant() && c.visible);
                 // 外の絵と混ざる塗り方は、1枚にまとめると見た目が変わる
                 mixed |= l.blend == BlendMode::PassThrough && !c.is_folder() && c.visible && (c.finish().is_some() || (c.blend != BlendMode::Normal && !c.clip));
             })
@@ -637,10 +654,13 @@ impl Baker<'_> {
     }
 }
 
-fn bytes(px: &[[f32; 4]]) -> Vec<u8> {
+pub(crate) fn bytes(px: &[[f32; 4]]) -> Vec<u8> {
     px.iter()
         .flat_map(|c| {
-            let k = if c[3] > 0.0 { 255.0 / c[3] } else { 0.0 };
+            if c[3] <= 0.0 {
+                return [0; 4];
+            }
+            let k = 255.0 / c[3];
             [(c[0] * k + 0.5) as u8, (c[1] * k + 0.5) as u8, (c[2] * k + 0.5) as u8, (c[3] * 255.0 + 0.5) as u8]
         })
         .collect()
@@ -759,7 +779,20 @@ fn find(pieces: &[&Piece], size: [f64; 2]) -> Anchors {
 /// 格子の点だけを動かし、間は三角形ごとに引き伸ばす。
 fn warp(c: &Piece, a: &Anchors, f: &Frame, has: Has, size: (u32, u32)) -> (Vec<u8>, u32, u32, [i32; 2]) {
     let (nx, ny) = c.grid();
+    let (xs, ys): (Vec<f64>, Vec<f64>) = ((0..=nx).map(|i| c.src(i, 0).0).collect(), (0..=ny).map(|j| c.src(0, j).1).collect());
     let pts: Vec<Point> = c.part.points(a, f, has).collect();
+    stretch(&Cloth { px: &c.px, w: c.w, h: c.h }, &xs, &ys, &pts, size)
+}
+
+/// 曲げる絵。
+pub(crate) struct Cloth<'a> {
+    pub px: &'a [[f32; 4]],
+    pub w: usize,
+    pub h: usize,
+}
+/// 縦線`xs`と横線`ys`の交わる点を、`pts`へ動かした絵。`size`の外は描かない。
+pub(crate) fn stretch(c: &Cloth, xs: &[f64], ys: &[f64], pts: &[Point], size: (u32, u32)) -> (Vec<u8>, u32, u32, [i32; 2]) {
+    let (nx, ny) = (xs.len() - 1, ys.len() - 1);
     let b = pts.iter().fold(Rect::from_points(pts[0], pts[0]), |b, p| b.union_pt(*p));
     let lim = |v: f64, n: u32| v.clamp(-1.0, n as f64 + 1.0) as i32;
     let (x0, y0) = (lim(b.x0.floor(), size.0), lim(b.y0.floor(), size.1));
@@ -767,13 +800,13 @@ fn warp(c: &Piece, a: &Anchors, f: &Frame, has: Has, size: (u32, u32)) -> (Vec<u
     let mut out = vec![[0f32; 4]; w * h];
     for j in 0..ny {
         for i in 0..nx {
-            let (s0, s1) = (c.src(i, j), c.src(i + 1, j + 1));
+            let (s0, s1) = ((xs[i], ys[j]), (xs[i + 1], ys[j + 1]));
             // 何も描いていない升は飛ばす
             let blank = (s0.1 as usize..=s1.1 as usize).all(|y| c.px[y * c.w + s0.0 as usize..=y * c.w + s1.0 as usize].iter().all(|p| p[3] <= 0.0));
             if blank {
                 continue;
             }
-            let k = |i: usize, j: usize| (pts[j * (nx + 1) + i] - Vec2::new(x0 as f64 + 0.5, y0 as f64 + 0.5), c.src(i, j));
+            let k = |i: usize, j: usize| (pts[j * (nx + 1) + i] - Vec2::new(x0 as f64 + 0.5, y0 as f64 + 0.5), (xs[i], ys[j]));
             let (p, q, r, s) = (k(i, j), k(i + 1, j), k(i, j + 1), k(i + 1, j + 1));
             tri(&mut out, w, h, [p, q, r], c);
             tri(&mut out, w, h, [q, s, r], c);
@@ -782,8 +815,8 @@ fn warp(c: &Piece, a: &Anchors, f: &Frame, has: Has, size: (u32, u32)) -> (Vec<u
     (bytes(&out), w as u32, h as u32, [x0, y0])
 }
 
-type Corner = (Point, (f64, f64));
-fn tri(out: &mut [[f32; 4]], w: usize, h: usize, t: [Corner; 3], c: &Piece) {
+pub(crate) type Corner = (Point, (f64, f64));
+pub(crate) fn tri(out: &mut [[f32; 4]], w: usize, h: usize, t: [Corner; 3], c: &Cloth) {
     let [a, b, d] = t;
     let area = (b.0 - a.0).cross(d.0 - a.0);
     if area.abs() < 1e-9 {
@@ -801,17 +834,24 @@ fn tri(out: &mut [[f32; 4]], w: usize, h: usize, t: [Corner; 3], c: &Piece) {
                 (l, r) = (l.min(xs[0]).min(xs[1]), r.max(xs[0]).max(xs[1]));
             }
         }
-        for x in (l - E).ceil().max(0.0) as i64..=((r + E).floor() as i64).min(w as i64 - 1) {
-            let p = Point::new(x as f64, fy) - a.0;
-            let u = p.cross(d.0 - a.0) / area;
-            let v = (b.0 - a.0).cross(p) / area;
-            let sx = a.1.0 + u * (b.1.0 - a.1.0) + v * (d.1.0 - a.1.0);
-            let sy = a.1.1 + u * (b.1.1 - a.1.1) + v * (d.1.1 - a.1.1);
-            out[y as usize * w + x as usize] = sample(c, sx, sy);
+        // 絵の中の場所は、横へ進むと同じ量ずつ変わる
+        let at = |x: f64| {
+            let p = Point::new(x, fy) - a.0;
+            let (u, v) = (p.cross(d.0 - a.0) / area, (b.0 - a.0).cross(p) / area);
+            Vec2::new(a.1.0 + u * (b.1.0 - a.1.0) + v * (d.1.0 - a.1.0), a.1.1 + u * (b.1.1 - a.1.1) + v * (d.1.1 - a.1.1))
+        };
+        let (x0, x1) = ((l - E).ceil().max(0.0) as i64, ((r + E).floor() as i64).min(w as i64 - 1));
+        if x1 < x0 {
+            continue;
+        }
+        let (from, step) = (at(x0 as f64), at(x0 as f64 + 1.0) - at(x0 as f64));
+        for (n, o) in out[y as usize * w + x0 as usize..=y as usize * w + x1 as usize].iter_mut().enumerate() {
+            let s = from + step * n as f64;
+            *o = sample(c, s.x, s.y);
         }
     }
 }
-fn sample(c: &Piece, x: f64, y: f64) -> [f32; 4] {
+fn sample(c: &Cloth, x: f64, y: f64) -> [f32; 4] {
     let (x, y) = (x.clamp(0.0, (c.w - 1) as f64), y.clamp(0.0, (c.h - 1) as f64));
     let (i, j) = (x as usize, y as usize);
     let (fx, fy) = ((x - i as f64) as f32, (y - j as f64) as f32);

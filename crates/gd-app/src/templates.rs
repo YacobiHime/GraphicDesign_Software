@@ -25,6 +25,7 @@ pub const fn px(w: u32, h: u32) -> Screen {
         background: Some(Color::WHITE),
         print: None,
         motion: None,
+        cg: None,
         guides: gd_core::Guides::NONE,
         wrap: false,
         piece: None,
@@ -504,6 +505,7 @@ pub fn piece(d: &mut Document, kind: PieceKind, font: &str) -> Id {
         stamp: false,
         print: None,
         motion: None,
+        cg: None,
         guides: Guides::default(),
         layers: vec![],
     });
